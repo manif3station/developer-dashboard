@@ -19,7 +19,10 @@ use warnings;
 #   stands. An unusable pair dies at start naming the
 #   certificate - the listener never serves plain in silence
 #   under an ssl construction.
-# - Without ssl the plain ws listener is unchanged.
+# - Without ssl the plain ws listener is unchanged by this
+#   issue, including admission of a client while earlier
+#   handshakes are incomplete. The bounded handshake table
+#   applies only to the TLS listener.
 # - A plain client against the TLS listener is refused
 #   without taking the loop down: the next TLS client is
 #   still served.
@@ -55,6 +58,57 @@ use warnings;
 # own rendering in jsdom; a whole background serve and a
 # real browser still belong to the branch proof and rig,
 # and a Linux green here is not that evidence.
+#
+# The issue 734 seam, named bound to Ryan, never glossed
+# (20 Dec 2026, read against the recomposed tree and issue
+# 547's acceptance criteria). The Windows background start
+# now carries a 33 second wall deadline from the start of
+# the start (RuntimeManager _start_web_windows_background),
+# beside the 300 poll count. Two things this file does NOT
+# judge, and no seam cell here may pretend to:
+# (1) A slow SSL start inside that window. The child builds
+#     the web server (the certificate generation and profile
+#     verify inside it), starts the TLS companion (its own
+#     setup bound, 5 seconds by default, a non-certificate
+#     setup failure there being a warning the web serves
+#     through), and only then runs and binds the web port
+#     the poll watches - all of it inside the 33 seconds,
+#     with slow Windows enumeration spending the same
+#     window. t/1255 pins the poll's own arithmetic at seams
+#     (a proven listener at 28 seconds still minted, a
+#     refusal inside 50); the real SSL child's time to bind
+#     on a loaded Windows leg is a real-leg fact, and a seam
+#     that staged the listener's appearance would judge the
+#     seam's clock, not the child's. Acceptance criterion 2
+#     (whole background HTTPS serve on a real leg) is where
+#     it is judged, timed, or it stands unjudged.
+# (2) Certificate-death naming in background. Criterion 3:
+#     an expired certificate in background, the start fails
+#     naming it, nothing plain, no record claiming a running
+#     serve. Today the child dies naming the certificate
+#     into its own stderr log (the companion cells below
+#     prove that death in process), the Windows poll checks
+#     no child death, and exhaustion dies naming the child
+#     pid and status alone - not the certificate, and not
+#     even the log, which the POSIX exhaustion does name
+#     (its death names the log paths, still never the
+#     certificate, so criterion 3's naming is owed on both
+#     background roads, not Windows alone). A real-leg cell
+#     for criterion 3 is therefore DESIGNED RED today on
+#     the naming half. No seam pin may stand for it: a
+#     staged spawn writing the log itself, under a synthetic
+#     pid, could red a correct fix that detects the real
+#     child's death, and could green a fix that only reads a
+#     log no child wrote. So the cells at the end of this
+#     file stage the real background start itself, on each
+#     road's own platform (Ryan, 20 Dec 2026: criterion 3
+#     in 547, no weakening, no new ticket, pinned red first)
+#     - expired dashboard pair, the start's own death judged
+#     for the certificate and its expiry, both ports
+#     unserved, no running record, a valid-pair control on
+#     the same ports. The road this leg is not skips by name,
+#     never a pass; until the Windows and Mac legs run them,
+#     those background roads stand unrun there.
 
 use Config ();
 use Cwd qw(abs_path);
@@ -80,7 +134,7 @@ use lib "$Bin/../lib", "$Bin/../blib/lib", "$Bin/../blib/arch";
 use Developer::Dashboard::PerlEnv ();
 use Local::WebSocketProbe;
 
-use Developer::Dashboard::Platform qw(command_in_path);
+use Developer::Dashboard::Platform qw(command_in_path_direct);
 
 my $JSON = JSON::XS->new->allow_nonref;
 
@@ -139,7 +193,8 @@ my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
 
 {
     Local::WebSocketProbe::set_web_config( $config,
-        { ssl_validity_days => 37, ssl_subject_alt_names => ['alias.example'] } );
+        { host => '127.0.0.2', ssl_validity_days => 37,
+          ssl_subject_alt_names => ['alias.example'] } );
     my $server = Developer::Dashboard::WebSocket->new(
         paths => $paths, ssl => 1,
     );
@@ -147,6 +202,7 @@ my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
     my @start_args;
     {
         no warnings qw(redefine prototype once);
+        local $ENV{DEVELOPER_DASHBOARD_WEB_HOST} = '127.0.0.3';
         local *Developer::Dashboard::WebSocket::_ssl_pair_or_die = sub {
             @start_args = @_;
             die "issue547 start argument capture\n";
@@ -154,10 +210,10 @@ my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
         my $started = eval { $server->start; 1 };
         ok( !$started, 'issue 547: the SSL start reaches certificate preparation before binding' );
     }
-    is( $start_args[1], '127.0.0.1',
-        'issue 547: certificate preparation keeps the configured web host' );
-    is_deeply( $start_args[2], ['alias.example'],
-        'issue 547: certificate preparation keeps configured SAN aliases' );
+    is( $start_args[1], '127.0.0.2',
+        'issue 547: certificate preparation keeps the companion bind host' );
+    is_deeply( $start_args[2], ['alias.example', '127.0.0.3'],
+        'issue 547: shared certificate preparation keeps configured aliases and the requested web host' );
     is( $start_args[3], 37,
         'issue 547: certificate preparation receives configured certificate lifetime' );
 
@@ -183,6 +239,111 @@ my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
             validity_days => 37,
         },
         'issue 547: direct WebSocket certificate preparation forwards host, SANs and lifetime' );
+
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::RuntimeManager;
+    my $runtime = Developer::Dashboard::RuntimeManager->new(
+        config => $config,
+        files  => Developer::Dashboard::FileRegistry->new( paths => $paths ),
+        paths  => $paths,
+        runner => bless( {}, 'Local::Issue547::Runner' ),
+        app_builder => sub { die "issue547 runtime manager test has no app\n" },
+    );
+    my ( %runtime_cert_args, %runtime_start_args );
+    {
+        no warnings qw(redefine prototype once);
+        local *Developer::Dashboard::RuntimeManager::running_web = sub { return undef };
+        local *Developer::Dashboard::RuntimeManager::_start_web_background = sub {
+            my ( $self, %args ) = @_;
+            %runtime_start_args = %args;
+            return 4321;
+        };
+        local *Developer::Dashboard::Web::Server::get_ssl_cert_paths = sub {
+            return ( '/tmp/issue547-web.crt', '/tmp/issue547-web.key' );
+        };
+        local *Developer::Dashboard::Web::Server::generate_self_signed_cert = sub {
+            %runtime_cert_args = @_;
+            return '/tmp/issue547-web.crt';
+        };
+        local *Developer::Dashboard::WebSocket::_prove_ssl_pair = sub {
+            return ( undef, 'issue547-runtime-digest' );
+        };
+        my $pid = $runtime->start_web( host => '127.0.0.3', ssl => 1 );
+        is( $pid, 4321,
+            'issue 547: the background runtime accepts the requested web host' );
+    }
+    is( $runtime_cert_args{host}, '127.0.0.3',
+        'issue 547: background certificate preparation includes the requested web host' );
+    is_deeply( $runtime_cert_args{hosts}, ['alias.example', '127.0.0.2'],
+        'issue 547: background certificate preparation also keeps the companion host' );
+    is( $runtime_start_args{host}, '127.0.0.3',
+        'issue 547: background web staging receives the same requested host' );
+
+    my $existing_companion = bless { start_calls => 0 },
+      'Local::Issue547::CompanionProbe';
+    $runtime->{websocket_server} = $existing_companion;
+    {
+        local $ENV{DEVELOPER_DASHBOARD_WEB_SSL} = 1;
+        ok( $runtime->_start_websocket_companion,
+            'issue 547: a retained companion can be asked to restart after retirement' );
+    }
+    is( $existing_companion->{start_calls}, 1,
+        'issue 547: the runtime wrapper checks the retained companion instead of returning early' );
+
+    my $retained_failure = bless {
+        start_calls => 0,
+        start_error => "retained websocket setup failed\n",
+    }, 'Local::Issue547::CompanionProbe';
+    $runtime->{websocket_server} = $retained_failure;
+    my ( $plain_retained_return, $plain_retained_died, $plain_retained_warning ) =
+      ( undef, 0, '' );
+    {
+        local $ENV{DEVELOPER_DASHBOARD_WEB_SSL} = 0;
+        local $SIG{__WARN__} = sub { $plain_retained_warning .= join '', @_ };
+        my $ran = eval {
+            $plain_retained_return = $runtime->_start_websocket_companion;
+            1;
+        };
+        $plain_retained_died = !$ran;
+    }
+    ok( !$plain_retained_died && !$plain_retained_return,
+        'issue 547: a retained plain companion failure stays non-fatal' );
+    like( $plain_retained_warning, qr/Dashboard websocket companion did not start: retained websocket setup failed/,
+        'issue 547: a retained plain companion failure remains visible as a warning' );
+    my $retained_ssl_error = '';
+    {
+        local $ENV{DEVELOPER_DASHBOARD_WEB_SSL} = 1;
+        my $started = eval { $runtime->_start_websocket_companion; 1 };
+        $retained_ssl_error = $@ // '';
+        ok( !$started,
+            'issue 547: a retained SSL companion failure fails the web start' );
+    }
+    like( $retained_ssl_error, qr/Dashboard websocket companion did not start: retained websocket setup failed/,
+        'issue 547: a retained SSL companion failure is reported to its owner' );
+
+    my $failed_runtime = Developer::Dashboard::RuntimeManager->new(
+        config => $config,
+        files  => Developer::Dashboard::FileRegistry->new( paths => $paths ),
+        paths  => $paths,
+        runner => bless( {}, 'Local::Issue547::Runner' ),
+        app_builder => sub { die "issue547 runtime manager test has no app\n" },
+    );
+    require Developer::Dashboard::Web::StarmanServer;
+    my $companion_error;
+    {
+        no warnings qw(redefine prototype once);
+        local $ENV{DEVELOPER_DASHBOARD_WEB_SSL} = 1;
+        local *Developer::Dashboard::WebSocket::new = sub {
+            return bless {}, 'Local::Issue547::FailedCompanionProbe';
+        };
+        local *Developer::Dashboard::Web::StarmanServer::set_close_hook = sub { 1 };
+        my $started = eval { $failed_runtime->_start_websocket_companion; 1 };
+        $companion_error = $@ // '';
+        ok( !$started,
+            'issue 547: an SSL companion setup timeout fails the web start' );
+    }
+    like( $companion_error, qr/Dashboard websocket companion did not start/i,
+        'issue 547: the failed SSL companion outcome is reported to its owner' );
 
     my $generation_failure = sub {
         my ($message) = @_;
@@ -217,6 +378,21 @@ my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
     like( $expired_error, qr/has expired/,
         'issue 547: and the certificate validity reason remains visible' );
 }
+{
+    package Local::Issue547::CompanionProbe;
+    sub start {
+        my ($self) = @_;
+        $self->{start_calls}++;
+        die $self->{start_error} if $self->{start_error};
+        return 1;
+    }
+}
+{
+    package Local::Issue547::FailedCompanionProbe;
+    sub start { die "websocket serving setup did not complete within 5 seconds\n" }
+}
+package main;
+Local::WebSocketProbe::set_web_config( $config, { host => '127.0.0.1' } );
 
 # The dashboard certificate, generated by the product's own
 # road in this home, is the premise the TLS cells stand on.
@@ -248,6 +424,13 @@ sub _start_on {
     my (%args) = @_;
     my $port = Local::WebSocketProbe::free_port();
     Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
+    # The product default is five seconds for a cloned
+    # interpreter to finish its whole setup; on a loaded
+    # Windows leg that is a staging coin toss, not a verdict
+    # any cell here means to judge. Thirty unless a caller
+    # names its own - no cell in this file tests the setup
+    # timeout itself, and an override still stands as given.
+    $args{setup_seconds} //= 30;
     my $server = Developer::Dashboard::WebSocket->new( paths => $paths, %args );
     push @servers, $server;
     my $ok = eval { $server->start; 1 };
@@ -712,9 +895,13 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
     my @payloads;
     if ($live) {
         Local::WebSocketProbe::ws_send_text( $live, 'ws:collector:ws.issue547' );
-        my $deadline = Time::HiRes::time() + 10;
+        # The frame read carries the long bound itself: its
+        # eight second default ended this loop on the first
+        # slow frame whatever the outer deadline said, and a
+        # retry after a part-read frame would lose those bytes.
+        my $deadline = Time::HiRes::time() + 30;
         while ( Time::HiRes::time() < $deadline ) {
-            my ( $op, $frame ) = _tls_recv_frame($live);
+            my ( $op, $frame ) = _tls_recv_frame( $live, 25 );
             last if !defined $op;
             my $e = eval { $JSON->decode( $frame // '' ) };
             push @payloads, $e->{payload}
@@ -749,12 +936,20 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
       or diag 'plain probe: ' . ( $plain ? 'connected, wrote ' . ( $wrote // 'nothing' ) : "never connected: $plain_error" );
     # A beat for the loop to accept it into its TLS phase,
     # so the client below meets a held peer, not a backlog.
-    Time::HiRes::sleep(0.3);
+    # No client count is observable from outside, so this is
+    # a settle, named as one: long enough for a loaded leg's
+    # slice, where 0.3 seconds was a hope.
+    Time::HiRes::sleep(1.5);
     my $t0 = Time::HiRes::time();
     my ( $sock, $status ) = _tls_handshake($tls_port);
     like( $status // '', qr{^HTTP/1\.1 101},
         'issue 547: with a plain client held open the next TLS client is still served' );
-    cmp_ok( ( $status // '' ) =~ m{^HTTP/1\.1 101} ? Time::HiRes::time() - $t0 : 999, '<', 8,
+    # Twelve, not eight: the probe itself may spend five on
+    # the TLS handshake and five on the upgrade, so eight
+    # could red a served client for slowness alone. A loop
+    # wedged on the held socket answers nothing inside the
+    # probe at all, which the cell above already reds.
+    cmp_ok( ( $status // '' ) =~ m{^HTTP/1\.1 101} ? Time::HiRes::time() - $t0 : 999, '<', 12,
         'issue 547: and inside a bound, the loop is not wedged on the held socket' );
     close $sock if $sock;
     close $plain if $plain;
@@ -1186,9 +1381,21 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         isnt( $slurp->($dash_cert), $legacy_bytes,
             'control: and the regenerated certificate is a new pair' );
 
-        my $expiry = time() + 5;
+        # The key is made first, before any clock starts:
+        # RSA keygen inside the window was the whole risk, a
+        # loaded leg eating the old five seconds before the
+        # seam was ever reached. CERT_create takes a standing
+        # key, so what remains inside the window is a signing,
+        # two file lays and the in-process validity guard.
+        # Fifteen seconds for that, judged strictly below -
+        # the cell waits the window out at the seam, so it
+        # costs about fifteen seconds, named, not thirty.
+        require IO::Socket::SSL::Utils;
+        my $standing_key = IO::Socket::SSL::Utils::KEY_create_rsa();
+        my $expiry = time() + 15;
         my ( $soon_cert, $soon_key ) = _make_pair( $dir, 'issue547-expiring',
-            not_before => $expiry - 65, not_after => $expiry );
+            key => $standing_key,
+            not_before => $expiry - 120, not_after => $expiry );
         $lay->( $dash_cert, $slurp->($soon_cert) );
         $lay->( $dash_key,  $slurp->($soon_key) );
         my %staged = map { $_ => $slurp->($_) } ( $dash_cert, $dash_key );
@@ -1200,7 +1407,7 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
               sub {
                 if ( !defined $entered_at ) {
                     $entered_at = time();
-                    my $bound = Time::HiRes::time() + 20;
+                    my $bound = Time::HiRes::time() + 45;
                     Time::HiRes::sleep(0.05)
                       while time() <= $expiry && Time::HiRes::time() < $bound;
                 }
@@ -1251,7 +1458,7 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
             my $server;
             my $lived = eval {
                 $server = Developer::Dashboard::WebSocket->new(
-                    paths => $paths, ssl => 1, %{$args} );
+                    paths => $paths, ssl => 1, setup_seconds => 30, %{$args} );
                 push @servers, $server;
                 $server->start;
                 1;
@@ -1298,46 +1505,206 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         eval { $server->stop };
     }
 
-    # Finding 6: the handshake cap is the TLS listener's,
-    # where each held connection costs the loop a handshake
-    # slice; laid over the plain listener too it changed
-    # plain ws, which this issue leaves unchanged - 64 silent
-    # plain connections refused the 65th its upgrade. Held
-    # connections go up in batches inside the listen backlog,
-    # the handshake window stands long so no reap can thin
-    # them, and the population is judged standing (connected,
-    # nothing readable, no close) before the 65th is tried.
-    # The TLS arm is the control the cap was built for.
+    # Finding 6: the handshake cap applies only to TLS. The
+    # plain listener still answers the 65th handshake, while
+    # the TLS listener refuses its 65th incomplete handshake.
+    # The count and log are checked directly at the accept
+    # seam; the wire arms check both admission behaviours.
+    # Held connections go up
+    # in batches inside the listen backlog, the handshake
+    # window stands long so no reap can thin them, and the
+    # population is judged standing (connected, nothing
+    # readable, no close) before the 65th is tried. The
+    # refusal itself is part of the premise's proof, not a
+    # hope beside it: the accept drains the backlog in
+    # order and carries its count through the drain, so a
+    # table short of 64 admits the 65th and answers its
+    # upgrade - a short population reds here, it cannot
+    # pass vacuously. The counted and logged half is judged
+    # at the accept table in this process, the t/1177 shape,
+    # because the count lives in the serving thread's state
+    # and its log line is a warn there; no wire cell can read
+    # either, and claiming it from the wire would be gloss.
     {
+        # Acceptance itself is not observable from outside -
+        # the registry snapshot carries producers, never a
+        # client count, and nothing readable is as true of a
+        # backlog as of a client table - so the staging is
+        # paced and retried, and named as that, never claimed
+        # as proof of acceptance. Four at a time with half a
+        # second between batches puts the listen backlog of
+        # 32 about four seconds of loop stall away, where
+        # eight every 0.15 seconds reached it inside one; a
+        # connect that still fails or times out - the backlog
+        # full under a longer stall - is retried after a pause
+        # inside one overall bound, so the loop draining is
+        # what admits the rest. A listener that never accepts
+        # still reds the premise: the backlog holds 32, the
+        # retries reach the bound, and 64 never stand. A
+        # server that closes held connections reds it too, as
+        # readable sockets after the settle.
         my $hold = sub {
             my ($port) = @_;
             my @held;
-            for my $n ( 1 .. 64 ) {
+            my $bound = Time::HiRes::time() + 90;
+            while ( @held < 64 && Time::HiRes::time() < $bound ) {
                 my $sock = IO::Socket::INET->new(
                     PeerAddr => '127.0.0.1', PeerPort => $port,
-                    Proto => 'tcp', Timeout => 5,
+                    Proto => 'tcp', Timeout => 3,
                 );
-                push @held, $sock if $sock;
-                Time::HiRes::sleep(0.15) if $n % 8 == 0;
+                if ( !$sock ) {
+                    Time::HiRes::sleep(1);
+                    next;
+                }
+                push @held, $sock;
+                Time::HiRes::sleep(0.5) if @held % 4 == 0 && @held < 64;
             }
-            # Slices for the loop to accept the last batch into
-            # its client table, so the 65th meets the cap and
-            # not a backlog.
-            Time::HiRes::sleep(1);
-            my @readable = @held ? IO::Select->new(@held)->can_read(0) : ();
+            # The settle: slices for the loop to accept the
+            # last batch, then a full second in which any close
+            # may show itself readable, not an instant sample.
+            Time::HiRes::sleep(2);
+            my @readable = @held ? IO::Select->new(@held)->can_read(1) : ();
             return ( \@held, scalar @readable );
         };
 
+        # Counted and logged, at the accept table: a full
+        # TLS handshake table standing, real connections pending
+        # on a real listener, the product's own accept run
+        # over them. The records are the table, named as that
+        # - the wire arm below is where 64 real held clients
+        # are judged; this arm reads what only the state and
+        # the log can say. Two refusals, because the log is
+        # throttled (the first, then every 64th): the count
+        # must move where the log line lawfully does not.
+        {
+            my $listen = IO::Socket::INET->new(
+                LocalAddr => '127.0.0.1', LocalPort => 0,
+                Listen => 32, ReuseAddr => 1 );
+            my @handles;
+            my $state = { clients => {}, producers => {},
+                listener => $listen, handshake_refusals => 0 };
+            if ($listen) {
+                $listen->blocking(0);
+                for ( 1 .. 64 ) {
+                    open my $fh, '<', File::Spec->devnull or last;
+                    push @handles, $fh;
+                    $state->{clients}{ fileno $fh } =
+                      { sock => $fh, fd => fileno $fh, phase => 'handshake' };
+                }
+            }
+            my $pending = sub {
+                my $peer = $listen && IO::Socket::INET->new(
+                    PeerAddr => '127.0.0.1', PeerPort => $listen->sockport,
+                    Proto => 'tcp', Timeout => 5 );
+                my $seen = $peer
+                  && IO::Select->new($listen)->can_read(5) ? 1 : 0;
+                return ( $peer, $seen );
+            };
+            my ( $peer, $seen ) = $pending->();
+            ok( $listen && keys %{ $state->{clients} } == 64 && $seen,
+                'premise: a full 64 handshake table standing, one real connection pending' )
+              or diag scalar( keys %{ $state->{clients} } ) . ' standing';
+            my @warned;
+            {
+                local $SIG{__WARN__} = sub { push @warned, $_[0] };
+                Developer::Dashboard::WebSocket::_accept_clients( { ssl => 1 }, $state )
+                  if $seen;
+            }
+            ok( $state->{handshake_refusals} == 1
+                  && keys %{ $state->{clients} } == 64
+                  && grep( { /refused at accept.*handshake cap of 64.*count 1/s } @warned ),
+                'issue 547: the refusal past the TLS cap is counted once, logged naming the cap and its count, and the table stands at 64' )
+              or diag "refusals $state->{handshake_refusals}, warned: @warned";
+            close $peer if $peer;
+            ( $peer, $seen ) = $pending->();
+            {
+                local $SIG{__WARN__} = sub { push @warned, $_[0] };
+                Developer::Dashboard::WebSocket::_accept_clients( { ssl => 1 }, $state )
+                  if $seen;
+            }
+            ok( $seen && $state->{handshake_refusals} == 2
+                  && keys %{ $state->{clients} } == 64,
+                'issue 547: a second TLS refusal is counted too, past the throttled log, never silent in the account' )
+              or diag "refusals $state->{handshake_refusals}";
+            close $peer if $peer;
+            close $listen if $listen;
+            close $_ for @handles;
+        }
+
         my ( $plain_server, $plain_port, $plain_ok ) =
           _start_on( handshake_seconds => 600 );
+        # The lawful client first, open before the table
+        # fills. Plain admission remains unchanged: 64 silent
+        # plain handshakes do not refuse the next client.
+        my ( $lawful, $lawful_status ) =
+          $plain_ok ? _plain_handshake( $plain_port, 20 ) : ();
         my ( $held, $readable ) = $hold->($plain_port);
-        ok( $plain_ok && @{$held} == 64 && $readable == 0,
-            'premise: 64 silent plain connections stand held, none closed' )
-          or diag scalar( @{$held} ) . " held, $readable readable";
-        my ( $sock, $status ) = Local::WebSocketProbe::ws_handshake($plain_port);
-        like( $status // '', qr{^HTTP/1\.1 101},
-            'issue 547: the 65th plain client still gets its 101, plain ws unchanged by the TLS cap' );
+        ok( $plain_ok && ( $lawful_status // '' ) =~ m{^HTTP/1\.1 101}
+              && @{$held} == 64 && $readable == 0,
+            'premise: one lawful client open and 64 silent plain handshake connections held, none closed' )
+          or diag scalar( @{$held} ) . " held, $readable readable, lawful "
+          . ( $lawful_status // 'none' );
+        # Twenty seconds, this file's own read: a loop working
+        # through 64 held sockets on a loaded leg is slow, not
+        # starved, and the shared probe's fixed five could not
+        # tell the two apart. Plain mode keeps the previous
+        # admission behaviour and answers this upgrade.
+        my ( $sock, $status, $raw, $refused_closed ) =
+          _plain_handshake( $plain_port, 20 );
+        ok( $sock && !$refused_closed && ( $raw // '' ) =~ m{HTTP/1\.1 101},
+            'issue 547: the 65th plain handshake client still gets its 101' )
+          or diag 'closed ' . ( $refused_closed // 0 ) . ', bytes: ' . ( $raw // '' );
         close $sock if $sock;
+
+        # Lawful still works through the refusal: a ping with
+        # this cell's own payload, its pong read back exact.
+        # Liveness beats and any standing text may stand in
+        # front of it, so frames are read to the pong inside
+        # one bound, never one frame assumed.
+        my $pong = '';
+        if ($lawful) {
+            Local::WebSocketProbe::ws_send_frame( $lawful,
+                opcode => 9, payload => 'cap547' );
+            my $bound = Time::HiRes::time() + 20;
+            while ( Time::HiRes::time() < $bound && $pong ne 'cap547' ) {
+                my $left = $bound - Time::HiRes::time();
+                my ( $opcode, $payload ) = Local::WebSocketProbe::ws_recv_frame(
+                    $lawful, $left < 1 ? 1 : int $left );
+                last if !defined $opcode;
+                $pong = $payload if $opcode == 10;
+            }
+        }
+        is( $pong, 'cap547',
+            'issue 547: the lawful open client still answers through the full table, ping for pong exact' );
+
+        # The slot returns. One held client closes; the loop
+        # must read that end of file before the slot is free,
+        # and a connect accepted in the same slice ahead of
+        # the read is lawfully refused - so the client retries
+        # inside one bound, which is its own backed-off road
+        # back, and only a 101 with the other 63 still held
+        # greens. A slot leaked for good refuses every retry
+        # and reds at the bound.
+        close shift @{$held};
+        my ( $next, $next_status ) = ( undef, '' );
+        my $slot_bound = Time::HiRes::time() + 60;
+        while ( Time::HiRes::time() < $slot_bound ) {
+            my ( $try, $try_status ) = _plain_handshake( $plain_port, 10 );
+            if ( ( $try_status // '' ) =~ m{^HTTP/1\.1 101} ) {
+                ( $next, $next_status ) = ( $try, $try_status );
+                last;
+            }
+            close $try if $try;
+            Time::HiRes::sleep(0.25);
+        }
+        my @still = @{$held} ? IO::Select->new( @{$held} )->can_read(0.5) : ();
+        ok( ( $next_status // '' ) =~ m{^HTTP/1\.1 101}
+              && @{$held} == 63 && !@still,
+            'issue 547: a held client closing leaves plain admission available, the next client gets its 101, the other 63 stand' )
+          or diag 'next ' . ( $next_status || 'none' ) . ', '
+          . scalar( @{$held} ) . ' held, ' . scalar(@still) . ' readable';
+        close $next if $next;
+        close $lawful if $lawful;
         close $_ for @{$held};
         Time::HiRes::sleep(0.2);
         eval { $plain_server->stop };
@@ -1350,11 +1717,15 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
           or diag scalar( @{$held} ) . " held, $readable readable";
         my $extra = IO::Socket::INET->new(
             PeerAddr => '127.0.0.1', PeerPort => $cap_port,
-            Proto => 'tcp', Timeout => 5,
+            Proto => 'tcp', Timeout => 10,
         );
         my $closed = 0;
         if ($extra) {
-            my $deadline = Time::HiRes::time() + 5;
+            # Twenty seconds for the close: the accept that
+            # refuses it waits behind the same slices the held
+            # 64 cost, and five red a cap that was standing.
+            # A connection admitted and held still reds here.
+            my $deadline = Time::HiRes::time() + 20;
             while ( Time::HiRes::time() < $deadline ) {
                 if ( IO::Select->new($extra)->can_read(0.2) ) {
                     my $buffer = '';
@@ -1365,7 +1736,7 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
             }
         }
         ok( $extra && $closed,
-            'control: the 65th TLS-phase connection is closed at accept, the cap stands where it belongs' );
+            'issue 547: the 65th TLS-phase connection is closed at accept' );
         close $extra if $extra;
         close $_ for @{$held};
         Time::HiRes::sleep(0.2);
@@ -1404,20 +1775,38 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         open my $sfh, '>', $seam or die "place the exit seam: $!";
         print {$sfh} "force exit\n";
         close $sfh;
+        # The seam stands until down is shown twice running,
+        # never on one unanswered probe. The loop meets the
+        # seam only at a slice boundary, so a loop stalled
+        # inside a slice under load failed the old one second
+        # probe while still serving A - and the seam was then
+        # unlinked before that slice ever ended, the worker
+        # served A for good, and three cells red on staging.
+        # Each probe here may spend three seconds on TLS and
+        # three on the upgrade, the two stand a second apart,
+        # and any 101 resets the count: the seam is lifted
+        # only after about seven seconds of nothing completing
+        # with it placed the whole while, so a stall that ends
+        # inside that span meets the seam and leaves. The
+        # listener handle the object holds means connects land
+        # in a backlog rather than being refused, so refused
+        # is not evidence on offer; unanswered, twice, is.
         my $down     = 0;
-        my $deadline = Time::HiRes::time() + 20;
+        my $quiet    = 0;
+        my $deadline = Time::HiRes::time() + 60;
         while ( Time::HiRes::time() < $deadline && !$down ) {
-            my ( $probe, $probe_status ) = _tls_handshake( $port, 1 );
-            $down = 1 if ( $probe_status // '' ) !~ m{^HTTP/1\.1 101};
+            my ( $probe, $probe_status ) = _tls_handshake( $port, 3 );
+            $quiet = ( $probe_status // '' ) =~ m{^HTTP/1\.1 101} ? 0 : $quiet + 1;
+            $down  = 1 if $quiet >= 2;
             close $probe if $probe;
-            Time::HiRes::sleep(0.2) if !$down;
+            Time::HiRes::sleep(1) if !$down;
         }
         unlink $seam;
         ok( $down,
             'premise: with the seam placed and the pair rotated, wss stops completing' );
 
         my ( $served_status, $served_fp, $last_error ) = ( '', '', '' );
-        $deadline = Time::HiRes::time() + 30;
+        $deadline = Time::HiRes::time() + 60;
         while ( Time::HiRes::time() < $deadline ) {
             my $started = eval { $server->start; 1 };
             $last_error = $@ // '' if !$started;
@@ -1438,6 +1827,148 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         is( $server->port, $port,
             'issue 547: on the same fixed port' );
         eval { $server->stop };
+    }
+
+    # Loop-back 11 (CodeRabbit, PR 557): a retirement whose
+    # teardown was never proven. The clean control above
+    # leaves through the force-exit seam; here the serving
+    # loop itself throws - _select_ready redefined before
+    # start, wrapping the original, dying one-shot when its
+    # flag file stands (the seam precedents in this file) -
+    # and the recovery then refuses the rotated pair's digest
+    # three times running and retires. No live producer is
+    # needed to stage the unconfirmed teardown: the loop
+    # throw itself is reported "not proven stopped" on the
+    # generation's stop channel, whatever producers stood.
+    # Today start() meets the retirement, clears running and
+    # the producer map without ever reading that channel, a
+    # restart replaces the channel whole, and stop() answers
+    # clean over a teardown nobody proved - and where the
+    # restart's certificate proof fails instead, stop() still
+    # answers 1. The invariant, never the mechanism: either
+    # start() dies naming the unconfirmed teardown, or the
+    # restart serves pair B and the stop() after it dies
+    # naming what was not proven stopped. Success with a
+    # clean unnamed stop is the fault, in both arms. These
+    # servers stand outside @servers on purpose: a retained
+    # stop error is the verdict being judged, and the inline
+    # teardown at the end of this file must not die over it.
+    {
+        my $flag_dir = tempdir( CLEANUP => 1 );
+        my $throw_flag = File::Spec->catfile( $flag_dir, 'throw-in-loop' );
+        my $real_select = \&Developer::Dashboard::WebSocket::_select_ready;
+        {
+            no warnings qw(redefine once);
+            *Developer::Dashboard::WebSocket::_select_ready = sub {
+                if ( -e $throw_flag ) {
+                    unlink $throw_flag;
+                    die "issue547 staged serving loop explosion\n";
+                }
+                return $real_select->(@_);
+            };
+        }
+        my $unconfirmed =
+          qr/not proven stopped|did not stop cleanly|unconfirmed|teardown/i;
+        my $retire = sub {
+            my ($mode) = @_;
+            my $dir = tempdir( CLEANUP => 1 );
+            my ( $cert, $key ) = _make_pair( $dir, "issue547-thrown-a-$mode" );
+            my ( $b_cert, $b_key ) = _make_pair( $dir, "issue547-thrown-b-$mode" );
+            my $fp_a = _cert_fingerprint($cert);
+            my $fp_b = _cert_fingerprint($b_cert);
+            my $port = Local::WebSocketProbe::free_port();
+            Local::WebSocketProbe::set_web_config( $config,
+                { websocket_port => $port } );
+            my $server = Developer::Dashboard::WebSocket->new(
+                paths => $paths, ssl => 1, setup_seconds => 30,
+                ssl_cert_file => $cert, ssl_key_file => $key );
+            my $started = eval { $server->start; 1 };
+            my ( $sock, $status ) = $started ? _tls_handshake($port) : ();
+            my $served_a = $sock
+              && ( $status // '' ) =~ m{^HTTP/1\.1 101}
+              && ( $sock->get_fingerprint('sha256') // '' ) eq $fp_a;
+            close $sock if $sock;
+            $lay->( $cert, $slurp->($b_cert) );
+            $lay->( $key,  $slurp->($b_key) );
+            $lay->( $throw_flag, "throw\n" );
+            my $bound = Time::HiRes::time() + 30;
+            Time::HiRes::sleep(0.05)
+              while -e $throw_flag && Time::HiRes::time() < $bound;
+            my $threw = !-e $throw_flag ? 1 : 0;
+            if ( $mode eq 'certfail' ) {
+                my ( undef, $c_key ) = _make_pair( $dir, 'issue547-thrown-c' );
+                $lay->( $key, $slurp->($c_key) );
+            }
+            my ( $start_died, $start_error, $served_b ) = ( 0, '', 0 );
+            my $start_calls = 0;
+            $bound = Time::HiRes::time() + 90;
+            while ( Time::HiRes::time() < $bound ) {
+                $start_calls++;
+                my $lived = eval { $server->start; 1 };
+                if ( !$lived ) {
+                    $start_died  = 1;
+                    $start_error = $@ // '';
+                    last;
+                }
+                if ( $mode eq 'restart' ) {
+                    my ( $probe, $probe_status ) = _tls_handshake( $port, 2 );
+                    $served_b = 1
+                      if $probe
+                      && ( $probe_status // '' ) =~ m{^HTTP/1\.1 101}
+                      && ( $probe->get_fingerprint('sha256') // '' ) eq $fp_b;
+                    close $probe if $probe;
+                    last if $served_b;
+                }
+                Time::HiRes::sleep(0.25);
+            }
+            my $running_before_stop = $server->{running} ? 1 : 0;
+            my $stop_lived = eval { $server->stop; 1 };
+            my $stop_error = $@ // '';
+            my ($retired_queued) =
+              Developer::Dashboard::GoRoutine::_eng_chan_snapshot(
+                $server->{chan_retired} );
+            eval { $server->stop };
+            return {
+                served_a => $served_a, threw => $threw,
+                start_died => $start_died, start_error => $start_error,
+                served_b => $served_b,
+                start_calls => $start_calls,
+                running_before_stop => $running_before_stop,
+                stop_lived => $stop_lived ? 1 : 0, stop_error => $stop_error,
+                retired_queued => $retired_queued,
+            };
+        };
+
+        my $arm = $retire->('restart');
+        ok( $arm->{served_a},
+            'premise: the worker serves pair A before the loop throws' );
+        ok( $arm->{threw} && ( $arm->{start_died} || $arm->{served_b} ),
+            'premise: the loop threw one-shot, recovery refused the rotated digest and retired, and start-before-stop reached a verdict inside the bound' )
+          or diag "start [$arm->{start_error}]";
+        ok( ( $arm->{start_died} && $arm->{start_error} =~ $unconfirmed )
+              || ( $arm->{served_b} && !$arm->{stop_lived}
+                && $arm->{stop_error} =~ /not proven stopped/i ),
+            'issue 547: an unconfirmed teardown is never lost - start dies naming it, or the restart serves pair B and stop dies naming what was not proven stopped, never success with a clean unnamed stop' )
+          or diag "start_died=$arm->{start_died} [$arm->{start_error}], "
+          . "served_b=$arm->{served_b}, "
+          . "retired_queued=$arm->{retired_queued}, "
+          . "stop_lived=$arm->{stop_lived} [$arm->{stop_error}]";
+
+        $arm = $retire->('certfail');
+        ok( $arm->{served_a} && $arm->{threw},
+            'premise: the second worker serves pair A and its loop throws, the pair then mismatched' );
+        ok( $arm->{start_died},
+            'issue 547: start-before-stop over the mismatched pair dies inside the bound' )
+          or diag "start_died=$arm->{start_died} [$arm->{start_error}], "
+          . "served_b=$arm->{served_b}, calls=$arm->{start_calls}, "
+          . "running=$arm->{running_before_stop}, retired_queued=$arm->{retired_queued}, "
+          . "stop_lived=$arm->{stop_lived} [$arm->{stop_error}]";
+        ok( !$arm->{stop_lived} && $arm->{stop_error} =~ $unconfirmed,
+            'issue 547: and stop still dies naming the unconfirmed teardown behind that failed start, never 1' )
+          or diag "start [$arm->{start_error}], stop_lived=$arm->{stop_lived} [$arm->{stop_error}]";
+
+        no warnings qw(redefine once);
+        *Developer::Dashboard::WebSocket::_select_ready = $real_select;
     }
 }
 
@@ -1494,13 +2025,10 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         my $root   = Local::WebSocketProbe::repo_root();
         my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-dom-driver.js' );
         my $lib    = File::Spec->catfile( $root, 'share', 'public', 'js', 'websocket.js' );
-        require Capture::Tiny;
         my $out;
         {
             local $ENV{NODE_PATH} = $modules;
-            ($out) = Capture::Tiny::capture {
-                system( 'node', $driver, $page_file, $lib );
-            };
+            $out = _run_node( $node, $driver, $page_file, $lib );
         }
         $out //= '';
         my ($line) = $out =~ /^OBS (\{.*\})$/m;
@@ -1523,14 +2051,12 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
 
 # The bridge backoff, as behaviour over captured timers.
 SKIP: {
-    skip 'node, named prerequisite for the bridge behaviour cells, is not available on this leg', 17 if !command_in_path('node');
+    my $node = command_in_path_direct('node');
+    skip 'node, named prerequisite for the bridge behaviour cells, is not available on this leg', 17 if !$node;
     my $root   = Local::WebSocketProbe::repo_root();
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-backoff-driver.js' );
     my $lib    = File::Spec->catfile( $root, 'share', 'public', 'js', 'websocket.js' );
-    require Capture::Tiny;
-    my ($out) = Capture::Tiny::capture {
-        system( 'node', $driver, $lib );
-    };
+    my $out = _run_node( $node, $driver, $lib );
     $out //= '';
     my ($line) = $out =~ /^OBS (\{.*\})$/m;
     my $obs = $line ? eval { $JSON->decode($line) } : undef;
@@ -1559,6 +2085,30 @@ SKIP: {
     is_deeply( $obs->{lateClosedReplay} // ['unreported'],
         [],
         'issue 547: after a user close a late handler hears nothing until the next state' );
+    # CodeRabbit, PR 557: A closes the library inside its
+    # disconnected callback, B stands after A. Closed is the
+    # last word B hears - the superseded outer dispatch may
+    # not deliver disconnected behind it.
+    is_deeply( $obs->{supersededA} // [],
+        [ 'close', 'disconnected', 'closed' ],
+        'issue 547: the handler that closes on disconnected hears it, then closed' );
+    is_deeply( $obs->{supersededB} // [],
+        [ 'close', 'closed' ],
+        'issue 547: a later handler ends closed, never a stale disconnected behind the close' );
+    ok( ( $obs->{supersededTimers} // -1 ) == 0
+          && !@{ $obs->{supersededLate} // ['unreported'] },
+        'issue 547: and no retry stands armed, a late handler hears nothing' );
+    # CodeRabbit, PR 557: A calls close() again inside its
+    # closed callback. A repeated close changes no session,
+    # so B behind it - the page handler's place - must still
+    # hear closed, or the notice stands over a stopped bridge.
+    is_deeply( $obs->{repeatA} // [], ['closed'],
+        'issue 547: the handler that closes again on closed hears closed once' );
+    is_deeply( $obs->{repeatB} // [], ['closed'],
+        'issue 547: a later handler still hears closed - a repeated close invalidates nothing' );
+    ok( ( $obs->{repeatTimers} // -1 ) == 0
+          && !@{ $obs->{repeatLate} // ['unreported'] },
+        'issue 547: and no retry stands, a late handler hears nothing' );
     ok( ( $obs->{constructions} // 0 ) >= 9,
         'guard: the bridge keeps trying inside the cap, it does not give up' );
 }
@@ -2169,7 +2719,9 @@ t/1174-issue547-wss-bridge.t - pins for the HTTPS WebSocket bridge: TLS on the w
 Pin issue 547 under the contract Ryan ruled on 17 Dec 2026:
 an ssl construction of the WebSocket server terminates TLS
 with the dashboard certificate and carries real handshake
-and frame data, plain ws stands unchanged, a plain client
+and frame data, plain ws stands unchanged by this issue
+(the 65th plain handshake still gets 101), a TLS handshake
+cap of 64 (the 65th refused, counted and logged), a plain client
 against the TLS listener takes nothing down, an unusable
 certificate dies at start naming it with nothing serving
 plain behind the failure, the companion passes the serve
@@ -2209,7 +2761,27 @@ fixture dashboard certificate is made by the product's own
 generator, which runs it, so a leg without it reds at that
 premise and stops there, before any collector or server
 starts. The explicit and expired pairs alone are staged
-with IO::Socket::SSL::Utils.
+with IO::Socket::SSL::Utils. Criterion 3 stages the real
+background start whole, thirty cells a road: the POSIX
+road on a POSIX leg, the Windows road on the Windows leg,
+the other skipping by name, never a pass. An expired
+dashboard pair must fail the start naming the certificate
+and its expiry in the failure returned to the caller, with
+nothing plain on either port and no running record, and a
+valid pair on the same ports must stage, serve wss and
+HTTPS, record running and stop clean. The expired arm runs
+at the product's own refusal budget, so it is as slow as
+that refusal is. Behind the window arms and the valid
+control, each road also judges a legacy profile-failing
+pair with a mismatched key - the background start must
+regenerate and serve it as the foreground does - and the
+profile-passing mismatched guard, which must still fail
+naming the certificate. A retirement whose serving loop
+threw must never lose its unconfirmed teardown to a
+start-before-stop, in the restart and certificate-failure
+arms alike, and the Guide and bridge comments carry no
+pre-547 reconnect claim, Connection Liveness carrying the
+true account itself.
 
 =head1 WHAT USES IT
 

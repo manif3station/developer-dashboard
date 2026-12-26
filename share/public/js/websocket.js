@@ -212,6 +212,7 @@
   // the standing state after it, never reconnecting alone.
   // An open clears it; a user close clears it with the rest.
   var bridgeDown = false;
+  var stateDispatch = 0;
 
   // The canonical form of a subscription identity: the long
   // form of a command subscription whose name is the command
@@ -444,11 +445,23 @@
     }
   }
 
+  // A state callback can synchronously close the bridge or fire a
+  // newer state. Stop the superseded snapshot before it reaches the
+  // handlers that follow the callback.
+  function dispatchState(state) {
+    var dispatch = ++stateDispatch;
+    var handlers = stateHandlers.slice();
+    for (var i = 0; i < handlers.length; i++) {
+      if (dispatch !== stateDispatch) return;
+      deliverState(handlers[i], state);
+    }
+  }
+
   function fireState(state) {
     if (state === 'disconnected') bridgeDown = true;
     else if (state === 'open' || state === 'reconnected') bridgeDown = false;
     currentState = state;
-    stateHandlers.slice().forEach(function (fn) { deliverState(fn, state); });
+    dispatchState(state);
   }
 
   function deliver(identity, frame, envelope, sourceToken) {
@@ -1814,6 +1827,9 @@
       reconnectTimer = global.setTimeout(openSocket, reconnectDelay);
       reconnectDelay = Math.min(reconnectDelay * 2, 30000);
       fireState('disconnected');
+      // A disconnected handler may have closed or reconnected the
+      // session; its old close completion must not publish reconnecting.
+      if (socketSession !== watchdogSession || closedByUser) return;
       fireState('reconnecting');
     }
     // The bounded close watchdog (issue 549). Armed when a
@@ -2989,6 +3005,8 @@
       Object.keys(subscriptions).forEach(function (identity) { D2WS.unsubscribe(identity); });
     },
     close: function () {
+      // A close called again from a closed handler changes no session.
+      if (closedByUser) return;
       // An explicit close settles every pending one-shot call
       // as a connection failure through the call's own
       // cleanup; the state handlers see nothing of it, so the
@@ -3000,7 +3018,9 @@
       // detached, the settles run entirely locally. The
       // detached socket is closed through its own close()
       // once the settles are done.
+      var wasDown = bridgeDown;
       closedByUser = true;
+      stateDispatch++;
       watchdogSession++;
       var ws = socket;
       socket = null;
@@ -3024,6 +3044,7 @@
       if (ws) {
         try { ws.close(); } catch (err) {}
       }
+      if (wasDown) dispatchState('closed');
     }
   };
 

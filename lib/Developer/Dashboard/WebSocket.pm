@@ -159,8 +159,9 @@ sub new {
 # the bind, nothing ever serves plain behind it.
 # Input: bind host, optional configured host names and certificate lifetime
 #        in days.
-# Output: (certificate file, key file); dies with a certificate
-#         sentinel for invalid pairs or the original generation error.
+# Output: (certificate file, key file, certificate digest); dies
+#         with a certificate sentinel for invalid pairs or the
+#         original generation error.
 sub _ssl_pair_or_die {
     my ( $self, $host, $hosts, $validity_days ) = @_;
     require IO::Socket::SSL;
@@ -387,12 +388,18 @@ sub start {
     my $settings = $config->web_settings;
     my $host     = $settings->{host};
     my $port     = $settings->{websocket_port};
+    my @certificate_hosts = @{ $settings->{ssl_subject_alt_names} || [] };
+    my $requested_web_host = $ENV{DEVELOPER_DASHBOARD_WEB_HOST};
+    push @certificate_hosts, $requested_web_host
+      if defined $requested_web_host
+      && length $requested_web_host
+      && !grep { $_ eq $requested_web_host } @certificate_hosts;
     # Issue 547: the pair is proven before the bind, so an
     # unusable certificate is a failed start with no port held
     # and nothing serving plain under an ssl construction.
     my ( $ssl_cert_file, $ssl_key_file, $ssl_cert_digest ) =
       $self->{ssl}
-      ? $self->_ssl_pair_or_die( $host, $settings->{ssl_subject_alt_names},
+      ? $self->_ssl_pair_or_die( $host, \@certificate_hosts,
             $settings->{ssl_validity_days} )
       : ( undef, undef, undef );
     my $listener = IO::Socket::INET->new(
