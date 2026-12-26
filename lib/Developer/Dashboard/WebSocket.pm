@@ -2,6 +2,10 @@ package Developer::Dashboard::WebSocket;
 
 use strict;
 use warnings;
+{
+    package IO::Socket::SSL;
+    our $SSL_ERROR;
+}
 our $VERSION = '6.59';
 
 use Digest::SHA qw(sha1);
@@ -1753,7 +1757,7 @@ sub _advance_tls_clients {
             $client->{phase} = 'handshake';
             next;
         }
-        my $want = do { no warnings 'once'; $IO::Socket::SSL::SSL_ERROR };
+        my $want = $IO::Socket::SSL::SSL_ERROR;
         next
           if defined $want
           && ( $want eq IO::Socket::SSL::SSL_WANT_READ()

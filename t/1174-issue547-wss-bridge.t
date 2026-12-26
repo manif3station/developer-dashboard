@@ -82,37 +82,20 @@ use warnings;
 #     seam's clock, not the child's. Acceptance criterion 2
 #     (whole background HTTPS serve on a real leg) is where
 #     it is judged, timed, or it stands unjudged.
-# (2) Certificate-death naming in background. Criterion 3:
-#     an expired certificate in background, the start fails
-#     naming it, nothing plain, no record claiming a running
-#     serve. Today the child dies naming the certificate
-#     into its own stderr log (the companion cells below
-#     prove that death in process), the Windows poll checks
-#     no child death, and exhaustion dies naming the child
-#     pid and status alone - not the certificate, and not
-#     even the log, which the POSIX exhaustion does name
-#     (its death names the log paths, still never the
-#     certificate, so criterion 3's naming is owed on both
-#     background roads, not Windows alone). A real-leg cell
-#     for criterion 3 is therefore DESIGNED RED today on
-#     the naming half. No seam pin may stand for it: a
-#     staged spawn writing the log itself, under a synthetic
-#     pid, could red a correct fix that detects the real
-#     child's death, and could green a fix that only reads a
-#     log no child wrote. So the cells at the end of this
-#     file stage the real background start itself, on each
-#     road's own platform (Ryan, 20 Dec 2026: criterion 3
-#     in 547, no weakening, no new ticket, pinned red first)
-#     - expired dashboard pair, the start's own death judged
-#     for the certificate and its expiry, both ports
-#     unserved, no running record, a valid-pair control on
-#     the same ports. The road this leg is not skips by name,
-#     never a pass; until the Windows and Mac legs run them,
-#     those background roads stand unrun there.
+# (2) Criterion 3, background certificate death: RuntimeManager
+#     prepares and proves the dashboard pair before spawning the
+#     background server. An expired pair makes start_web fail with
+#     the certificate path and expiry; no listener or running state
+#     is left behind. The cells below exercise the real background
+#     start on each road at its own budget, then run a valid-pair
+#     control on the same ports. Each road is judged only on its own
+#     platform: the Windows cells skip by name on this POSIX leg and
+#     remain unproved here until a Windows leg runs them.
 
 use Config ();
 use Cwd qw(abs_path);
 use Digest::SHA qw(sha1);
+use Errno qw(EAGAIN EWOULDBLOCK);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
@@ -135,6 +118,19 @@ use Developer::Dashboard::PerlEnv ();
 use Local::WebSocketProbe;
 
 use Developer::Dashboard::Platform qw(command_in_path_direct);
+
+{
+    package Local::Issue547::PendingSocket;
+    our @ISA = ('IO::Socket::INET');
+
+    # pending()
+    # Reports TLS record-layer bytes for a non-blocking fixture socket.
+    # Input: socket object; the fixture deliberately keeps this true so a
+    #         later loop pass retries bytes that were not readable earlier.
+    # Output: true.
+    sub pending { return 1 }
+}
+package main;
 
 my $JSON = JSON::XS->new->allow_nonref;
 
@@ -181,8 +177,59 @@ if ( !$ssl_loaded ) {
     exit 0;
 }
 ok( 1, 'prerequisite: IO::Socket::SSL, a product dependency, loads' );
+my $websocket_source_path = File::Spec->catfile(
+    $Bin, '..', 'lib', 'Developer', 'Dashboard', 'WebSocket.pm'
+);
+open my $websocket_source_fh, '<', $websocket_source_path
+  or BAIL_OUT("Unable to read the WebSocket source for the warning-policy pin: $!");
+my $websocket_source = do { local $/; <$websocket_source_fh> };
+close $websocket_source_fh
+  or BAIL_OUT("Unable to close the WebSocket source after the warning-policy pin: $!");
+ok( $websocket_source !~ /no\s+warnings\b[^;\n]*\bonce\b/,
+    'issue 547: product WebSocket handling does not suppress the once warning' );
 require Developer::Dashboard::WebSocket;
 require Developer::Dashboard::Web::Server;
+
+# A TLS record can be reported pending just as the non-blocking descriptor
+# stops being readable. EAGAIN must preserve the client so the next loop pass
+# can retry the still-pending record bytes.
+{
+    my $listener = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0,
+        Listen => 1, Proto => 'tcp', ReuseAddr => 1,
+    ) or BAIL_OUT("Unable to create the pending-byte fixture listener: $!");
+    my $peer = IO::Socket::INET->new(
+        PeerAddr => '127.0.0.1', PeerPort => $listener->sockport,
+        Proto => 'tcp', Timeout => 5,
+    ) or BAIL_OUT("Unable to connect the pending-byte fixture peer: $!");
+    my $sock = $listener->accept
+      or BAIL_OUT("Unable to accept the pending-byte fixture peer: $!");
+    $sock->blocking(0);
+    bless $sock, 'Local::Issue547::PendingSocket';
+    my $fd = fileno $sock;
+    my $client = { fd => $fd, sock => $sock, phase => 'handshake', in => '' };
+    my $state = { clients => { $fd => $client } };
+    Developer::Dashboard::WebSocket::_read_tls_pending(
+        { ssl => 1 }, $state, undef, undef, undef
+    );
+    my $first_errno = 0 + $!;
+    ok( $first_errno == EAGAIN || $first_errno == EWOULDBLOCK,
+        'issue 547 review pin: the pending TLS read can hit transient EAGAIN' );
+    ok( exists $state->{clients}{$fd},
+        'issue 547 review pin: transient EAGAIN leaves the pending client registered' );
+    my $request = "GET / HTTP/1.1\r\n";
+    my $written = syswrite( $peer, $request );
+    is( $written, length $request,
+        'issue 547 review pin: the peer supplies bytes before the retry pass' );
+    Developer::Dashboard::WebSocket::_read_tls_pending(
+        { ssl => 1 }, $state, undef, undef, undef
+    );
+    is( $client->{in}, $request,
+        'issue 547 review pin: a later pending pass consumes bytes after EAGAIN' );
+    close $sock;
+    close $peer;
+    close $listener;
+}
 
 # d2 init is a child process too. Keep its startup environment on the same
 # normalised search path used by the SSL fixture children below.
