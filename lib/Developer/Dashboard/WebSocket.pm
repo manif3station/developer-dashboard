@@ -2922,7 +2922,7 @@ sub _new_collector_producer {
 # underlying error is deliberately not propagated, because it can
 # carry values from the failing environment file).
 sub _command_env_overlay {
-    my ( $cfg, $dispatcher, $skill, $spec ) = @_;
+    my ( $cfg, $dispatcher, $skill, $spec, $hook_result ) = @_;
     my @env_layers = @{ $spec->{env_skill_layers} || $spec->{skill_layers} || [] };
     my $overlay = eval {
         my %base = $dispatcher->skill_env(
@@ -2930,6 +2930,7 @@ sub _command_env_overlay {
             skill_path   => $spec->{skill_path},
             skill_layers => \@env_layers,
             command      => $spec->{command_name},
+            result_state => ref($hook_result) eq 'HASH' ? $hook_result->{result_state} : undef,
         );
         my %before = %ENV;
         my %merged;
@@ -2938,6 +2939,16 @@ sub _command_env_overlay {
             local $ENV{DEVELOPER_DASHBOARD_ENV_AUDIT};
             local %Developer::Dashboard::EnvAudit::AUDIT;
             local @INC = @INC;
+            Developer::Dashboard::Runtime::Result::set_current(
+                ref($hook_result) eq 'HASH' && ref($hook_result->{result_state}) eq 'HASH'
+                  ? $hook_result->{result_state} : {}
+            );
+            if ( ref($hook_result) eq 'HASH' && ref($hook_result->{last_result}) eq 'HASH' ) {
+                Developer::Dashboard::Runtime::Result::set_last_result( $hook_result->{last_result} );
+            }
+            else {
+                Developer::Dashboard::Runtime::Result::clear_last_result();
+            }
             Developer::Dashboard::EnvLoader->load_skill_runtime_layers(
                 paths        => $cfg->{paths},
                 skill_layers => \@env_layers,
@@ -3008,13 +3019,11 @@ sub _new_command_producer {
     # keep the decoded command.
     $skill   = _disk_name($skill)   if defined $skill;
     $command = _disk_name($command) if defined $command;
-    my $spec = $command ? $dispatcher->command_spec( $skill, $command ) : undef;
+    my $spec = defined $command && $command ne ''
+      ? $dispatcher->command_spec( $skill, $command ) : undef;
     my $path = $spec ? $spec->{cmd_path} : undef;
     return ( undef, "Subscription refused: unknown command '$parsed->{command}'" )
       if !$path;
-    my $env_overlay = _command_env_overlay( $cfg, $dispatcher, $skill, $spec );
-    return ( undef, "Subscription refused: the skill environment could not be loaded for command '$parsed->{command}'" )
-      if !$env_overlay;
     # Issue 549: the frame was decoded once, and decoding
     # must not re-tokenise it. Only the ASCII separators the
     # byte road always split on may split, so a nonbreaking
@@ -3027,9 +3036,25 @@ sub _new_command_producer {
     # tokens above are matched the same way for the same
     # reason.
     my @args = defined $parsed->{args} ? $parsed->{args} =~ /([^ \t\n\f\r\x0B]+)/g : ();
+    my $hook_result = $dispatcher->execute_hooks( $skill, $command, @args );
+    my $env_overlay = _command_env_overlay( $cfg, $dispatcher, $skill, $spec, $hook_result );
+    return ( undef, "Subscription refused: the skill environment could not be loaded for command '$parsed->{command}'" )
+      if !$env_overlay;
     my $tmp  = File::Temp->new( UNLINK => 0, SUFFIX => '.wslog' );
     my $file = $tmp->filename;
     close $tmp;
+    if ( ref($hook_result) eq 'HASH' && ref($hook_result->{hooks}) eq 'HASH' ) {
+        open my $hook_log, '>>:raw', $file
+          or return ( undef, "Subscription refused: command '$parsed->{command}' hook output could not be recorded" );
+        for my $entry ( sort keys %{ $hook_result->{hooks} } ) {
+            my $result = $hook_result->{hooks}{$entry};
+            next if ref($result) ne 'HASH';
+            print {$hook_log} $result->{stdout} if defined $result->{stdout} && $result->{stdout} ne '';
+            print {$hook_log} $result->{stderr} if defined $result->{stderr} && $result->{stderr} ne '';
+        }
+        close $hook_log
+          or return ( undef, "Subscription refused: command '$parsed->{command}' hook output could not be recorded" );
+    }
     # The spawned pid must BE the command's pid - the pid the stream
     # names and the idle rule terminates - so the command runs inside
     # one wrapper process, never behind a second exec'd parent. The

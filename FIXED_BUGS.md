@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A command named `0` was treated as absent by skill dispatch, command lookup,
+  completion, and WebSocket subscriptions. Command checks now distinguish an
+  empty or missing name from the valid string `0`; WebSocket command producers
+  also run the matching skill hooks and expose their output and result state.
+  Top-level custom command and hook lookup now validate path segments so a
+  traversal token cannot reach a sibling command or its hook directory.
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card

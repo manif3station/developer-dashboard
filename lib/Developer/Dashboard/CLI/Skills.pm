@@ -246,7 +246,8 @@ sub _skills_action_exec {
     require Developer::Dashboard::SkillDispatcher;
     my $skill_name = shift @argv;
     die "Usage: d2 <skill-name>.<command> [args...]\n" if !defined $skill_name || $skill_name eq '';
-    my $skill_cmd  = shift @argv || die "Usage: d2 <skill-name>.<command> [args...]\n";
+    my $skill_cmd  = shift @argv;
+    die "Usage: d2 <skill-name>.<command> [args...]\n" if !defined $skill_cmd || $skill_cmd eq '';
     my $dispatcher = Developer::Dashboard::SkillDispatcher->new();
     my $result = $dispatcher->exec_command( $skill_name, $skill_cmd, @argv );
     if ( $result->{error} ) {

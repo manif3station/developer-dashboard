@@ -154,7 +154,7 @@ sub _top_level_candidates {
         for my $entry ( sort grep { $_ ne '.' && $_ ne '..' && $_ ne 'dd' && $_ !~ /\.d\z/ } readdir $dh ) {
             my $path = File::Spec->catfile( $root, $entry );
             my $logical = _logical_command_name($entry);
-            next if !$logical;
+            next if !defined $logical || $logical eq '';
             next if $seen{$logical}++;
             next if !( -d $path || is_runnable_file( File::Spec->catfile( $root, $logical ) ) );
             push @candidates, $logical;
@@ -213,7 +213,7 @@ sub _collect_skill_commands {
         opendir my $dh, $cli_root or die "Unable to read $cli_root: $!";
         for my $entry ( sort grep { $_ ne '.' && $_ ne '..' && $_ !~ /\.d\z/ } readdir $dh ) {
             my $logical = _logical_command_name($entry);
-            next if !$logical;
+            next if !defined $logical || $logical eq '';
             next if !is_runnable_file( File::Spec->catfile( $cli_root, $logical ) );
             push @entries, { full => $logical eq '__init__' ? $prefix : "$prefix.$logical" };
         }

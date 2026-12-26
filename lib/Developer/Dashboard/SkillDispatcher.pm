@@ -80,7 +80,7 @@ sub DESTROY {
 sub dispatch {
     my ( $self, $skill_name, $command, @args ) = @_;
     return { error => 'Missing skill name' } if (!defined $skill_name || $skill_name eq '');
-    return { error => 'Missing command name' } if !$command;
+    return { error => 'Missing command name' } if !defined $command || $command eq '';
 
     my $skill_path = $self->{manager}->get_skill_path( $skill_name, include_disabled => 1 );
     my $suggest = Developer::Dashboard::CLI::Suggest->new(
@@ -147,7 +147,7 @@ sub dispatch {
 sub exec_command {
     my ( $self, $skill_name, $command, @args ) = @_;
     return { error => 'Missing skill name' } if (!defined $skill_name || $skill_name eq '');
-    return { error => 'Missing command name' } if !$command;
+    return { error => 'Missing command name' } if !defined $command || $command eq '';
 
     my $skill_path = $self->{manager}->get_skill_path( $skill_name, include_disabled => 1 );
     my $suggest = Developer::Dashboard::CLI::Suggest->new(
@@ -203,7 +203,7 @@ sub exec_command {
 # Output: hash with hook results and environment.
 sub execute_hooks {
     my ( $self, $skill_name, $command, @args ) = @_;
-    return { hooks => {}, result_state => {} } if (!defined $skill_name || $skill_name eq '') || !$command;
+    return { hooks => {}, result_state => {} } if (!defined $skill_name || $skill_name eq '') || !defined $command || $command eq '';
     my $skill_path = $self->{manager}->get_skill_path( $skill_name, include_disabled => 1 );
     return { hooks => {}, result_state => {} } if !$skill_path;
     return { hooks => {}, result_state => {} } if !$self->{manager}->is_enabled($skill_name);
@@ -284,7 +284,7 @@ sub execute_hooks {
 # last_result.
 sub _execute_hooks_streaming {
     my ( $self, $skill_name, $command, $skill_layers, @args ) = @_;
-    return { hooks => {}, result_state => {} } if (!defined $skill_name || $skill_name eq '') || !$command;
+    return { hooks => {}, result_state => {} } if (!defined $skill_name || $skill_name eq '') || !defined $command || $command eq '';
     my @skill_layers = @{ $self->_arrayref_or_empty($skill_layers) };
     return { hooks => {}, result_state => {} } if !@skill_layers;
     my $options = @args && ref( $args[0] ) eq 'HASH' && exists $args[0]{env_skill_layers} ? shift @args : {};
@@ -1126,7 +1126,7 @@ sub get_skill_path {
 # Output: executable file path string or undef.
 sub command_path {
     my ( $self, $skill_name, $command ) = @_;
-    return if (!defined $skill_name || $skill_name eq '') || !$command;
+    return if (!defined $skill_name || $skill_name eq '') || !defined $command || $command eq '';
     my $command_spec = $self->_command_spec( $skill_name, $command );
     return $command_spec ? $command_spec->{cmd_path} : undef;
 }
@@ -1139,7 +1139,7 @@ sub command_path {
 # command_name, or undef when the command cannot be resolved.
 sub command_spec {
     my ( $self, $skill_name, $command ) = @_;
-    return if (!defined $skill_name || $skill_name eq '') || !$command;
+    return if (!defined $skill_name || $skill_name eq '') || !defined $command || $command eq '';
     return $self->_command_spec( $skill_name, $command );
 }
 
@@ -1150,7 +1150,7 @@ sub command_spec {
 # Output: ordered list of absolute hook file paths.
 sub command_hook_paths {
     my ( $self, $skill_name, $command ) = @_;
-    return () if (!defined $skill_name || $skill_name eq '') || !$command;
+    return () if (!defined $skill_name || $skill_name eq '') || !defined $command || $command eq '';
     my $command_spec = $self->_command_spec( $skill_name, $command );
     return () if !$command_spec;
 
@@ -2134,7 +2134,7 @@ sub resolve_route_segments {
 # skill_layers, inherited env_skill_layers, and command_name.
 sub _command_spec {
     my ( $self, $skill_name, $command ) = @_;
-    return if (!defined $skill_name || $skill_name eq '') || !$command;
+    return if (!defined $skill_name || $skill_name eq '') || !defined $command || $command eq '';
 
     my @segments = grep { $_ ne '' } split /\./, $command;
     return if !@segments;
