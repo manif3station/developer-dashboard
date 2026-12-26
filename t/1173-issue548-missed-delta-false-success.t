@@ -1639,6 +1639,18 @@ SKIP: {
     }
 }
 
+{
+    local $^O = 'MSWin32';
+    my $error = eval {
+        Developer::Dashboard::GoRoutine::_spawn_wrapper(
+            [ $^X, '-e', 'exit 0' ], undef
+        );
+        1;
+    } ? '' : $@;
+    like( $error, qr/not a HASH reference/,
+        'Windows spawn wrapper preserves native validation for non-hash options' );
+}
+
 done_testing();
 
 __END__

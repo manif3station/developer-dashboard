@@ -123,8 +123,8 @@ sub _spawn_wrapper ($$) {
     my $pid;
     my $after_create_callback_ran = 0;
     my $spawn_options = $options;
-    if ( $^O eq 'MSWin32' ) {
-        my %copy = ref($options) eq 'HASH' ? %{$options} : ();
+    if ( $^O eq 'MSWin32' && ref($options) eq 'HASH' ) {
+        my %copy = %{$options};
         $copy{_dd_after_create} = sub {
             $after_create_callback_ran = 1;
             _keep_spawn_handle( $_[0] );
