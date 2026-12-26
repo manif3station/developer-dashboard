@@ -888,22 +888,27 @@ SKIP: {
     align_tick(1.04);
     my $throw_calls_aligned = throw_call_count();
     my $throw_at_subscribe  = -e $throw_flag;
+    my $throw_subscriptions_before = collector_subscription_count();
     Local::WebSocketProbe::ws_send_text( $thrown_tab, 'ws:collectors' );
 
-    # The count must move inside this tick second, before the
-    # next tick can explain it: only the subscription itself
-    # can have met the throwing builder.
+    # Wait for the subscription-specific marker, written after
+    # the route records this client's collector subscription.
+    # A builder call by itself could be an unrelated later tick.
     my $subscribe_threw = 0;
     my $poll_until      = int( Time::HiRes::time() ) + 0.90;
-    while ( Time::HiRes::time() < $poll_until ) {
-        if ( throw_call_count() > $throw_calls_aligned ) {
-            $subscribe_threw = 1;
-            last;
-        }
+    while ( collector_subscription_count() <= $throw_subscriptions_before
+        && Time::HiRes::time() < $poll_until )
+    {
         Time::HiRes::sleep(0.01);
     }
+    my $throw_subscription_seen
+      = collector_subscription_count() > $throw_subscriptions_before;
+    $subscribe_threw = $throw_subscription_seen
+      && throw_call_count() > $throw_calls_aligned;
     my @thrown_window = recv_frames( $thrown_tab, 1.4 );
     push @a_throw_window, recv_frames( $a, 0.2 );
+    ok( $throw_subscription_seen,
+        'premise: the new collector subscription reached its route' );
     ok( $throw_at_subscribe && -e $throw_flag && $subscribe_threw,
         'premise: the subscription itself met the throwing builder, inside one tick second' )
       or diag sprintf 'aligned calls %d, calls now %d, frac %.3f',
