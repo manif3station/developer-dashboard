@@ -37,12 +37,14 @@ my %COMMANDS = (
         ],
     },
     auth => {
-        usage => 'd2 auth <add-user|list-users|remove-user> [arguments]',
-        description => 'Manage browser dashboard helper users. Example: d2 auth list-users, which prints a JSON list of full user records, salt and password hash included, so never paste that output anywhere; it is empty when no helper user exists. An unknown action is a silent no-op exiting 0; add-user without both arguments dies non-zero, the username is 1 to 64 letters, digits, dot, dash or underscore, the password at least 8 characters, and adding an existing user silently replaces that user.',
+        usage => 'd2 auth <add-user|list-users|list-sessions|remove-user|revoke-sessions> [arguments]',
+        description => 'Manage browser dashboard helper accounts and sessions. Example: d2 auth list-sessions, which prints standing sessions with an eight-character id prefix only. Account output omits salts and password hashes. revoke-sessions <username> cuts that account sessions while retaining the account; revoke-sessions --all attempts every reachable account and exits non-zero if a copy could not be judged or updated. A username literally named help is written as revoke-sessions -- help. Usernames use 1 to 64 letters, digits, dot, dash or underscore; passwords need at least 8 characters.',
         actions => {
-            'add-user'    => [ 'd2 auth add-user <username> <password>', 'Add a helper login.' ],
-            'list-users'  => [ 'd2 auth list-users', 'List full helper user records, credential material included; do not share the output.' ],
-            'remove-user' => [ 'd2 auth remove-user <username>', 'Remove a helper login; an unknown user still exits 0 and claims removed.' ],
+            'add-user'       => [ 'd2 auth add-user <username> <password>', 'Add a helper login.' ],
+            'list-users'     => [ 'd2 auth list-users', 'List helper usernames and roles without password material.' ],
+            'list-sessions'  => [ 'd2 auth list-sessions', 'List standing sessions with an eight-character id prefix.' ],
+            'remove-user'    => [ 'd2 auth remove-user <username>', 'Remove a helper login and its account copies.' ],
+            'revoke-sessions' => [ 'd2 auth revoke-sessions [--] <username>|--all', 'Revoke one account session set or every reachable session without removing helper accounts.' ],
         },
     },
     collector => {
@@ -404,8 +406,19 @@ sub help_request {
       && @args
       && ( $args[0] // '' ) eq '_exec';
 
-    my $help_index;
+    # A separator makes every following token literal command input. This
+    # lets commands reserve words such as "help" as data targets without
+    # the switchboard stealing the request first.
+    my $separator_index;
     for my $index ( 0 .. $#args ) {
+        if ( defined $args[$index] && $args[$index] eq '--' ) {
+            $separator_index = $index;
+            last;
+        }
+    }
+    my $help_index;
+    my $help_limit = defined $separator_index ? $separator_index - 1 : $#args;
+    for my $index ( 0 .. $help_limit ) {
         if ( defined $args[$index] && ( $args[$index] eq '--help' || $args[$index] eq '-h' ) ) {
             $help_index = $index;
             last;
@@ -417,6 +430,7 @@ sub help_request {
         my @path = _leading_action_path(\@before);
         return _help_path( _canonical_command($command), \@path );
     }
+    return () if defined $separator_index;
     return () if !@args;
     if ( $args[0] eq 'help' ) {
         my @after_help = @args[ 1 .. $#args ];

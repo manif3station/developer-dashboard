@@ -7,7 +7,8 @@ our $VERSION = '6.59';
 
 use Digest::MD5 qw(md5_hex);
 use Encode qw(encode);
-use Errno qw(ENOENT);
+use Errno qw(EACCES EBUSY ENOENT ENOTDIR EPERM);
+use Time::HiRes qw(sleep);
 use File::Basename qw(basename dirname);
 use File::Path qw(make_path);
 use File::Spec;
@@ -196,19 +197,144 @@ sub _layer_dir_for {
     return $selected;
 }
 
-# _existing_layer_dirs_for($parent)
+# _judge_discovery_path($path, $what)
+# Stats one name discovery depends on, strictly (issue 573): a name that
+# is confirmed absent - ENOENT with no name standing, or ENOTDIR where
+# nothing can stand - answers an empty list, and everything else storage
+# cannot judge dies loud. A dangling symlink is ENOENT beside a standing
+# name, so ENOENT alone was never absence: lstat tells the two apart.
+# Input: path string and a noun phrase naming it for the error.
+# Output: stat fields, empty when absent; dies when it cannot be judged.
+sub _judge_discovery_path {
+    my ( $path, $what ) = @_;
+    my @stat = stat $path;
+    return @stat if @stat;
+    my $errno = $! + 0;
+    my $error = "$!";
+    return () if $errno == ENOTDIR;
+    if ( $errno == ENOENT ) {
+        # Issue 573: a dangling ancestor makes the name under it ENOENT
+        # to stat and lstat alike, so absence is judged up the chain,
+        # as the record classifiers judge it.
+        my ( $state, $reason ) = _missing_judgement($path);
+        return () if $state eq 'absent';
+        die "Unable to judge $what $path ($reason)\n";
+    }
+    die "Unable to judge $what $path ($error)\n";
+}
+
+# _missing_judgement($path)
+# Judges an ENOENT (issue 573), the same walk Auth and SessionStore
+# apply to a record: climb to the first name that stands. The path
+# itself standing is a dangling name, an ancestor standing as a plain
+# directory proves the names below it genuinely absent, and an
+# ancestor standing any other way cannot be judged. Stats only.
+# Input: path string storage answered ENOENT for.
+# Output: 'absent', or 'indeterminate' plus the reason in words.
+sub _missing_judgement {
+    my ($path) = @_;
+    my $current = $path;
+    my $first   = 1;
+    while (1) {
+        if ( lstat $current ) {
+            return ( 'indeterminate', 'the name stands but its target does not' ) if $first;
+            return ('absent') if -d $current;
+            return ( 'indeterminate', 'an ancestor name stands but cannot be judged as a directory' );
+        }
+        my $errno = $! + 0;
+        my $error = "$!";
+        return ( 'indeterminate', $error ) if $errno != ENOENT;
+        my $parent = dirname($current);
+        return ('absent') if $parent eq $current;
+        $current = $parent;
+        $first   = 0;
+    }
+}
+
+# home_runtime_unjudgeable()
+# Reports whether storage cannot judge the home runtime layer at all
+# (issue 573): a looped or dangling home name, a dangling ancestor
+# above it, or any other stat refusal. A genuinely absent home is not
+# unjudgeable - it is created, as it always was - and neither is a
+# standing name that can be judged, whatever it turns out to be.
+# Tolerant resolution and the command switchboard ask this so an
+# unjudgeable home bricks no unrelated command, while the strict auth
+# roots go on dying loud over exactly the same home.
+# Input: none.
+# Output: boolean.
+sub home_runtime_unjudgeable {
+    my ($self) = @_;
+    return $self->path_unjudgeable( $self->home_runtime_path );
+}
+
+# path_unjudgeable($path)
+# Reports whether storage cannot judge one path at all (issue 573): a
+# looped or dangling name, a dangling ancestor above it, a dead mount,
+# or any other stat refusal. Confirmed absence - ENOENT with no name
+# standing up the chain, or ENOTDIR where nothing can stand - is not
+# unjudgeable, and neither is a standing name that can be judged,
+# whatever it turns out to be. One file test answers false for absence
+# and cannot-tell alike, so a seat that deletes on absence - the
+# housekeeper's stale-state test above all - asks this first and holds
+# what it cannot judge.
+# Input: path string.
+# Output: boolean.
+sub path_unjudgeable {
+    my ( $self, $path ) = @_;
+    return 0 if !defined $path || $path eq '';
+    return 0 if stat $path;
+    my $errno = $! + 0;
+    return 0 if $errno == ENOTDIR;
+    return 1 if $errno != ENOENT;
+    return ( _missing_judgement($path) )[0] eq 'indeterminate' ? 1 : 0;
+}
+
+# home_runtime_unstageable()
+# Reports whether no helper can be staged under the home runtime layer
+# and the layer cannot be ensured at all (issue 573): everything
+# home_runtime_unjudgeable names, plus a home name judged perfectly
+# well and usable as no layer - a regular file, a link to one, any
+# standing name that is not a directory - and a name under a plain
+# file, where nothing can stand. Ensuring any of these died in the
+# mkdir, so a regular-file home bricked even d2 encode, cell 39's
+# brick with a clearer name. A genuinely absent home is not
+# unstageable - it is created, as it always was - and neither is a
+# standing directory. Tolerant resolution and the command switchboard
+# ask this so such a home bricks no unrelated command, while strict
+# resolution goes on dying loud over exactly the same home, in the
+# ensure or at the root-open seat, so auth never certifies over a file.
+# Input: none.
+# Output: boolean.
+sub home_runtime_unstageable {
+    my ($self) = @_;
+    my $path = $self->home_runtime_path;
+    if ( stat $path ) {
+        return -d _ ? 0 : 1;
+    }
+    my $errno = $! + 0;
+    return 1 if $errno == ENOTDIR;
+    return 1 if $errno != ENOENT;
+    return ( _missing_judgement($path) )[0] eq 'indeterminate' ? 1 : 0;
+}
+
+# _existing_layer_dirs_for($parent, %args)
 # Returns both existing runtime directory names at one filesystem level in
 # canonical-first order; runtime_layers preserves alias-before-canonical
 # lookup order so the canonical directory remains the effective write target.
 # Within an explicit runtime-layer operation scope, reuses that parent's
 # existence snapshot; unscoped calls always observe current filesystem state.
-# Input: required non-empty parent directory path string.
+# Input: required non-empty parent directory path string, optional strict
+# boolean (issue 573, below).
 # Output: existing .developer-dashboard and/or .d2 directory paths.
 sub _existing_layer_dirs_for {
-    my ( $self, $parent ) = @_;
+    my ( $self, $parent, %args ) = @_;
     die "Runtime layer parent path is required\n"
       if !defined $parent || ref($parent) || $parent eq '';
-    my $scope = $self->{_runtime_layer_candidate_scope};
+    # Issue 573: a strict scan reads and writes no scope snapshot. The
+    # snapshot a tolerant scan earlier in the same request left behind
+    # omits exactly the layer it could not judge, so reusing it would
+    # hand auth the bypass the strict scan exists to close.
+    my $scope = $args{strict} ? undef : $self->{_runtime_layer_candidate_scope};
     if ( ref($scope) eq 'HASH' ) {
         my $key = 'S' . $parent;
         my $snapshots = $scope->{existing_layer_dirs} ||= {};
@@ -217,7 +343,27 @@ sub _existing_layer_dirs_for {
 
     my $primary = File::Spec->catdir( $parent, '.developer-dashboard' );
     my $alias   = File::Spec->catdir( $parent, '.d2' );
-    my @existing = grep { -d $_ } ( $primary, $alias );
+    # Issue 573: discovery is not a classifier bypass, and it bricks no
+    # unrelated command either. A directory test answers false both for a
+    # layer that is not there and for one storage cannot judge, so an
+    # unjudgeable or dangling project layer never entered the roots at
+    # all - login fell through to the deeper password and a revoke
+    # certified over a shadow it never saw. Dying at every discovery was
+    # the other error: the core resolves layers before any command logic,
+    # so a looped layer killed even d2 encode, a stdin codec needing no
+    # layer at all. Strict is therefore the auth seat alone - the users
+    # and sessions roots - where a layer that cannot be judged dies loud,
+    # failing a session check closed and a command non-zero; every other
+    # resolution skips what it cannot judge, as it always did. A standing
+    # name that can be judged and is not a directory is simply not a layer.
+    my @existing;
+    for my $candidate ( $primary, $alias ) {
+        my @stat = $args{strict}
+          ? _judge_discovery_path( $candidate, 'the runtime layer' )
+          : stat $candidate;
+        next if !@stat;
+        push @existing, $candidate if -d _;
+    }
     if ( ref($scope) eq 'HASH' ) {
         my $key = 'S' . $parent;
         $scope->{existing_layer_dirs}{$key} = \@existing;
@@ -252,8 +398,8 @@ sub project_runtime_root {
 # Input: none.
 # Output: ordered list of runtime root directory path strings from deepest layer to home fallback.
 sub runtime_roots {
-    my ($self) = @_;
-    return reverse $self->runtime_layers;
+    my ( $self, %args ) = @_;
+    return reverse $self->runtime_layers(%args);
 }
 
 # alias_cache_key($paths)
@@ -280,27 +426,48 @@ sub alias_cache_key {
 # current working directory, including both sibling names when both exist.
 # Reuses a result only when the caller has established an operation-local
 # _runtime_layer_candidate_scope; unscoped calls rescan so a retained registry
-# sees runtime-layer creation/removal between requests.
-# Input: none; reads the current environment and runtime-layer filesystem.
+# sees runtime-layer creation/removal between requests. Fresh discovery bypasses
+# that scope and the memoized project boundary for incident recovery.
+# Input: optional strict and fresh discovery flags; reads the current
+#        environment and runtime-layer filesystem.
 # Output: ordered list of runtime root directory path strings from home to deepest layer.
 sub runtime_layers {
-    my ($self) = @_;
-    my $scope = $self->{_runtime_layer_candidate_scope};
+    my ( $self, %args ) = @_;
+    # Issue 573: strict (the auth roots) reuses no tolerant snapshot and
+    # leaves none, for the reason _existing_layer_dirs_for names.
+    my $scope = ( $args{strict} || $args{fresh} ) ? undef : $self->{_runtime_layer_candidate_scope};
     return @{ $scope->{runtime_layers} }
       if ref($scope) eq 'HASH' && exists $scope->{runtime_layers};
 
     my @roots;
     my %seen;
-    my @home_layers = $self->_existing_layer_dirs_for( $self->home );
+    my @home_layers = $self->_existing_layer_dirs_for( $self->home, strict => $args{strict} );
     @home_layers = reverse @home_layers;
-    for my $root ( $self->_runtime_layers_from_env, @home_layers, $self->home_runtime_root, $self->_ancestor_runtime_layers_for_scope ) {
+    # Issue 573: a read-only resolution (the session recheck path) names
+    # the home layer without ensuring it - on Windows every ensure is an
+    # uncached icacls read, and a read has no business entering one. A
+    # tolerant resolution beside a home storage cannot judge names it
+    # without ensuring it likewise: skipping the layer in discovery and
+    # then ensuring the same root anyway died in that ensure at core
+    # startup, so a looped or dangling home bricked even d2 encode, a
+    # stdin codec needing no layer at all. A regular-file home is the
+    # same brick judged perfectly well, so the question is unstageable,
+    # not unjudgeable alone. Strict never certifies over either - its
+    # discovery above has already died loud over an unjudgeable home,
+    # and a standing file is ensured and dies in that ensure, or named
+    # read-only and refused loud at the root-open seat under it - so
+    # auth fails closed over exactly the home encode walks past.
+    my $home_layer = $args{read_only} || ( !$args{strict} && $self->home_runtime_unstageable )
+      ? $self->home_runtime_path : $self->home_runtime_root;
+    for my $root ( $self->_runtime_layers_from_env, @home_layers, $home_layer,
+        $self->_ancestor_runtime_layers_for_scope( strict => $args{strict}, fresh => $args{fresh} ) ) {
         next if $root eq '';
         my $identity = $self->_path_identity($root);
         next if $seen{$identity}++;
         push @roots, $root;
     }
 
-    $scope->{runtime_layers} = \@roots if ref($scope) eq 'HASH';
+    $scope->{runtime_layers} = \@roots if ref($scope) eq 'HASH' && !$args{read_only};
     return @roots;
 }
 
@@ -337,12 +504,20 @@ sub state_root_key {
 # Output: directory path string.
 sub state_base_root {
     my ($self) = @_;
+    return $self->_ensure_state_dir( $self->_state_base_root_path );
+}
+
+# _state_base_root_path()
+# Names the state base directory without creating or hardening it, for
+# read-only root resolution (issue 573).
+# Input: none.
+# Output: directory path string, which may not exist.
+sub _state_base_root_path {
+    my ($self) = @_;
     if ( my $root = $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} ) {
-        return $self->_ensure_state_dir( $self->_expand_home($root) );
+        return $self->_expand_home($root);
     }
-    return $self->_ensure_state_dir(
-        File::Spec->catdir( File::Spec->tmpdir, $self->_state_root_user, $self->app_name, 'state' )
-    );
+    return File::Spec->catdir( File::Spec->tmpdir, $self->_state_root_user, $self->app_name, 'state' );
 }
 
 # cache_root()
@@ -1038,10 +1213,17 @@ sub sessions_root {
 # Input: none.
 # Output: ordered list of session root directory path strings.
 sub sessions_roots {
-    my ($self) = @_;
+    my ( $self, %args ) = @_;
+    $args{strict} = 1;    # issue 573: the session roots, as auth_roots
+    # Issue 573: read-only resolution ensures nothing and writes no state
+    # metadata - the roots are named from the state base path and each
+    # layer key alone, so the per-client session recheck stays a read.
+    return map {
+        File::Spec->catdir( $self->_state_base_root_path, $self->_state_root_key($_), 'sessions' )
+    } $self->runtime_roots(%args) if $args{read_only};
     return map {
         $self->_ensure_state_dir( File::Spec->catdir( $self->_state_root_for_layer($_), 'sessions' ) )
-    } $self->runtime_roots;
+    } $self->runtime_roots(%args);
 }
 
 # _state_root_key($runtime_root)
@@ -1285,18 +1467,35 @@ sub config_root {
 # Output: ordered list of configuration root directory path strings.
 sub config_roots {
     my ( $self, %args ) = @_;
+    my @roots   = $self->_config_roots_without_overlay(%args);
+    my $overlay = $self->_config_overlay_root( read_only => $args{read_only} );
+    unshift @roots, $overlay if defined $overlay;
+    return @roots;
+}
+
+# _config_roots_without_overlay(%args)
+# The base configuration roots of config_roots, in the same
+# effective lookup order, before the optional overlay is judged
+# and put in front (issue 573): the bulk-revoke discovery alone
+# needs the base standing where the overlay validator refuses,
+# so a faulty overlay cuts nobody no longer. The validator
+# itself is untouched, and every other seat goes on through
+# config_roots, overlay and all.
+# Input: the config_roots arguments.
+# Output: ordered list of base configuration root directories.
+sub _config_roots_without_overlay {
+    my ( $self, %args ) = @_;
     my @roots;
     if ( my $dir = $ENV{DEVELOPER_DASHBOARD_CONFIGS} ) {
-        @roots = ( $self->_ensure_dir( $self->_expand_home($dir) ) );
+        $dir = $self->_expand_home($dir);
+        @roots = ( $args{read_only} ? $dir : $self->_ensure_dir($dir) );
     }
     else {
         my @runtime_roots = ref( $args{runtime_roots} ) eq 'ARRAY'
           ? @{ $args{runtime_roots} }
-          : $self->runtime_roots;
+          : $self->runtime_roots( read_only => $args{read_only}, strict => $args{strict}, fresh => $args{fresh} );
         @roots = map { File::Spec->catdir( $_, 'config' ) } @runtime_roots;
     }
-    my $overlay = $self->_config_overlay_root;
-    unshift @roots, $overlay if defined $overlay;
     return @roots;
 }
 
@@ -1325,13 +1524,14 @@ sub config_layers {
 # Input: none; reads DEVELOPER_DASHBOARD_CONFIG_OVERLAY when set.
 # Output: expanded overlay directory path, or undef when no overlay is set.
 sub _config_overlay_root {
-    my ($self) = @_;
+    my ( $self, %args ) = @_;
     my $dir = $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
     return if !defined $dir || $dir eq '';
     $dir = $self->_expand_home($dir);
     die "Config overlay must not be a symbolic link: $dir" if -l $dir;
-    $self->_ensure_state_dir($dir);
+    $self->_ensure_state_dir($dir) if !$args{read_only};
     my @stat = $self->_config_overlay_stat($dir);
+    return $dir if $args{read_only} && !@stat && $! == ENOENT;
     die "Unable to inspect config overlay directory $dir: $!" if !@stat;
     die "Config overlay directory is not owned by the current user: $dir"
       if $stat[4] != $>;
@@ -1361,8 +1561,13 @@ sub auth_root {
 # Input: none.
 # Output: ordered list of auth root directory path strings.
 sub auth_roots {
-    my ($self) = @_;
-    return map { File::Spec->catdir( $_, 'auth' ) } $self->config_roots;
+    my ( $self, %args ) = @_;
+    # Issue 573: the account roots are always the strict discovery -
+    # a layer or project marker storage cannot judge is loud here and
+    # nowhere else, so auth never certifies over a shadow unseen and
+    # no unrelated command is bricked at startup.
+    $args{strict} = 1;
+    return map { File::Spec->catdir( $_, 'auth' ) } $self->config_roots(%args);
 }
 
 # repo_dashboard_root()
@@ -1388,8 +1593,46 @@ sub users_root {
 # Input: none.
 # Output: ordered list of user storage directory path strings.
 sub users_roots {
+    my ( $self, %args ) = @_;
+    return map { File::Spec->catdir( $_, 'users' ) } $self->auth_roots(%args);
+}
+
+# users_roots_best_effort()
+# The bulk-revoke discovery (issue 573): strict first, and where strict
+# dies over a layer storage cannot judge, the reachable roots from the
+# tolerant scan beside that failure in words. An incident response must
+# still cut every account it can reach; the failure keeps the command
+# loud, so nothing is certified over the layer nobody could see. The
+# config overlay is judged on its own beside the base roots: where
+# its validator refuses - a symbolic link, uninspectable, another
+# user's - the overlay is excluded, never followed, and its failure
+# stands in the words where strict had not already named it, so the
+# healthy base accounts are still cut and the command still exits
+# loud and non-zero naming the overlay. A healthy overlay stands in
+# front, exactly as in config_roots. No other seat uses this - login,
+# the session check and a named revoke stay strict and fail closed.
+# Input: none; after strict failure, its fallback scan resolves the project
+#        boundary afresh so a stale cached root cannot cross an unjudgeable marker.
+# Output: array reference of users roots, and the strict failure string
+#         or undef where strict discovery stood whole.
+sub users_roots_best_effort {
     my ($self) = @_;
-    return map { File::Spec->catdir( $_, 'users' ) } $self->auth_roots;
+    my @roots = eval { $self->users_roots( read_only => 1 ) };
+    return ( \@roots, undef ) if !$@;
+    my $failure = $@ || 'unknown discovery failure';
+    chomp $failure;
+    my @config_roots = $self->_config_roots_without_overlay( read_only => 1, fresh => 1 );
+    my $overlay      = eval { $self->_config_overlay_root( read_only => 1 ) };
+    if ( my $overlay_failure = $@ ) {
+        chomp $overlay_failure;
+        $failure .= "; $overlay_failure"
+          if index( $failure, $overlay_failure ) < 0;
+    }
+    else {
+        unshift @config_roots, $overlay if defined $overlay;
+    }
+    my @reachable = map { File::Spec->catdir( $_, 'auth', 'users' ) } @config_roots;
+    return ( \@reachable, $failure );
 }
 
 # runtime_local_lib_roots()
@@ -1453,14 +1696,35 @@ sub cwd {
 # Input: starting directory path.
 # Output: directory path string or undef.
 sub project_root_for {
-    my ( $self, $start_dir ) = @_;
+    my ( $self, $start_dir, %args ) = @_;
 
     my $dir = defined $start_dir && $start_dir ne '' ? $start_dir : $self->current_working_directory;
     return if !defined $dir || $dir eq '';
     return if !Developer::Dashboard::PathIdentity::_ancestor_walk_examinable($dir);
 
     while ($dir) {
-        return $dir if -d File::Spec->catdir( $dir, '.git' );
+        my $git = File::Spec->catdir( $dir, '.git' );
+        if ( $args{strict} ) {
+            # Issue 573: the auth walk. A .git that cannot be judged
+            # dies loud rather than reading as no project; a judged
+            # name that is not a directory is no project root, exactly
+            # as the tolerant test always read it.
+            my @stat = _judge_discovery_path( $git, 'the project marker' );
+            return $dir if @stat && -d _;
+        }
+        else {
+            return $dir if -d $git;
+            # Issue 573: an unjudgeable marker ends the climb. A
+            # looped or dangling inner .git read as no project
+            # here climbed to an outer .git and adopted a project
+            # the healthy chain never contained, so the bulk
+            # revoke mutated accounts outside its own chain.
+            # No project at all is the honest tolerant answer -
+            # the home layer alone - and the strict walk above
+            # goes on dying loud over the same marker, which is
+            # what keeps the bulk command non-zero.
+            return if $self->path_unjudgeable($git);
+        }
 
         last if Developer::Dashboard::PathIdentity::_ancestor_walk_at_bound($dir);
         my $parent = dirname($dir);
@@ -2083,8 +2347,42 @@ sub atomic_write_secure {
     print {$fh} $content or die "Unable to write $tmp: $!";
     close $fh or die "Unable to close $tmp: $!";
     $self->_chmod_pending( $tmp, $mode );
-    rename $tmp, $file or die "Unable to rename $tmp to $file: $!";
+    if ( !_windows_hold_retry( sub { rename $tmp, $file } ) ) {
+        my $error = "$!";
+        unlink $tmp if -e $tmp;
+        die "Unable to rename $tmp to $file: $error";
+    }
     return $file;
+}
+
+# _windows_hold_retry($operation)
+# Runs one rename or unlink, retrying a brief Windows hold (issue 573).
+# A Windows read handle does not share delete, and revocation itself made
+# the other reader: the WebSocket sweep re-reads the account and session
+# records about once a second per client, and antivirus holds a file
+# briefly after a write. The record seats took the first refusal whole,
+# so a rotation, removal or logout that met a reader mid-read died where
+# the state-file and helper seats already retry. The operation itself is
+# retried, never unlink-then-rename for a record: an absence window
+# would serve the deeper copy, the very defect issue 573 closes. Bounded
+# under a second and only where storage answered a hold - EACCES, EPERM
+# or EBUSY on real Windows - so every other refusal, and a hold that
+# outlasts the bound, still reaches the caller loud with its own errno.
+# Input: code reference answering true where the operation landed.
+# Output: true where it landed, false with $! standing as it answered.
+sub _windows_hold_retry {
+    my ($operation) = @_;
+    return 1 if $operation->();
+    my $errno = $! + 0;
+    return 0 if !_native_windows_paths();
+    for my $attempt ( 1 .. 18 ) {
+        last if $errno != EACCES && $errno != EPERM && $errno != EBUSY;
+        sleep 0.05;
+        return 1 if $operation->();
+        $errno = $! + 0;
+    }
+    $! = $errno;
+    return 0;
 }
 
 # _chmod_pending($tmp, $mode)
@@ -2212,11 +2510,12 @@ sub _identity_comparison_key {
 # between the current working directory and the configured home directory,
 # excluding both home-level runtime roots. Exact duplicate home-root spellings
 # are removed before canonical identity checks to avoid resolving one path twice.
-# Input: none.
+# Input: optional strict and fresh discovery flags; fresh ignores a memoized
+#        project root and operation-local runtime-layer candidate snapshot.
 # Output: ordered list of runtime root paths from home toward the deepest
 # current layer; .d2 precedes .developer-dashboard at the same depth.
 sub _ancestor_runtime_layers {
-    my ($self) = @_;
+    my ( $self, %args ) = @_;
     my $cwd = $self->current_working_directory;
     return () if !defined $cwd || $cwd eq '';
     my $home = $self->home;
@@ -2225,20 +2524,41 @@ sub _ancestor_runtime_layers {
     return () if $cwd eq $home;
     my %home_runtime;
     my %seen_home_runtime_path;
-    for my $runtime_path ( $self->home_runtime_path, $self->_existing_layer_dirs_for($home) ) {
+    for my $runtime_path ( $self->home_runtime_path, $self->_existing_layer_dirs_for( $home, strict => $args{strict} ) ) {
         next if $seen_home_runtime_path{$runtime_path}++;
         $home_runtime{ _identity_comparison_key( $self->_path_identity($runtime_path) ) } = 1;
     }
-    my $project_root = eval { $self->current_project_root } || '';
     my $stop_dir = '';
-    if ( $self->_same_or_descendant_path( $cwd, $home ) ) {
-        $stop_dir = $home;
-    }
-    elsif ( $project_root ne '' && $self->_same_or_descendant_path( $cwd, $project_root ) ) {
-        $stop_dir = $project_root;
+    if ( $args{strict} ) {
+        # Issue 573: outside the home a project is found only through
+        # its .git, so a .git storage cannot judge - looped, dangling,
+        # unsearchable - hid the whole layer from auth while the home
+        # password governed in its place. The strict walk judges every
+        # .git name it depends on and dies loud, unmemoised, so no
+        # tolerant answer cached earlier in the process stands in for
+        # it. Inside the home the layers need no .git, so none is judged.
+        if ( $self->_same_or_descendant_path( $cwd, $home ) ) {
+            $stop_dir = $home;
+        }
+        else {
+            my $project_root = $self->project_root_for( $cwd, strict => 1 ) || '';
+            return () if $project_root eq '' || !$self->_same_or_descendant_path( $cwd, $project_root );
+            $stop_dir = $project_root;
+        }
     }
     else {
-        return ();
+        my $project_root = $args{fresh}
+          ? ( eval { $self->project_root_for($cwd) } || '' )
+          : ( eval { $self->current_project_root } || '' );
+        if ( $self->_same_or_descendant_path( $cwd, $home ) ) {
+            $stop_dir = $home;
+        }
+        elsif ( $project_root ne '' && $self->_same_or_descendant_path( $cwd, $project_root ) ) {
+            $stop_dir = $project_root;
+        }
+        else {
+            return ();
+        }
     }
 
     my @layers;
@@ -2257,7 +2577,7 @@ sub _ancestor_runtime_layers {
         # MSWin32 only) and extended-length UNC stays unjudged,
         # falling through as before.
         last if !Developer::Dashboard::PathIdentity::_ancestor_walk_examinable($dir);
-        for my $candidate ( $self->_existing_layer_dirs_for($dir) ) {
+        for my $candidate ( $self->_existing_layer_dirs_for( $dir, strict => $args{strict} ) ) {
             next if $home_runtime{ _identity_comparison_key( $self->_path_identity($candidate) ) };
             my $visible_candidate = $self->_display_path($candidate);
             unshift @layers, $visible_candidate;
@@ -2289,14 +2609,16 @@ sub _ancestor_runtime_layers {
 # symlink-spelled home re-expands it (t/07 test 820: a /private/var home must
 # still present its layers as /var). Restyle first, display last is the order
 # the walk itself used before the funnel existed.
-# Input: none; reads the existing operation-local candidate scope when present.
+# Input: optional strict and fresh discovery flags; reads the existing
+#        operation-local candidate scope only for ordinary tolerant discovery.
 # Output: ordered list of ancestor runtime-layer directory paths.
 sub _ancestor_runtime_layers_for_scope {
-    my ($self) = @_;
-    my $scope = $self->{_runtime_layer_candidate_scope};
+    my ( $self, %args ) = @_;
+    my $scope = ( $args{strict} || $args{fresh} ) ? undef : $self->{_runtime_layer_candidate_scope};
     return @{ $scope->{ancestor_runtime_layers} }
       if ref($scope) eq 'HASH' && exists $scope->{ancestor_runtime_layers};
-    my @layers = map { $self->_display_path( $self->_prefer_reference_style( $_, $self->home ) ) } $self->_ancestor_runtime_layers;
+    my @layers = map { $self->_display_path( $self->_prefer_reference_style( $_, $self->home ) ) }
+      $self->_ancestor_runtime_layers( strict => $args{strict}, fresh => $args{fresh} );
     $scope->{ancestor_runtime_layers} = \@layers if ref($scope) eq 'HASH';
     return @layers;
 }
@@ -2555,6 +2877,30 @@ it resolves a fresh list on every call. All request-local data is discarded
 before the next request; these filesystem-derived values are never retained
 across operations or requests.
 
+Discovery has two seats and one bulk composition: C<users_roots_best_effort>, for C<--all> alone, tries strict first and returns the tolerant scan's reachable roots beside that failure in words, nothing behind an unjudgeable layer certified - the config overlay judged on its own beside the base roots, excluded where its validator refuses, never followed, and named in the failure while the healthy base accounts are still cut, a healthy overlay in front as always; no other seat uses it. An unjudgeable F<.git> ends the tolerant climb likewise: outside the home no project at all, the home layer alone, never an outer project adopted in its place, so a broken marker loses the project whole for the tolerant commands, while the strict walk goes on dying loud over the same marker. Every ordinary resolution is tolerant: a layer
+storage cannot judge - looped, dangling, a dead mount - is skipped, a
+standing name judged as no directory is simply not a layer, and no
+unrelated command is bricked at startup. Strict is the auth seat alone:
+C<auth_roots>, C<users_roots> through it, and C<sessions_roots> force it,
+judge every layer and, outside the home, every F<.git> marker the walk
+depends on, and die loud over one storage cannot judge, so auth never
+certifies over a shadow in the discovered chain it never saw; a
+separate chain this process cannot see is outside that promise, and
+keeps its old password and sessions until acted on itself. A strict scan reads and writes no
+tolerant scope snapshot, for the snapshot omits exactly the layer it could
+not judge. C<< read_only => 1 >> names the home, config and session roots
+without ensuring any of them and writes no state metadata, so the per-client
+session recheck is a read of the roots and enters no Windows icacls ensure -
+the recheck itself may still unlink an expired session record it judges.
+C<path_unjudgeable> is cannot-tell alone - confirmed absence, and a name
+under a plain file where nothing can stand, are judged perfectly well.
+C<home_runtime_unstageable> is the wider question for the selected home
+runtime: unjudgeable, standing as no directory (a regular file, a link to
+one), or nothing able to stand under it; a genuinely absent home is created
+as it always was, and a standing directory stages as before. Tolerant
+resolution names an unstageable home without ensuring it; strict resolution
+goes on dying loud over exactly the same home.
+
 =head2 _write_state_metadata
 
 Record the runtime-root identity in C<runtime.json> under the private shared
@@ -2727,20 +3073,28 @@ storage inside it.
 Two orders run through this registry and they are not interchangeable. Lookup
 order is deepest layer first, which is how a reader finds the value that wins.
 Inheritance order is home first, which is how a reader lays values over one
-another. None of these takes an argument; each returns a list of directory
-paths, and except where said the returned child directories are not created,
-so a layer that carries no such directory still names where it would be. That
-is not the same as writing nothing. Apart from C<workspace_roots> and
-C<project_roots>, which only answer what this registry was configured with,
-these discover the runtime layers or the config roots on the way, or ensure
-an explicit root where one is set, and layer discovery ensures the selected
-home runtime directory, creating it when missing and applying its hardening.
-C<auth_roots> and C<users_roots> go through the config roots, which ensure
-the configured replacement root when
-C<DEVELOPER_DASHBOARD_CONFIGS> is set, and ensure the overlay root when
-C<DEVELOPER_DASHBOARD_CONFIG_OVERLAY> is set. So, the two configured search
-roots apart, none of these is a read-only lookup a caller that must not write
-can reach for.
+another. Most of these take no argument. C<sessions_roots>, C<auth_roots>
+and C<users_roots> take named arguments: discovery under them is always
+strict, whatever the caller passes, so a layer or project marker storage
+cannot judge is loud there, and C<< read_only => 1 >> names the roots
+without ensuring or writing anything, which is how the per-client session
+recheck and the account reads stay reads. Read-only is not silent -
+strict discovery still dies over a layer nobody could judge. Each returns
+a list of directory paths, and except where said the returned child
+directories are not created, so a layer that carries no such directory
+still names where it would be. That is not the same as writing nothing.
+Apart from C<workspace_roots> and C<project_roots>, which only answer what
+this registry was configured with, and apart from the three read-only
+forms above, these discover the runtime layers or the config roots on the
+way, or ensure an explicit root where one is set, and layer discovery
+ensures the selected home runtime directory, creating it when missing and
+applying its hardening. C<auth_roots> and C<users_roots>, called without
+C<read_only>, go through the config roots, which ensure the configured
+replacement root when C<DEVELOPER_DASHBOARD_CONFIGS> is set, and ensure
+the overlay root when C<DEVELOPER_DASHBOARD_CONFIG_OVERLAY> is set. So a
+caller that must not write reaches for the configured search roots, or
+for C<sessions_roots>, C<auth_roots> or C<users_roots> with
+C<< read_only => 1 >>, and for nothing else here.
 
 =over 4
 
@@ -2757,8 +3111,14 @@ The F<cli> extension roots in lookup and inheritance order.
 =item C<collectors_roots>, C<indicators_roots>, C<sessions_roots>
 
 The collector, indicator and session state roots of every layer in lookup
-order. These do create: each layer's state directory is ensured owner-only on
-the way past, so a reader sweeping every layer leaves the directories standing.
+order. Called plainly, these do create: each layer's hashed state root is
+created and hardened with its F<runtime.json> written, and the child
+directory ensured owner-only on the way past, so a reader sweeping every
+layer leaves the directories standing. C<sessions_roots> is the exception
+a caller can ask for: with C<< read_only => 1 >> it ensures nothing and
+writes no state metadata, naming each root from the state base path and
+the layer key alone, under the same strict discovery either way.
+C<collectors_roots> and C<indicators_roots> have no read-only form.
 
 =item C<auth_roots>, C<users_roots>
 

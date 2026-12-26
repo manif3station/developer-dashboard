@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Issue 573: account rotation, removal, logout and explicit session revocation
+  could leave issued sessions usable across runtime layers or after an
+  unreadable record was skipped. Auth now binds sessions to account epochs,
+  judges every standing copy before maintenance, fails closed on stale and
+  indeterminate state, and reports incomplete bulk revocation. Session-list
+  and sweep diagnostics redact full session identifiers. Session-bound
+  WebSockets recheck the login before sends, detach on revocation, and drain
+  the refusal within a bounded close. A connection already draining keeps its
+  queued close and priority while its deadline is shortened to the revocation
+  bound. `d2 auth` exposes safe account/session inspection and
+  session revocation without printing salts, hashes or full session ids.
+
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card

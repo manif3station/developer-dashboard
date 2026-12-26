@@ -967,27 +967,77 @@ elsif ( $cmd eq 'housekeeper' ) {
 }
 elsif ( $cmd eq 'auth' ) {
     my $action = shift @ARGV || '';
+    my $public_user = sub {
+        my ($user) = @_;
+        return { username => $user->{username}, role => $user->{role} };
+    };
     if ( $action eq 'add-user' ) {
         my ( $username, $password ) = @ARGV;
         die "Usage: d2 auth add-user <username> <password>\n" if !$username || !$password;
+        die "Usage: d2 auth add-user <username> <password> (exactly two arguments, no extra arguments)\n"
+          if @ARGV > 2;
         print json_encode(
-            $auth->add_user(
+            $public_user->(
+              $auth->add_user(
                 username => $username,
                 password => $password,
+              )
             )
         );
         exit 0;
     }
     elsif ( $action eq 'list-users' ) {
-        print json_encode( [ $auth->list_users ] );
+        die "Usage: d2 auth list-users (no arguments)\n" if @ARGV;
+        print json_encode( [ map { $public_user->($_) } $auth->list_users ] );
         exit 0;
     }
     elsif ( $action eq 'remove-user' ) {
         my $username = shift @ARGV || die "Usage: d2 auth remove-user <username>\n";
+        die "Usage: d2 auth remove-user <username> (exactly one username, no extra arguments)\n"
+          if @ARGV;
         $auth->remove_user($username);
         print json_encode( { removed => $username } );
         exit 0;
     }
+    elsif ( $action eq 'list-sessions' ) {
+        die "Usage: d2 auth list-sessions (no arguments)\n" if @ARGV;
+        my @standing_sessions;
+        for my $session ( $sessions->list_records ) {
+            my $username = $session->{username};
+            my $account = eval { $auth->get_user($username) };
+            die "The account record for $username is corrupt or unreadable: the session listing would be incomplete\n"
+              if $@;
+            next if ref($account) ne 'HASH' || !$auth->session_stands($session);
+            push @standing_sessions,
+              {
+                username          => $username,
+                expires_at        => $session->{expires_at},
+                session_id_prefix => substr( $session->{session_id} // '', 0, 8 ),
+              };
+        }
+        print json_encode(\@standing_sessions);
+        exit 0;
+    }
+    elsif ( $action eq 'revoke-sessions' || $action eq 'revoke' ) {
+        my $literal_target = @ARGV && $ARGV[0] eq '--' ? ( shift @ARGV, 1 ) : 0;
+        my $target = shift @ARGV
+          || die "Usage: d2 auth revoke-sessions [--] <username>|--all\n";
+        die "Usage: d2 auth revoke-sessions [--] <username>|--all (exactly one target, no extra arguments)\n"
+          if @ARGV;
+        if ( $target eq '--all' && !$literal_target ) {
+            my @failures = $auth->revoke_all_sessions;
+            die "Unable to revoke every session; reachable sessions were attempted, and nothing in the failures is certified cut. Failures: "
+              . join( '; ', @failures ) . "\n"
+              if @failures;
+            print json_encode( { revoked_sessions => 'all' } );
+        }
+        else {
+            $auth->revoke_sessions($target);
+            print json_encode( { revoked_sessions => $target } );
+        }
+        exit 0;
+    }
+    die "Unknown auth action '$action'. Usage: d2 auth <add-user|list-users|remove-user|list-sessions|revoke-sessions> [arguments]\n";
 }
 elsif ( $cmd eq 'api' ) {
     require Developer::Dashboard::CLI::API;
