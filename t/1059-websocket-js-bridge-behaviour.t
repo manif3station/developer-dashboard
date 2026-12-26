@@ -152,6 +152,7 @@ my $dead_port = Local::WebSocketProbe::free_port();
 
 my %obs;
 SKIP: {
+    BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
     skip 'node is not available on this machine', 20 if !command_in_path('node');
     skip 'timeout is not available on this machine', 20 if !command_in_path('timeout');
     skip 'library or server unavailable', 20 if $lib_status != 200 || !$started;
@@ -163,7 +164,7 @@ SKIP: {
     close $lfh;
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-bridge-driver.js' );
     my ( $out, $err ) = capture {
-        system( 'timeout', '240', 'node', $driver, "ws://127.0.0.1:$port", $lib_file, $cookie, $dead_port );
+        system( 'timeout', '360', 'node', $driver, "ws://127.0.0.1:$port", $lib_file, $cookie, $dead_port );
     };
     my $JSON = JSON::PP->new;
     for my $line ( split /\n/, $out // '' ) {
@@ -225,7 +226,8 @@ SKIP: {
         'the endpoint derives from the page: wss under https with the default port, the loopback fallback, and a port-only connect works' )
       or diag 'endpoint phase: ' . join( ', ', map { "$_=$ep->{$_}" } sort keys %$ep );
     my $cl = $obs{close_and_unsubscribe_all} // {};
-    ok( ( $cl->{aGrewAfterUnsubAll} // 9 ) == 0 && ( $cl->{bGrewAfterUnsubAll} // 9 ) == 0
+    ok( ( $cl->{premiseATicks} // 0 ) >= 1 && ( $cl->{premiseBTicks} // 0 ) >= 1
+          && ( $cl->{aGrewAfterUnsubAll} // 9 ) == 0 && ( $cl->{bGrewAfterUnsubAll} // 9 ) == 0
           && ( $cl->{resumedAfterResub} // 0 ) >= 1
           && ( $cl->{socketsAfterClose} // 9 ) == 0
           && !@{ $cl->{statesAfterClose} // [1] },

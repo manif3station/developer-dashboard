@@ -149,11 +149,28 @@ if ( $mode eq 'toggle' ) {
 die "unknown fixture mode $mode\n";
 PERL
 
+# Issue 794: collector commands on Windows with a POSIX shell
+# present are written byte-for-byte to a .sh script, so the
+# PowerShell call operator is an sh syntax error and sh eats
+# unquoted backslashes. Dual grammar: unquoted forward-slash
+# $^X (true in Git sh and PowerShell, no call operator needed),
+# quoted shell-spelled argument paths. POSIX is identity. Named
+# bounds: a space in the $^X command name itself, and a dollar
+# sign or double quote in a temp path, which would still expand
+# or break inside double-quoted arguments in either grammar;
+# that can occur via TMPDIR or a username and is not claimed
+# impossible.
+sub _shell_path {
+    my ($path) = @_;
+    $path =~ s{\\}{/}g if $^O eq 'MSWin32';
+    return $path;
+}
+my $perl_shell = _shell_path($^X);
+
 sub _fixture_command {
     my (@call_args) = @_;
-    my $call = join ' ',
-      map { qq{"$_"} } ( $^X, $fixture_script, @call_args );
-    return $^O eq 'MSWin32' ? "& $call" : $call;
+    return join ' ', $perl_shell,
+      map { '"' . _shell_path($_) . '"' } ( $fixture_script, @call_args );
 }
 
 my $empty_job = {

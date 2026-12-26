@@ -29,8 +29,14 @@
 // excluded, a final line without a newline included like any
 // other. It rejects with an Error whose kind a caller can
 // switch on - refused (the subscription was refused),
-// connection (the socket closed while the call was pending; a
-// stale socket alone never rejects), timeout (options.timeoutMs
+// connection (the socket closed while the call was pending -
+// including the close the library itself makes when 45 seconds
+// of silence marks the connection stale, so a call still
+// silent at the stale mark rejects this way, carrying the
+// output collected before the silence; a close event that
+// has not arrived within five seconds is completed by the
+// library's own bounded watchdog, below), timeout
+// (options.timeoutMs
 // elapsed; absent, the helper sets no timeout of its own),
 // cancelled (options.signal, an AbortSignal, aborted; an
 // already-aborted signal rejects before anything is
@@ -63,11 +69,15 @@
 // and its state handler are removed, the call leaves the
 // identity (by the unsubscribe verb where the server still
 // holds the subscription and no other one-shot call is still
-// pending on it; the server's own ending of a completed or
-// refused subscription needs no verb and answers one with a
-// refusal), and the subscription entry it created is deleted
-// once nothing remains registered on it, while a handler of
-// the page's own on a shared identity is left registered and
+// pending on it and no handler of the page's own stands on
+// the identity or its group - the page's independently owned
+// interest is never the call's to leave, so a shared entry
+// stays live and a reconnect replay still carries it; the
+// server's own ending of a completed or refused subscription
+// needs no verb and answers one with a refusal), and the
+// subscription entry it created is deleted once nothing
+// remains registered on it, while a handler of the page's
+// own on a shared identity is left registered and
 // untouched. The cleanup detaches the subscription only: it
 // does not stop the run, which continues for any remaining
 // listener and, with none, ends under the server's idle rule.
@@ -140,16 +150,68 @@
 // reserved ws:liveness identity when a connection has been
 // quiet for 15 seconds; any frame at all resets this library's
 // clock, and 45 seconds of silence marks the connection stale
-// through onstate until the next frame clears it.
+// through onstate and closes it (issue 549), so the standing
+// reconnect replaces it instead of a half-open socket standing
+// for ever. A transport can also stand in CLOSING and deliver
+// its close event very late, or never - measured on Windows,
+// where a raw close was answered in 2 ms and the built-in
+// client's close event took about 28.8 seconds, the run's
+// output lost meanwhile. So every close this library asks
+// for, every error whose close has not followed, and every
+// socket found standing in CLOSING carries a five second
+// watchdog: if the close event has not arrived by then, the
+// library runs the close event's own path itself, once -
+// pending calls settle as a connection failure carrying what
+// they collected, the standing one second reconnect is armed,
+// and the subscriptions replay. A close event inside the
+// bound is untouched, a late one publishes and arms nothing,
+// and an explicit D2WS.close() is never completed this way:
+// the page that closed the library stays closed. One form is
+// never replayed after a stale close (issue 549): the short
+// form has no attach, so re-sending it is an ordinary
+// subscription, and where its run finished during the
+// silence that starts a fresh run and repeats its side
+// effects unasked. A short-form entry standing at the stale
+// close ends there, its handlers kept; only a fresh page
+// declaration - in the window or after the reconnect -
+// sends it again. A server liveness eviction, close code
+// 4001 with reason d2-liveness, ends it the same way, and so
+// does a server output overflow, 4002 d2-overflow, where the
+// stream was discarded rather than silent: the code is what
+// distinguishes either from an ordinary drop. The
+// read-only ws:cmd@d2.ws.status alone replays either way.
+// Named attach and collector replay, and a normal drop, are
+// untouched.
 (function (global) {
   'use strict';
 
   var LIVENESS_IDENTITY = 'ws:liveness';
   var STALE_AFTER_MS = 45000;
+  var CLOSE_WATCHDOG_MS = 5000;
 
-  var subscriptions = {};    // identity -> { handlers: [], live: bool }
+  // Identity dictionaries are null-prototype (issue 728):
+  // a bare inherited-member identity (__proto__, constructor,
+  // toString, any Object.prototype member) is an ordinary own
+  // entry or plainly absent, never an inherited member a
+  // frame could stamp wireSpelling, live or serverEnded onto.
+  // The prefixed and newline-keyed dictionaries below hold
+  // the same shape as belt and braces.
+  var subscriptions = Object.create(null);    // identity -> { handlers: [], live: bool }
   var stateHandlers = [];
   var pendingRunCalls = [];  // D2WS.runCommand calls still pending
+  // Set only while a one-shot call makes its own subscribe,
+  // so the entry can tell the call's handler from a handler
+  // of the page's own (issue 549). The library's other
+  // internal handlers - watches, deferred tracks, the
+  // re-stand watcher - never travel through subscribe, so
+  // pageHandlers holds the page's interest alone, never a
+  // count of everything registered.
+  var callSubscribing = false;
+
+  function pageInterestOn(identity) {
+    var sub = subscriptions[identity];
+    return !!(sub && sub.pageHandlers && sub.pageHandlers.length);
+  }
   var currentState = null;   // the last state fired, for late onstate replay
 
   // The canonical form of a subscription identity: the long
@@ -184,8 +246,92 @@
   // of replacing it. Only the colon form has an attach
   // form; the short form's runs are keyed by their full
   // spelling and stand outside the id rule.
-  function attachForm(identity) {
-    return 'ws:attach:' + bareForm(identity).slice('ws:cmd:'.length);
+  // Input: canonical command identity and optional attempt number.
+  // Output: attach identity, using query metadata when its name has '#'.
+  function attachForm(identity, attemptId) {
+    var form = 'ws:attach:' + bareForm(identity).slice('ws:cmd:'.length);
+    if (attemptId === undefined || attemptId === null) return form;
+    return form.indexOf('#') >= 0
+      ? form + '?attach_attempt_id=' + attemptId
+      : form + '#' + attemptId;
+  }
+
+  // An attach attempt owns the refusal it can receive and the
+  // entries it may carry. Keep these records separate from the
+  // previous-close snapshot: an open-socket restoration is still
+  // attached after that snapshot is cleared. Retain at most the latest
+  // refusal record for each base identity; the wire identity distinguishes
+  // late replies from an earlier attempt.
+  var attachAttempts = Object.create(null);
+  var attachedRecipients = Object.create(null);
+  var attachAttemptSeq = 0;
+  // rememberAttach(identity, target, recipients, fallbackAllowed)
+  // Registers one attach refusal record for a base command identity.
+  // Input: canonical identity, fallback target, recipient identities, and
+  //        whether a no-run refusal may redeclare the target.
+  // Output: the latest socket-scoped record for that base identity.
+  function rememberAttach(identity, target, recipients, fallbackAllowed) {
+    var baseIdentity = attachForm(identity);
+    var priorAttempt = attachAttempts[baseIdentity];
+    var hasOutstanding = !!(priorAttempt && priorAttempt.socket === socket);
+    var attemptNumber = ++attachAttemptSeq;
+    var needsLiteralHashMetadata = identity.indexOf('#') >= 0;
+    var wireIdentity = hasOutstanding || needsLiteralHashMetadata
+      ? attachForm(identity, attemptNumber) : baseIdentity;
+    var record = { socket: socket, target: target, recipients: recipients.slice(),
+      fallbackAllowed: !!fallbackAllowed, baseIdentity: baseIdentity,
+      wireIdentity: wireIdentity, sequence: attemptNumber, cancelled: false };
+    attachAttempts[baseIdentity] = record;
+    record.recipients.forEach(function (key) { attachedRecipients[key] = socket; });
+    return record;
+  }
+  // forgetAttachTarget(identity)
+  // Removes one subscription from attach fallback and recipient state.
+  // Input: the exact canonical subscription identity being withdrawn or
+  //        freshly declared.
+  // Output: nothing; a shared refusal record is retained for its remaining
+  //         live recipients, without fallback authority for the old target.
+  function forgetAttachTarget(identity) {
+    delete attachedRecipients[identity];
+    Object.keys(attachAttempts).forEach(function (attachIdentity) {
+      var attempt = attachAttempts[attachIdentity];
+      if (attempt.target === identity) {
+          attempt.target = null;
+          attempt.fallbackAllowed = false;
+      }
+      attempt.recipients = attempt.recipients.filter(function (recipient) {
+        return recipient !== identity;
+      });
+      if (!attempt.target && attempt.recipients.length) {
+        attempt.target = attempt.recipients[0];
+      }
+      if (!attempt.target || !attempt.recipients.length) {
+        attempt.target = null;
+        attempt.fallbackAllowed = false;
+        attempt.cancelled = true;
+      }
+    });
+  }
+  // takeAttach(identity, source)
+  // Claims the latest refusal record that matches the exact wire attempt.
+  // Input: echoed attach identity and the socket that received its refusal.
+  // Output: current record, stale marker, or null when no bridge record exists.
+  function takeAttach(identity, source) {
+    var metadataMatch = /^([\s\S]*)\?attach_attempt_id=([0-9]{1,20})$/.exec(identity);
+    var suffixMatch = metadataMatch ? null : /^([\s\S]*)#([0-9]{1,20})$/.exec(identity);
+    var baseIdentity = metadataMatch ? metadataMatch[1]
+      : (suffixMatch ? suffixMatch[1] : identity);
+    var record = attachAttempts[baseIdentity];
+    if (!record) return null;
+    if (record.socket !== source || record.wireIdentity !== identity || record.consumed) {
+      return { stale: true };
+    }
+    record.consumed = true;
+    return record;
+  }
+  function clearAttachState() {
+    attachAttempts = Object.create(null);
+    attachedRecipients = Object.create(null);
   }
 
   function isColonCmd(identity) {
@@ -225,7 +371,7 @@
       if (cands.length === 1) return cands[0];
       if (cands.length > 1) {
         var stood = cands.filter(function (key) {
-          return subscriptions[key].stoodAtClose;
+          return subscriptions[key].live && subscriptions[key].stoodAtClose;
         });
         if (stood.length) return stood[0];
         var latest = latestByGroup[target.split(':')[2] + '\n'
@@ -251,6 +397,12 @@
   // whose close path is no longer the latest has no
   // recovery decision left to publish or arm.
   var closePathGeneration = 0;
+  // Bumped by an explicit D2WS.close(), so a close
+  // watchdog armed before it - including one whose socket
+  // the close path already detached, out of the explicit
+  // close's reach - can never complete a close in a later
+  // session (issue 549).
+  var watchdogSession = 0;
   var connectOptions = {};
   var hasConnected = false;
   var lastFrameAt = 0;
@@ -282,7 +434,7 @@
   function deliverState(fn, state) {
     try { fn(state); } catch (err) {
       if (global.console && typeof global.console.error === 'function') {
-        global.console.error('D2WS: a connection state handler threw for state ' + state + ':', err);
+        global.console.error('D2WS: a connection state handler threw for state', state, err);
       }
     }
   }
@@ -292,7 +444,7 @@
     stateHandlers.slice().forEach(function (fn) { deliverState(fn, state); });
   }
 
-  function deliver(identity, frame) {
+  function deliver(identity, frame, envelope, sourceToken) {
     var sub = subscriptions[identity];
     if (!sub || !sub.live) return;
     // The stale-leave counts are retired only by a
@@ -328,34 +480,113 @@
         notifyShieldHolders(identity, 'silent', false);
       }
     }
+    var runId = envelope && envelope.run_id;
+    var envelopeIdentity = envelope && envelope.identity;
+    var groupRunIsOlder = false;
+    if (typeof runId === 'string' && runId !== ''
+      && identity.indexOf('ws:cmd:') === 0) {
+      var runSequenceMatch = /^(.*)-([0-9]+)$/.exec(runId);
+      if (runSequenceMatch) {
+        var runGroup = identity.split(':')[2] + '\n' + identityBaseCommand(identity);
+        var runSeries = runSequenceMatch[1];
+        var runSequence = Number(runSequenceMatch[2]);
+        var latestGroupRun = latestGroupRuns[runGroup];
+        if (latestGroupRun && latestGroupRun.series === runSeries
+          && runSequence < latestGroupRun.sequence) {
+          groupRunIsOlder = true;
+        } else if (!latestGroupRun || latestGroupRun.series !== runSeries
+          || runSequence > latestGroupRun.sequence) {
+          latestGroupRuns[runGroup] = { series: runSeries, sequence: runSequence };
+        }
+      }
+    }
+    var frameNamesIdentity = !envelopeIdentity || envelopeIdentity === identity
+      || (identity.indexOf('ws:cmd:') === 0
+        && envelopeIdentity.indexOf('ws:cmd:') === 0
+        && bareForm(envelopeIdentity) === bareForm(identity));
+    var correlatedRunId = correlatedDeclarationRunIds[identity];
     if (identity.indexOf('ws:cmd:') === 0
+      && frameNamesIdentity
+      && !pendingDeclarationIds[identity]
+      && (!correlatedRunId || correlatedRunId === runId)
       && frame.kind !== 'refusal'
       && (frame.kind !== undefined
-        || !/^(Subscription|Send) refused:/.test(frame.raw))) {
+        || !/^(Subscription|Send) refused:/.test(frame.raw))
+      && (typeof runId === 'string' && runId !== ''
+        ? (!groupRunIsOlder && (!declaredRunIds[identity] || declaredRunIds[identity] !== runId))
+        : !knownRunIds[identity])) {
       confirmedDeclarations[identity] = true;
+      if (typeof runId === 'string' && runId !== '') knownRunIds[identity] = runId;
     }
     sub.handlers.slice().forEach(function (fn) {
-      try { fn(frame); } catch (err) {
+      try { fn(frame, sourceToken); } catch (err) {
         if (global.console && typeof global.console.error === 'function') {
-          global.console.error('D2WS: a subscription handler threw for ' + identity + ':', err);
+          global.console.error('D2WS: a subscription handler threw for', identity, err);
         }
       }
     });
   }
 
-  function noteFrame() {
+  function noteFrame(source) {
+    // Only the standing socket proves itself alive (issue
+    // 549): onmessage is never detached, so a frame already
+    // in flight on an old socket can land after its successor
+    // stands open and silent. It may still reach its handler,
+    // but it advances no clock and publishes no state here -
+    // the successor's stale bound is judged on frames the
+    // successor itself received.
+    if (source !== socket) return;
     lastFrameAt = Date.now();
-    if (stale) {
+    // Only a socket standing open recovers (issue 549): a
+    // frame already in flight landing on a socket closing
+    // under the watchdog may still reach its handler, but
+    // it publishes no open - that connection is ending, and
+    // open would tell the page it recovered, with no close
+    // or reconnect state until the watchdog completes it.
+    if (stale && socket && socket.readyState === 1) {
       stale = false;
       fireState('open');
     }
   }
 
   function checkStale() {
+    // A socket found standing in CLOSING, whoever asked
+    // for that close, carries the bounded watchdog
+    // (issue 549): this interval is what sees a close the
+    // library never asked for. Arming is idempotent, so
+    // the socket a stale or error close already armed
+    // keeps its first bound.
+    if (socket && socket.readyState === 2) {
+      if (socket._d2ArmCloseWatchdog) socket._d2ArmCloseWatchdog();
+      return;
+    }
     if (!socket || socket.readyState !== 1 || stale || !lastFrameAt) return;
     if (Date.now() - lastFrameAt >= STALE_AFTER_MS) {
       stale = true;
+      var staleSocket = socket;
+      // Mark the exact socket before listeners run: a stale
+      // listener may declare a fresh short form synchronously,
+      // and its subscription must survive this close.
+      if (staleSocket && staleSocket.readyState === 1) {
+        staleSocket._d2StaleClose = true;
+      }
       fireState('stale');
+      // Issue 549: a stale socket is closed, never left
+      // permanent. The close runs the standing close path,
+      // so the library reconnects on its usual timer, the
+      // subscriptions replay, and the states run stale,
+      // close, reconnecting, reconnected. A handler that
+      // answered the stale state by closing the library
+      // leaves no socket standing here.
+      if (socket === staleSocket && staleSocket.readyState === 1) {
+        var closing = staleSocket;
+        try { closing.close(); } catch (err) {}
+        // The close event may already have run, in which
+        // case the arming is a no-op; if the transport
+        // stands in CLOSING withholding it, the watchdog
+        // completes the close at the bound.
+        if (closing._d2ArmCloseWatchdog) closing._d2ArmCloseWatchdog();
+      }
     }
   }
 
@@ -383,7 +614,7 @@
     }
   }
 
-  function deliverRefusal(identity, frame) {
+  function deliverRefusal(identity, frame, attachRecord, sourceToken) {
     var shielded = subscriptions[identity];
     if (shielded && shielded.staleLeaveRefusals) {
       var shield = shielded.staleLeaveRefusals;
@@ -430,7 +661,40 @@
       // stands and the new subscription stays live. Deliver
       // the refusal and leave the new subscription live.
       sub.staleUnsubRefusal = false;
-      deliver(identity, frame);
+      deliver(identity, frame, null, sourceToken);
+      return;
+    }
+    var attachFoundNoRun = frame && frame.json
+      && typeof frame.json.identity === 'string'
+      && frame.json.identity.indexOf('ws:attach:') === 0
+      && /^Subscription refused: the attach for '.*' found no standing run$/.test(frame.raw);
+    var attachGroupKey = identity.indexOf('ws:cmd:') === 0
+      ? identity.split(':')[2] + '\n' + identityBaseCommand(identity) : '';
+    var latestIdentityForAttach = attachGroupKey
+      ? latestByGroup[attachGroupKey] : null;
+    var newerLiveDeclaration = latestIdentityForAttach
+      && latestIdentityForAttach !== identity
+      && subscriptions[latestIdentityForAttach]
+      && subscriptions[latestIdentityForAttach].live;
+    if (attachFoundNoRun && attachRecord && attachRecord.fallbackAllowed
+        && sub && sub.live
+        && socket && socket.readyState === 1 && !newerLiveDeclaration) {
+      // Attach is deliberately non-replacing. If its refusal
+      // proves no run stands under the id, retry the retained
+      // page spelling as a fresh declaration on this socket,
+      // unless the page has since sent a newer spelling.
+      // Do not roll back the declaration group for a refusal
+      // that answered the attach rather than the spelling.
+      sub.stoodAtClose = false;
+      sub.transmitted = false;
+      sub.rejoined = false;
+      sub.wireSpelling = identity;
+      sub.declarationOrder = ++declarationOrderSeq;
+      markSpelling(identity, 'rebased');
+      declareReplacement(identity);
+      sendRaw(subscriptionWireForm(identity));
+      sub.transmitted = true;
+      if (isColonCmd(identity)) sub.replacementTransmitted = true;
       return;
     }
     // A refusal delivered on an identity rolls its
@@ -441,20 +705,36 @@
     // for it and the refused declaration would go on
     // standing as the group's latest.
     noteDeclarationRefused(identity);
-    deliver(identity, frame);
+    deliver(identity, frame, null, sourceToken);
     if (sub) { sub.live = false; sub.serverEnded = false; }
   }
 
-  function route(data) {
+  function route(data, source) {
     var raw = typeof data === 'string' ? data : String(data);
-    noteFrame();
+    noteFrame(source);
     var env = null;
     try { env = JSON.parse(raw); } catch (err) { env = null; }
     if (!env || typeof env !== 'object' || typeof env.identity !== 'string'
         || !Object.prototype.hasOwnProperty.call(env, 'payload')) {
       // Not an envelope: the connection-level protocol error. It
       // answers to no identity, so it is delivered nowhere; it
-      // still proved the connection alive (noteFrame above).
+      // still proved the standing socket alive, when it
+      // arrived on that socket (noteFrame above).
+      return;
+    }
+    if (env.kind === 'declaration') {
+      var declarationIdentity = canonicalIdentity(env.identity);
+      var declarationSub = subscriptions[declarationIdentity];
+      var declarationId = pendingDeclarationIds[declarationIdentity];
+      if (source === socket && declarationSub && declarationSub.live
+          && declarationId && declarationId === String(env.declaration_id)
+          && typeof env.run_id === 'string' && env.run_id !== '') {
+        delete pendingDeclarationIds[declarationIdentity];
+        correlatedDeclarationRunIds[declarationIdentity] = env.run_id;
+        declaredRunIds[declarationIdentity] = env.run_id;
+        knownRunIds[declarationIdentity] = env.run_id;
+        confirmedDeclarations[declarationIdentity] = true;
+      }
       return;
     }
     // The liveness identity carries two payload shapes: the
@@ -464,8 +744,29 @@
     // ordinary path below, refusal handling included.
     if (env.identity === LIVENESS_IDENTITY && typeof env.payload !== 'string') return;
     frameSeq += 1;
-    var identity = resolveKey(canonicalIdentity(env.identity));
+    var sourceToken = { seenRunCommandRecords: [] };
     var payload = env.payload;
+    var isRefusal = env.kind === 'refusal'
+      || (typeof payload === 'string' && env.kind === undefined
+          && /^(Subscription|Send) refused:/.test(payload));
+    var attachRecord = isRefusal && env.identity.indexOf('ws:attach:') === 0
+      ? takeAttach(env.identity, source) : null;
+    if (attachRecord && attachRecord.stale) return;
+    if (attachRecord) {
+      var newerAttachPending = Object.keys(attachAttempts).some(function (wireIdentity) {
+        var attempt = attachAttempts[wireIdentity];
+        return attempt.socket === source
+          && attempt.baseIdentity === attachRecord.baseIdentity
+          && attempt.sequence > attachRecord.sequence;
+      });
+      if (newerAttachPending) return;
+      attachRecord.recipients.forEach(function (key) {
+        if (attachedRecipients[key] === source) delete attachedRecipients[key];
+      });
+      if (attachRecord.cancelled) return;
+    }
+    var identity = attachRecord && subscriptions[attachRecord.target]
+      ? attachRecord.target : resolveKey(canonicalIdentity(env.identity));
     // The last spelling seen on the wire for this subscription:
     // it names the run actually standing under the identity,
     // with that run's arguments, as of the frame that carried
@@ -480,33 +781,25 @@
     // raced a replacement); it is delivered as before but
     // never moves the recorded spelling.
     var routedSub = subscriptions[identity];
-    var isRefusal = env.kind === 'refusal'
-      || (typeof payload === 'string' && env.kind === undefined
-          && /^(Subscription|Send) refused:/.test(payload));
     if (routedSub && !isRefusal) routedSub.wireSpelling = env.identity;
-    // The attached run's frames (issue 437): where the
-    // frame's spelling is held by no entry - the run the
-    // attach rejoined stands under another actor's
-    // spelling - and the id has entries the attach
-    // covered (they stood at the drop and this socket's
-    // replay rejoined them), the frame is delivered to
-    // every covered entry: the attach joined each of
-    // them to the run, so each is a recipient, and
-    // delivering to only one would silently drop the
-    // other's stream. The recording above applies to
-    // each covered entry on the same terms. Identities
-    // the page does not hold at all stay discarded, and
-    // a refusal is never fanned out: it answers an
-    // attempt, and the attach's own refusal resolves to
-    // a covered entry through the attach branch above.
+    // The attached run's frames (issue 437): every live entry
+    // replayed through this socket's attach is a recipient, even
+    // when the server uses another still-live spelling for the
+    // same run. Deliver to all recorded recipients so a direct
+    // match cannot hide an attached sibling's stream. Identities
+    // the page does not hold stay discarded, and refusals are not
+    // fanned out: they answer one attempt and resolve through its
+    // recorded target above.
     var fanout = null;
-    if (!routedSub && !isRefusal
+    if (!isRefusal
         && env.identity.indexOf('ws:cmd:') === 0) {
       var fbare = bareForm(env.identity);
       var covered = Object.keys(subscriptions).filter(function (key) {
         var sub = subscriptions[key];
-        return sub.live && sub.stoodAtClose && bareForm(key) === fbare;
+        return sub.live && attachedRecipients[key] === source && bareForm(key) === fbare;
       });
+      if (routedSub && routedSub.live && bareForm(identity) === fbare
+          && covered.indexOf(identity) < 0) covered.push(identity);
       if (covered.length) {
         fanout = covered;
         covered.forEach(function (key) {
@@ -523,8 +816,8 @@
       // delivered the same way, so a consumer settles on the
       // field. Output is delivered untouched, whatever its text.
       if (env.kind === 'refusal') {
-        if (env.refusal_kind === 'send') deliver(identity, { raw: payload, json: env, kind: env.kind });
-        else deliverRefusal(identity, { raw: payload, json: env, kind: env.kind });
+        if (env.refusal_kind === 'send') deliver(identity, { raw: payload, json: env, kind: env.kind }, env, sourceToken);
+        else deliverRefusal(identity, { raw: payload, json: env, kind: env.kind }, attachRecord, sourceToken);
         return;
       }
       if (env.kind === 'closing') {
@@ -562,14 +855,14 @@
                 && key.indexOf('ws:collector:') !== 0) {
               sub.serverEnded = true;
             }
-            deliver(key, { raw: payload, json: env, kind: env.kind });
+            deliver(key, { raw: payload, json: env, kind: env.kind }, env, sourceToken);
             if (key.indexOf('ws:cmd:') === 0) {
               noteDeclarationCompleted(key);
             }
           });
           return;
         }
-        deliver(identity, { raw: payload, json: env, kind: env.kind });
+        deliver(identity, { raw: payload, json: env, kind: env.kind }, env, sourceToken);
         // A command's closing line completes its declaration,
         // the same completion the untyped path below records
         // on the closing texts: the typed frame is identified
@@ -583,7 +876,7 @@
       if (env.kind === undefined && /^(Subscription|Send) refused:/.test(payload)) {
         // An envelope from before the kind field existed: the
         // text test is kept for that shape only.
-        deliverRefusal(identity, { raw: payload, json: env, kind: 'refusal' });
+        deliverRefusal(identity, { raw: payload, json: env, kind: 'refusal' }, attachRecord, sourceToken);
         return;
       }
       var json = null;
@@ -597,7 +890,7 @@
             raw: payload,
             json: json && typeof json === 'object' ? json : null,
             kind: env.kind
-          });
+          }, env, sourceToken);
           if (env.kind === undefined && key.indexOf('ws:cmd:') === 0) {
             var ftexts = closingTexts(key);
             if (payload === ftexts.end || payload === ftexts.error) {
@@ -611,7 +904,7 @@
         raw: payload,
         json: json && typeof json === 'object' ? json : null,
         kind: env.kind
-      });
+      }, env, sourceToken);
       // The declaration completion on the closing texts is
       // the pre-kind shape's trigger only: a typed frame's
       // completion is recorded in the closing branch above
@@ -627,11 +920,11 @@
     }
     if (fanout) {
       fanout.forEach(function (key) {
-        deliver(key, { raw: JSON.stringify(payload), json: payload, kind: env.kind });
+        deliver(key, { raw: JSON.stringify(payload), json: payload, kind: env.kind }, env, sourceToken);
       });
       return;
     }
-    deliver(identity, { raw: JSON.stringify(payload), json: payload, kind: env.kind });
+    deliver(identity, { raw: JSON.stringify(payload), json: payload, kind: env.kind }, env, sourceToken);
   }
 
   function sendRaw(text) {
@@ -732,6 +1025,21 @@
     return n;
   }
 
+  // Whether a handler of the page's own stands on a call's
+  // identity or anywhere in its replacement group. The
+  // connection holds one run for the whole group, so the
+  // page's interest under any spelling of it is interest
+  // in the held run, and a one-shot cleanup leaves none of
+  // it (issue 549).
+  function pageInterestInGroup(record) {
+    if (pageInterestOn(record.identity)) return true;
+    var order = groupDeclarations[record.name + '\n' + record.base] || [];
+    for (var i = 0; i < order.length; i++) {
+      if (pageInterestOn(order[i])) return true;
+    }
+    return false;
+  }
+
   // The latest replacement declared in each group, by group
   // key (supplied name and base command). A declaration is a
   // subscription sent for a colon-form command identity -
@@ -740,8 +1048,8 @@
   // here: it becomes the group's latest, which a call joining
   // an already-replaced spelling consults, and it sets every
   // pending one-shot call in the group watching it.
-  var latestByGroup = {};
-  var groupDeclarations = {};
+  var latestByGroup = Object.create(null);
+  var groupDeclarations = Object.create(null);
   // Identities whose declaration was refused and rolled
   // back (noteDeclarationRefused): the server kept nothing
   // under the identity, so when it is declared again the
@@ -752,7 +1060,7 @@
   // revival is a replacement like any other (its
   // completion only took it off the order,
   // noteDeclarationCompleted).
-  var refusedDeclarations = {};
+  var refusedDeclarations = Object.create(null);
   // How many declarations each group has had rolled
   // back. A rollback breaks the group's replacement
   // chain: whether the refused subscription displaced
@@ -767,14 +1075,31 @@
   // standing from before the break is not bound by it:
   // the next declaration the server keeps is a
   // replacement it follows like any other.
-  var groupRollbackCount = {};
+  var groupRollbackCount = Object.create(null);
   // Declarations whose run has produced a frame: the
   // declaration stood and the server kept it. A watch
   // superseded by a declaration not yet confirmed is not
   // spent on that account alone - the declaration may
   // still be refused, and its rollback restores the
   // pointer to the watched identity.
-  var confirmedDeclarations = {};
+  var confirmedDeclarations = Object.create(null);
+  // The last server run id observed under each spelling. A delayed
+  // frame from that run cannot confirm a later declaration of the
+  // same spelling; server run ids are carried by every producer
+  // envelope and survive a reconnect long enough to judge recovery.
+  var knownRunIds = Object.create(null);
+  var declaredRunIds = Object.create(null);
+  // A redeclared spelling waits for an acknowledgement tied to that
+  // declaration before producer output can confirm it.
+  var pendingDeclarationIds = Object.create(null);
+  var correlatedDeclarationRunIds = Object.create(null);
+  var declarationAttemptSeq = 0;
+  // The server run counter is monotonic within one server
+  // generation and producer process. Remember the latest run
+  // seen for each id/command group so a never-before-seen old
+  // spelling cannot confirm a later spelling after the newer
+  // run has already been observed.
+  var latestGroupRuns = Object.create(null);
   // The frame sequence declarations are stamped with:
   // route counts the frames it delivers, and a declaration
   // made during a frame's own delivery carries that
@@ -782,9 +1107,19 @@
   // a pointer that moved during the delivery from one
   // that had already moved before the frame arrived.
   var frameSeq = 0;
-  var declarationFrame = {};
+  var declarationFrame = Object.create(null);
 
   function declareReplacement(identity) {
+    forgetAttachTarget(identity);
+    var declarationSub = subscriptions[identity];
+    if (declarationSub) {
+      declarationSub.attachFallbackAllowed = false;
+      if (declarationSub.declarationCount) {
+        pendingDeclarationIds[identity] = String(++declarationAttemptSeq);
+        delete correlatedDeclarationRunIds[identity];
+      }
+      declarationSub.declarationCount = (declarationSub.declarationCount || 0) + 1;
+    }
     var name = identity.split(':')[2];
     var base = identityBaseCommand(identity);
     var key = name + '\n' + base;
@@ -806,6 +1141,7 @@
     order.push(identity);
     latestByGroup[key] = identity;
     declarationFrame[identity] = frameSeq;
+    declaredRunIds[identity] = knownRunIds[identity] || '';
     // A fresh declaration of this spelling starts
     // unconfirmed: a frame the spelling's earlier run
     // produced says nothing about this declaration,
@@ -850,8 +1186,17 @@
   // The re-send of a subscription verb for an entry
   // already live, the socket-open replay's own step.
   function sendSubscriptionVerb(identity) {
-    if (socket && socket.readyState === 1) socket.send(identity);
+    if (socket && socket.readyState === 1) socket.send(subscriptionWireForm(identity));
     else openSocket();
+  }
+
+  // subscriptionWireForm(identity)
+  // Adds the pending correlation token to a redeclaration.
+  // Input: canonical subscription identity.
+  // Output: wire text for a normal subscription or correlated declaration.
+  function subscriptionWireForm(identity) {
+    var token = pendingDeclarationIds[identity];
+    return token ? 'd2-declare ' + token + ' ' + identity : identity;
   }
 
   // A revival's run displaces the group's pending calls
@@ -911,6 +1256,13 @@
   // group's rollback count moves, and a call declares
   // with the count as it stands then (declareReplacement).
   function noteDeclarationRefused(identity) {
+    delete pendingDeclarationIds[identity];
+    delete correlatedDeclarationRunIds[identity];
+    // A refusal invalidates the saved replacement evidence as
+    // well as this group's current standing declaration.
+    if (subscriptions[identity]) {
+      subscriptions[identity].replacementTransmitted = false;
+    }
     var name = identity.split(':')[2];
     if (!name) return;
     var key = name + '\n' + identityBaseCommand(identity);
@@ -995,6 +1347,9 @@
   // declared identity's last detach - its unsubscribe -
   // settles every retirement tracking it.
   var deferredRetirements = [];
+  // Deferred replay uses the page's latest declaration order,
+  // not the subscription table's insertion order.
+  var declarationOrderSeq = 0;
 
   // A vacated spelling can be re-based: a fresh subscription
   // under it, after the deferral was registered, gives the
@@ -1003,7 +1358,7 @@
   // entitled to its delivery. Retirements and rebases are
   // sequenced here, outside the entries themselves, so the
   // order survives an entry's deletion and recreation.
-  var spellingMarks = {};
+  var spellingMarks = Object.create(null);
   var spellingSeq = 0;
 
   function markSpelling(vacated, kind) {
@@ -1098,6 +1453,10 @@
       if (deferredRetirements[i].vacated === vacated) return;
     }
     if (pendingCallsOn(vacated, null) !== 0) return;
+    // The deferred leave is a one-shot call's leave still:
+    // a handler of the page's own on the vacated identity
+    // keeps the subscription (issue 549).
+    if (pageInterestOn(vacated)) return;
     var sub = subscriptions[vacated];
     if (sub && sub.live) {
       D2WS.unsubscribe(vacated);
@@ -1114,6 +1473,12 @@
 
   function openSocket() {
     if (socket || connecting || closedByUser) return;
+    // Every close recovery belongs to the explicit-close
+    // session in which this socket was created. An error
+    // can detach a socket before D2WS.close() sees it, so
+    // the retirement hook alone cannot fence its delayed
+    // terminal event after a later connect starts.
+    var socketSession = watchdogSession;
     connecting = true;
     var ws;
     try {
@@ -1142,8 +1507,21 @@
       lastFrameAt = Date.now();
       stale = false;
       if (!staleTimer && setIntervalFn) staleTimer = setIntervalFn(checkStale, 1000);
-      fireState(hasConnected ? 'reconnected' : 'open');
+      var state = hasConnected ? 'reconnected' : 'open';
       hasConnected = true;
+      // Subscriptions made by this state callback must join
+      // the ordered replay below. Sending one immediately
+      // would let a newer callback declaration go out before
+      // an older pending declaration and reverse the server's
+      // last-writer order (issue 549).
+      ws._d2OpeningReplay = true;
+      fireState(state);
+      // An open-state callback may explicitly close this
+      // connection and immediately start its successor. Do
+      // not let this retired onopen handler resume replay:
+      // it could send on the old socket and mark the entry
+      // transmitted before the successor gets its own pass.
+      if (socket !== ws || closedByUser || ws.readyState !== 1) return;
       var entryKeys = Object.keys(subscriptions);
       // The replay's first pass rejoins what stood on the
       // socket that dropped. A colon-form command entry
@@ -1160,7 +1538,7 @@
       // per id, however many of its spellings stood. Every
       // other stood entry rejoins on its recorded spelling,
       // as before.
-      var rejoinedIds = {};
+      var rejoinedIds = Object.create(null);
       entryKeys.forEach(function (identity) {
         var sub = subscriptions[identity];
         if (!sub.live || !sub.stoodAtClose) return;
@@ -1176,7 +1554,14 @@
           }
           rejoinedIds[bare] = true;
           sub.transmitted = true;
-          ws.send(attachForm(identity));
+          var attachRecipients = Object.keys(subscriptions).filter(function (key) {
+            return subscriptions[key].live && subscriptions[key].stoodAtClose
+              && bareForm(key) === bare;
+          });
+          if (attachRecipients.indexOf(identity) < 0) attachRecipients.push(identity);
+          var attachRecord = rememberAttach(identity, identity, attachRecipients, !!sub.attachFallbackAllowed);
+          sub.attachFallbackAllowed = false;
+          ws.send(attachRecord.wireIdentity);
           return;
         }
         ws.send(sub.wireSpelling || identity);
@@ -1190,14 +1575,24 @@
       // first connect nothing stood, so every live entry
       // takes this pass with its own spelling, as the
       // replay has always sent them.
-      entryKeys.forEach(function (identity) {
+      // A page can revive old group spellings in an order
+      // different from subscription-table insertion order.
+      // Send these fresh declarations in their latest page
+      // order so the server's last-writer rule matches it.
+      entryKeys.slice().sort(function (left, right) {
+        var leftOrder = subscriptions[left].declarationOrder || 0;
+        var rightOrder = subscriptions[right].declarationOrder || 0;
+        return leftOrder - rightOrder;
+      }).forEach(function (identity) {
         var sub = subscriptions[identity];
-        if (!sub.live || sub.stoodAtClose) return;
+        if (!sub.live || sub.stoodAtClose || sub.transmitted) return;
         ws.send(sub.wireSpelling || identity);
         sub.transmitted = true;
+        if (isColonCmd(identity)) sub.replacementTransmitted = true;
       });
+      ws._d2OpeningReplay = false;
     };
-    ws.onmessage = function (event) { route(event.data); };
+    ws.onmessage = function (event) { route(event.data, ws); };
     // The close path, shared by the close event and the
     // error arm. A transport can deliver the error event
     // and never the close event - the refused connect on
@@ -1208,10 +1603,17 @@
     // close state the pending calls settle on. The
     // routine runs once per socket, under this guard: the
     // second of the two events delivers nothing. The
-    // reconnect stays the close event's own - no
-    // reconnect is armed off the error.
+    // reconnect stays the close event's own - the error
+    // arms no reconnect itself, only the bounded watchdog
+    // that completes the close if its event never lands
+    // (issue 549).
     var closePathRan = false;
     var ownClosePathGeneration = 0;
+    var watchdogTimer = null;
+    var closeRecoveryRan = false;
+    function cancelCloseWatchdog() {
+      if (watchdogTimer) { global.clearTimeout(watchdogTimer); watchdogTimer = null; }
+    }
     function runClosePath() {
       if (closePathRan) return false;
       closePathRan = true;
@@ -1253,6 +1655,38 @@
             = !!subscriptions[identity].live
               && !!(subscriptions[identity].transmitted
                 || subscriptions[identity].rejoined);
+          // The stale close ends a short-form entry standing
+          // at it (issue 549): it has no attach, so replaying
+          // it would be an ordinary subscription starting a
+          // fresh run, side effects and all, where the old
+          // one finished during the silence. Not-live is the
+          // whole mechanism - the replay skips it, and a
+          // fresh page declaration, in the window or after
+          // the reconnect, takes the ordinary new-declaration
+          // path and sends it again. An entry the page itself
+          // declared after the stale mark, while this socket
+          // stood closing, is that fresh declaration already:
+          // it stays live, stood nowhere, and travels in the
+          // replay's second pass. A server liveness
+          // eviction (close 4001) or output overflow (4002),
+          // marked on the socket before this path, ends the
+          // same entries: what the page missed is the same,
+          // only the cause the server named differs. The
+          // read-only status stream is the
+          // one exception, exact identity only. A normal
+          // drop retires nothing here.
+          if ((ws._d2StaleClose || ws._d2LoudClose)
+              && identity.indexOf('ws:cmd@') === 0
+              && identity !== 'ws:cmd@d2.ws.status') {
+            if (subscriptions[identity].declaredAfterStale) {
+              subscriptions[identity].declaredAfterStale = false;
+              subscriptions[identity].stoodAtClose = false;
+            }
+            else if (subscriptions[identity].stoodAtClose) {
+              subscriptions[identity].live = false;
+              subscriptions[identity].stoodAtClose = false;
+            }
+          }
         }
         // The transmitted mark is scoped to the connection
         // that earned it, like the two marks above: it
@@ -1269,6 +1703,7 @@
         subscriptions[identity].transmitted = false;
         subscriptions[identity].rejoined = false;
       });
+      clearAttachState();
       if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (closedByUser) return;
       fireState('close');
@@ -1285,16 +1720,56 @@
     // the standing flag - and the connection-scoped
     // subscription flags clear, since the marks armed on
     // this connection are not the successor's to answer.
+    // The declared-after-stale mark is one of them (issue
+    // 549): a short form freshly declared while this
+    // socket stood closing under the watchdog earned it
+    // for this socket's close path alone, and an explicit
+    // close inside that window means that path never runs.
+    // Left standing, the mark would read the old
+    // declaration as fresh at a later stale close too,
+    // leave the entry live, and replay the short form
+    // unasked. The entry itself stays live here, so a
+    // reconnect still sends the declaration the page made;
+    // only its freshness for a close that never ran dies
+    // with the socket.
     ws._d2Retire = function () {
+      cancelCloseWatchdog();
       closePathRan = true;
+      closeRecoveryRan = true;
       connecting = false;
       Object.keys(subscriptions).forEach(function (identity) {
         subscriptions[identity].staleUnsubRefusal = false;
         subscriptions[identity].serverEnded = false;
+        subscriptions[identity].declaredAfterStale = false;
+        subscriptions[identity].transmitted = false;
+        subscriptions[identity].rejoined = false;
       });
+      clearAttachState();
     };
-    ws.onclose = function () {
+    // The close event's whole recovery, run by the event
+    // itself or, at the five second bound, by the watchdog
+    // in its place (issue 549) - one routine, so a completed
+    // close settles, publishes and arms exactly as a
+    // delivered one does. Once per socket: a late real event
+    // after the watchdog, even inside the reconnect window
+    // before a successor stands, publishes and arms nothing
+    // a second time.
+    function completeClose() {
+      if (closeRecoveryRan) return;
+      closeRecoveryRan = true;
+      // D2WS.close() advances the session even when an
+      // error already detached this socket. Its later
+      // close event must not recover or arm a retry for
+      // the successor session.
+      if (socketSession !== watchdogSession) return;
       runClosePath();
+      // runClosePath publishes close synchronously. A state
+      // listener can close this session, reconnect, and have
+      // the replacement constructor throw before this old
+      // completion resumes. That callback advanced the
+      // session; its replacement must never inherit this
+      // socket's retry.
+      if (socketSession !== watchdogSession) return;
       if (closedByUser) return;
       // A close that arrives after a successor socket has
       // taken this socket's place is stale: the error arm
@@ -1327,11 +1802,63 @@
       if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
       reconnectTimer = global.setTimeout(openSocket, 1000);
       fireState('reconnecting');
+    }
+    // The bounded close watchdog (issue 549). Armed when a
+    // close is asked for, when an error's close has not
+    // followed, or when the stale interval finds the socket
+    // standing in CLOSING; the first arming stands, so the
+    // bound runs from the close, never from a later look.
+    // A socket whose recovery already ran arms nothing, and
+    // the session mark leaves an explicit close final even
+    // for a watchdog whose socket was already detached.
+    ws._d2ArmCloseWatchdog = function () {
+      if (watchdogTimer || closeRecoveryRan || closedByUser) return;
+      if (typeof global.setTimeout !== 'function') return;
+      var session = watchdogSession;
+      watchdogTimer = global.setTimeout(function () {
+        watchdogTimer = null;
+        if (closedByUser || session !== watchdogSession) return;
+        completeClose();
+      }, CLOSE_WATCHDOG_MS);
+    };
+    ws.onclose = function (event) {
+      // The server's loud closes carry their own
+      // application codes (issue 549): 4001 liveness
+      // eviction and 4002 output overflow. Marked before
+      // the close path, so the snapshot ends short-form
+      // entries standing at either. Any other code, 1006
+      // included, is an ordinary drop.
+      if (event && (event.code === 4001 || event.code === 4002)) {
+        ws._d2LoudClose = true;
+      }
+      cancelCloseWatchdog();
+      completeClose();
     };
     ws.onerror = function () {
       runClosePath();
       try { ws.close(); } catch (err) {}
+      // The close path cleared the stale interval, so no
+      // poll will ever see this socket standing in CLOSING:
+      // the watchdog is armed here, explicitly, or an error
+      // whose close event never lands stands for ever.
+      ws._d2ArmCloseWatchdog();
     };
+  }
+
+  // Setting the page's handlers apart never empties what
+  // an earlier leave saved (issue 549): a second
+  // unsubscribe, or a reviving helper's cleanup, finds no
+  // page handlers active, and overwriting the saved list
+  // with that empty one lost the ownership the page's
+  // resubscribe must restore. The saved list only grows
+  // here; resubscribe is what clears it.
+  function retainPageHandlers(sub) {
+    if (!sub.retainedPageHandlers) sub.retainedPageHandlers = [];
+    (sub.pageHandlers || []).forEach(function (handler) {
+      if (sub.retainedPageHandlers.indexOf(handler) < 0) {
+        sub.retainedPageHandlers.push(handler);
+      }
+    });
   }
 
   var D2WS = {
@@ -1344,8 +1871,21 @@
       identity = canonicalIdentity(identity);
       var sub = subscriptions[identity] || (subscriptions[identity] = { handlers: [], live: false, wireSpelling: identity });
       if (handler && sub.handlers.indexOf(handler) < 0) sub.handlers.push(handler);
+      if (handler && !callSubscribing) {
+        if (!sub.pageHandlers) sub.pageHandlers = [];
+        if (sub.pageHandlers.indexOf(handler) < 0) sub.pageHandlers.push(handler);
+      }
+      // A page declaration of a short form while the stale
+      // socket stands closing is fresh, not the entry that
+      // stood at the stale close (issue 549); the close path
+      // reads the mark and leaves it live for the successor.
+      if (!callSubscribing && socket && socket._d2StaleClose
+          && identity.indexOf('ws:cmd@') === 0) {
+        sub.declaredAfterStale = true;
+      }
       if (!sub.live) {
         sub.live = true;
+        sub.declarationOrder = ++declarationOrderSeq;
         sub.serverEnded = false;
         sub.wireSpelling = identity;
         sub.unsubscribed = false;
@@ -1372,31 +1912,97 @@
         // run this declaration has not started.
         sub.transmitted = false;
         sub.stoodAtClose = false;
-        if (socket && socket.readyState === 1) {
-          socket.send(identity);
-          sub.transmitted = true;
-        }
-        else openSocket();
+        sub.replacementTransmitted = false;
+        // A shared attach may have marked this entry as
+        // rejoined beside its sibling. Reviving the entry
+        // starts a new declaration, so that old mark must
+        // not make the successor attach to the old run.
+        sub.rejoined = false;
         if (identity.indexOf('ws:cmd:') === 0) {
           markSpelling(identity, 'rebased');
           declareReplacement(identity);
         }
+        if (socket && socket.readyState === 1) {
+          // A stale socket is waiting for close recovery. Keep a
+          // fresh declaration for that successor instead of
+          // executing it once here and again during replay.
+          if (!socket._d2StaleClose && !socket._d2OpeningReplay) {
+            socket.send(subscriptionWireForm(identity));
+            sub.transmitted = true;
+            if (isColonCmd(identity)) sub.replacementTransmitted = true;
+          }
+        }
+        else openSocket();
       }
     },
     unsubscribe: function (identity) {
       identity = canonicalIdentity(identity);
       var sub = subscriptions[identity];
-      if (!sub || !sub.live) return;
+      if (!sub) return;
+      forgetAttachTarget(identity);
+      sub.attachFallbackAllowed = false;
+      var heldByCurrentSocket = !!(sub.transmitted || sub.rejoined);
+      // An ended entry owes no verb, but the leave still
+      // ends the page's interest (issue 549): a helper
+      // reviving the identity must not read the stale
+      // handler as interest standing and keep its leave.
+      if (!sub.live) {
+        retainPageHandlers(sub);
+        sub.pageHandlers = [];
+        return;
+      }
       sub.live = false;
+      delete pendingDeclarationIds[identity];
+      // The leave ends the page's interest in the entry as
+      // it ends the subscription: a later one-shot call
+      // reviving the identity must not read a stale page
+      // handler as interest still standing (issue 549).
+      // A call's own cleanup reaches here only where no
+      // page handler stood, so nothing of the page's is
+      // cleared by it. The handlers themselves stay
+      // registered, and which of them were the page's is
+      // remembered apart (issue 549): it counts as no
+      // interest standing - a helper reviving the identity
+      // still leaves it - but the page's own resubscribe
+      // revives the subscription for those same handlers,
+      // and must restore their ownership, or the next
+      // helper timeout leaves a subscription the page is
+      // listening to.
+      retainPageHandlers(sub);
+      sub.pageHandlers = [];
+      // An entry the server has already ended is no longer
+      // held there, so the leave below, when it actually
+      // goes out on an open socket, draws the server's
+      // not-subscribed refusal (issue 744). That refusal
+      // answers this leave, not any fresh subscription
+      // opened for the entry before it lands, so this
+      // entry's own stale-refusal exception is armed for
+      // it, exactly as a resubscribe arms it for its
+      // leading unsubscribe: per entry, spent by the one
+      // refusal it waits for, and cleared with the socket
+      // by the close paths. A collector never stands
+      // ended, so no exception is armed there, and a leave
+      // never sent owes no refusal. An exception already
+      // armed is preserved, never cleared here: in the
+      // ended cycle - leave, subscribe, leave, subscribe,
+      // all before the first leave's refusal lands - the
+      // second leave is for a subscription the server
+      // holds, so it draws no refusal of its own, and the
+      // one refusal still owed is the first leave's. The
+      // mark stays a boolean, not a count: counting this
+      // leave too would shield a genuine refusal standing
+      // behind the stale one.
+      sub.staleUnsubRefusal = sub.staleUnsubRefusal
+        || !!(sub.serverEnded && heldByCurrentSocket
+          && socket && socket.readyState === 1);
       sub.serverEnded = false;
-      sub.staleUnsubRefusal = false;
       // The entry's leave has gone out under this call:
       // a helper settling on the entry afterwards owes
       // no second leave of its own (its cleanup reads
       // this mark), where an entry the helper retired
       // locally still owes the server its leave.
-      sub.unsubscribed = true;
-      sendRaw('unsubscribe ' + identity);
+      sub.unsubscribed = heldByCurrentSocket;
+      if (heldByCurrentSocket) sendRaw('unsubscribe ' + identity);
       // The withdrawal ends the identity's standing as a
       // declaration too: it comes off its group's order,
       // and the latest pointer falls back to the
@@ -1407,22 +2013,56 @@
         var groupKey = identity.split(':')[2] + '\n'
           + identityBaseCommand(identity);
         var wasLatest = latestByGroup[groupKey] === identity;
-        var wasTransmitted = !!sub.transmitted;
+        // The socket-scoped mark is cleared on close. Keep
+        // replacement transmission history independently so an
+        // offline withdrawal can resolve the uncertain send.
+        var wasTransmittedReplacement = !!sub.replacementTransmitted;
+        var replacementConfirmed = !!confirmedDeclarations[identity];
+        var transmittedOnCurrentSocket = !!sub.transmitted;
+        var currentSocketOpen = !!(socket && socket.readyState === 1);
+        var restoredIdentity = null;
         withdrawDeclaration(identity);
-        // Withdrawing a replacement the server accepted -
-        // its verb went out and no refusal came back -
-        // leaves the entries it displaced falsely live:
-        // the server terminated their runs when it moved
-        // this connection to the replacement, and the
-        // withdrawal does not restore them. They are
-        // retired here and marked displaced, so their
-        // resubscribe restarts them as the displaced
-        // entries they are. A replacement withdrawn
-        // before its verb ever went out displaced nothing
-        // on the server, and its group's entries stand
-        // untouched.
-        if (wasLatest && wasTransmitted) {
-          retireDisplacedEntries(identity);
+        // A run frame confirms that the server stood the new
+        // spelling. A send without such a frame is uncertain even
+        // if it was made on an open socket: the connection may end
+        // before the server processes it. Restore the preceding
+        // live spelling without replacing a run that may still
+        // stand under the id.
+        if (wasLatest && wasTransmittedReplacement) {
+          if (replacementConfirmed) {
+            retireDisplacedEntries(identity);
+          } else {
+            var previousIdentity = latestByGroup[groupKey];
+            var previousSub = subscriptions[previousIdentity];
+            if (previousSub && previousSub.live) {
+              previousSub.stoodAtClose = !currentSocketOpen;
+              previousSub.transmitted = false;
+              previousSub.rejoined = false;
+              previousSub.replacementTransmitted = false;
+              previousSub.wireSpelling = previousIdentity;
+              delete confirmedDeclarations[previousIdentity];
+              if (currentSocketOpen) {
+                restoredIdentity = previousIdentity;
+                previousSub.stoodAtClose = false;
+                previousSub.declarationOrder = ++declarationOrderSeq;
+                // The id may still name a run started by the
+                // uncertain replacement. Rejoin without claiming
+                // arguments first; an attach refusal proves that
+                // no run stands and permits a fresh declaration.
+                if (isColonCmd(previousIdentity)) {
+                  var attachRecord = rememberAttach(previousIdentity, previousIdentity,
+                    [previousIdentity], true);
+                  sendRaw(attachRecord.wireIdentity);
+                } else {
+                  sendRaw(previousIdentity);
+                }
+                previousSub.transmitted = true;
+                previousSub.stoodAtClose = false;
+              } else {
+                previousSub.attachFallbackAllowed = isColonCmd(previousIdentity);
+              }
+            }
+          }
         }
         // The ruled dual (issue 437): withdrawing an entry
         // whose verb never went out on this socket - the
@@ -1438,10 +2078,14 @@
         // resubscribe is a clean revival. The transmitted
         // withdrawals above keep their own ground, the
         // 317 displacement, untouched by this.
-        if (!wasTransmitted && socket && socket.readyState === 1) {
+        if (!transmittedOnCurrentSocket && sub.rejoined
+            && socket && socket.readyState === 1) {
+          // A's replacement attach above starts a fresh shared
+          // hold; keep that restored entry live when retiring the
+          // withdrawn hold shared with B.
           var bare = bareForm(identity);
           Object.keys(subscriptions).forEach(function (other) {
-            if (other !== identity && bareForm(other) === bare) {
+            if (other !== identity && other !== restoredIdentity && bareForm(other) === bare) {
               subscriptions[other].live = false;
             }
           });
@@ -1452,16 +2096,23 @@
       identity = canonicalIdentity(identity);
       var sub = subscriptions[identity];
       if (!sub) return;
+      var heldByCurrentSocket = !!(sub.transmitted || sub.rejoined);
+      var openingNamedResubscribe = !!(socket && socket._d2OpeningReplay
+        && sub.live && identity.indexOf('ws:cmd:') === 0);
       // A live entry whose spelling a later declaration
-      // in its group has superseded is left untouched:
-      // the connection holds the replacement run under
-      // this identity, and the re-send churn - an
-      // unsubscribe that resolves to the held run, then
-      // a subscribe that replaces it - would terminate
-      // the replacement's producer. A reconnect replays
-      // live entries on open, which is the re-send a
-      // standing subscription ever needs.
-      if (sub.live && identity.indexOf('ws:cmd:') === 0) {
+      // in its group has superseded is ordinarily left
+      // untouched: the connection holds the replacement
+      // run under this identity, and the re-send churn -
+      // an unsubscribe that resolves to the held run,
+      // then a subscribe that replaces it - would
+      // terminate the replacement's producer. During
+      // opening replay, an explicit named resubscribe from
+      // the reconnected callback is the exception: it
+      // stages the requested spelling as a new declaration.
+      // Otherwise a reconnect replays live entries on open,
+      // which is the re-send a standing subscription needs.
+      if (sub.live && !openingNamedResubscribe
+          && identity.indexOf('ws:cmd:') === 0) {
         var groupKey = identity.split(':')[2] + '\n'
           + identityBaseCommand(identity);
         if (latestByGroup[groupKey]
@@ -1469,6 +2120,57 @@
           if (!socket || socket.readyState !== 1) openSocket();
           return;
         }
+      }
+      // A named resubscribe made by the reconnected callback
+      // explicitly asks for a new run. The successor has not
+      // replayed this identity yet, so discard the old socket's
+      // standing and spelling evidence and stage this declaration
+      // in callback order for the opening replay.
+      if (openingNamedResubscribe) {
+        sub.declarationOrder = ++declarationOrderSeq;
+        sub.transmitted = false;
+        sub.rejoined = false;
+        sub.stoodAtClose = false;
+        sub.replacementTransmitted = false;
+        sub.wireSpelling = null;
+        declareReplacement(identity);
+      }
+      // The page's own resubscribe restores the ownership
+      // its unsubscribe set apart (issue 549), for the
+      // handlers still registered; a short form re-declared
+      // while the stale socket stands closing is a fresh
+      // declaration on the subscribe path's terms.
+      if (sub.retainedPageHandlers) {
+        if (!sub.pageHandlers) sub.pageHandlers = [];
+        sub.retainedPageHandlers.forEach(function (handler) {
+          if (sub.handlers.indexOf(handler) >= 0
+              && sub.pageHandlers.indexOf(handler) < 0) {
+            sub.pageHandlers.push(handler);
+          }
+        });
+        sub.retainedPageHandlers = [];
+      }
+      // A live long-form command can be explicitly
+      // redeclared from a stale-state listener. Its old
+      // transmission proves only that the retiring socket
+      // held the previous run; preserving that mark would
+      // make replay attach to the old id instead of sending
+      // the requested spelling to start the requested run.
+      if (socket && socket._d2StaleClose
+          && identity.indexOf('ws:cmd:') === 0) {
+        sub.transmitted = false;
+        sub.replacementTransmitted = false;
+        sub.rejoined = false;
+        // This is a fresh declaration too. An explicit
+        // retirement may skip the stale socket's close
+        // snapshot, so do not carry its previous standing
+        // stamp into the successor's replay.
+        sub.stoodAtClose = false;
+        sub.wireSpelling = null;
+      }
+      if (socket && socket._d2StaleClose
+          && identity.indexOf('ws:cmd@') === 0) {
+        sub.declaredAfterStale = true;
       }
       var wasLive = sub.live;
       var displaced = !!sub.displaced;
@@ -1480,8 +2182,10 @@
       // the next connection starts it with its own
       // spelling, never an attach.
       if (!wasLive) {
+        sub.declarationOrder = ++declarationOrderSeq;
         sub.transmitted = false;
         sub.stoodAtClose = false;
+        sub.replacementTransmitted = false;
         // The rejoined mark is taken in the same block
         // (issue 480): the close snapshot judges standing
         // as live and (transmitted or rejoined), so a
@@ -1492,6 +2196,10 @@
         // is a new declaration and starts with the
         // entry's own spelling, never an attach.
         sub.rejoined = false;
+        if (identity.indexOf('ws:cmd:') === 0) {
+          markSpelling(identity, 'rebased');
+          declareReplacement(identity);
+        }
       }
       var staleLeaveSent = displaced
         && !!(socket && socket.readyState === 1);
@@ -1510,11 +2218,13 @@
       // refusal is coming, and the next subscription
       // refusal is a genuine answer to the new subscribe:
       // it must clear liveness as usual.
-      if (sub.live && sub.serverEnded
+      if (sub.live && sub.serverEnded && heldByCurrentSocket
           && socket && socket.readyState === 1) {
         sub.staleUnsubRefusal = true;
       }
-      if (sub.live || displaced) sendRaw('unsubscribe ' + identity);
+      if ((sub.live && heldByCurrentSocket) || displaced) {
+        sendRaw('unsubscribe ' + identity);
+      }
       sub.serverEnded = false;
       if (displaced) {
         sub.displaced = false;
@@ -1540,9 +2250,11 @@
         }
       }
       sub.live = true;
-      if (socket && socket.readyState === 1) {
-        socket.send(identity);
+      if (socket && socket.readyState === 1 && !socket._d2StaleClose
+          && !socket._d2OpeningReplay) {
+        socket.send(subscriptionWireForm(identity));
         sub.transmitted = true;
+        if (isColonCmd(identity)) sub.replacementTransmitted = true;
         // The emission above re-declares the entry's own
         // spelling, on the live restart and the inactive
         // revival alike: the recorded standing spelling
@@ -1585,17 +2297,21 @@
         }
         openSocket();
       }
-      // Reviving a lapsed subscription is a declaration;
-      // re-sending a standing one is not.
-      if (!wasLive && identity.indexOf('ws:cmd:') === 0) {
-        markSpelling(identity, 'rebased');
-        declareReplacement(identity);
-      }
     },
     send: function (identity, text) {
       if (socket && socket.readyState === 1) {
         var target = canonicalIdentity(identity);
         var sub = subscriptions[target];
+        // A command declaration made or re-declared by a stale
+        // listener is held for the successor socket, so this
+        // transport cannot yet own input for that command.
+        // Returning false lets the caller retry after reconnect
+        // instead of sending input to the retiring run (issue 549).
+        // A shared attach marks its deduplicated sibling as
+        // rejoined, which is current-socket evidence too; both
+        // marks clear when that socket closes.
+        if (sub && (!(sub.transmitted || sub.rejoined)
+            || (socket._d2StaleClose && sub.declaredAfterStale))) return false;
         // Where the run stands under another spelling -
         // a replacement observed on the wire, or the run
         // an attach rejoined under another actor's
@@ -1781,7 +2497,7 @@
             if (record.watches[w].identity === newIdentity) return;
           }
           var watch = { identity: newIdentity, handler: null };
-          watch.handler = function (frame) {
+          watch.handler = function (frame, sourceToken) {
             if (settled || !frame || typeof frame.raw !== 'string') return;
             // A watch already spent or dropped is inert,
             // even when a handler snapshot taken before its
@@ -1838,7 +2554,7 @@
                   // to collect while the outcome is open.
                   // The watch stands; only the promotion
                   // waits.
-                  handler(frame);
+                  handler(frame, sourceToken);
                   return;
                 }
                 if (superseder) {
@@ -1864,7 +2580,7 @@
             if (wEntry && wEntry.handlers.indexOf(handler) < 0) {
               wEntry.handlers.push(handler);
             }
-            handler(frame);
+            handler(frame, sourceToken);
           };
           record.watches.push(watch);
           var entry = subscriptions[newIdentity];
@@ -1934,15 +2650,23 @@
           // reporting live at once - no helper stands on it
           // any longer, and the deferred retirements keep
           // only their refused-branch leave outstanding.
+          // A handler of the page's own never vacated it
+          // (issue 549): the entry stays live while the
+          // replacement is unconfirmed, a confirmed
+          // replacement retires it through the deferred
+          // track, and a refused one leaves the page's
+          // entry delivering, as the server kept it.
           if (deferredAny
-            && pendingCallsOn(record.identity, record) === 0) {
+            && pendingCallsOn(record.identity, record) === 0
+            && !pageInterestOn(record.identity)) {
             retireVacatedEntry(record.identity);
           }
           var current = subscriptions[record.identity];
           if (serverEnded) {
             if (current) current.live = false;
           } else if (record.identity.indexOf('ws:cmd@') === 0
-            && pendingCallsOn(record.identity, record) === 0) {
+            && pendingCallsOn(record.identity, record) === 0
+            && !pageInterestOn(record.identity)) {
             // A short-form identity is its own server run:
             // the identity is the command and its arguments
             // together, different arguments run side by
@@ -1964,7 +2688,8 @@
             else sendRaw('unsubscribe ' + record.identity);
             if (current) current.live = false;
           } else if (pendingCallsOn(record.identity, record) === 0
-            && pendingInGroup(record) === 0) {
+            && pendingInGroup(record) === 0
+            && !pageInterestInGroup(record)) {
             // The leave is the group's, not only this
             // call's: the server resolves an unsubscribe
             // naming any spelling of the group to the run
@@ -2093,8 +2818,12 @@
           cleanup(serverEnded);
           fn(value);
         }
-        function handler(frame) {
+        function handler(frame, sourceToken) {
           if (settled || !frame || typeof frame.raw !== 'string') return;
+          if (sourceToken && sourceToken.seenRunCommandRecords) {
+            if (sourceToken.seenRunCommandRecords.indexOf(record) >= 0) return;
+            sourceToken.seenRunCommandRecords.push(record);
+          }
           if (record.inheritedShield) {
             var shieldEntry = subscriptions[record.identity];
             if (shieldEntry && shieldEntry.staleLeaveRefusals) {
@@ -2216,8 +2945,9 @@
         }
         // A state replayed at registration describes the past,
         // not this call: only a close that fires while the call
-        // is pending is its connection failure. A stale state
-        // never settles the call.
+        // is pending is its connection failure. The stale state
+        // itself never settles the call; the close the stale mark
+        // makes in the same tick does.
         var registering = true;
         function onState(state) {
           if (settled || registering) return;
@@ -2234,6 +2964,13 @@
           var timeoutMs = Number(options.timeoutMs);
           if (isFinite(timeoutMs) && timeoutMs >= 0) {
             timer = global.setTimeout(function () {
+              // A timeout expiring after the stale mark,
+              // inside the watchdog window, must not
+              // replace the documented outcome (issue
+              // 549): the stale close, delivered or
+              // watchdog-completed, settles the call as
+              // connection carrying what it collected.
+              if (socket && socket._d2StaleClose) return;
               fail('timeout', 'D2WS.runCommand: no closing line within ' + timeoutMs + ' ms');
             }, timeoutMs);
           }
@@ -2248,7 +2985,9 @@
         // later call on the identity would count it as
         // pending and hold its own leave back for it.
         pendingRunCalls.push(record);
-        D2WS.subscribe(identity, handler);
+        callSubscribing = true;
+        try { D2WS.subscribe(identity, handler); }
+        finally { callSubscribing = false; }
         // A call that joins an entry with a stale-leave
         // count outstanding joined the declaration that
         // followed the leave. The count tracks the
@@ -2314,6 +3053,7 @@
       // detached socket is closed through its own close()
       // once the settles are done.
       closedByUser = true;
+      watchdogSession++;
       var ws = socket;
       socket = null;
       // The retirement settles the socket's once-guard:

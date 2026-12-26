@@ -505,7 +505,7 @@ sub names   { map { $_->{name} } entries( $_[0] ) }
 # the CODE9999 bound and the shared purpose line.
 {
     my $intro_new = 'the section list carries the state of every section up to CODE9999, on the page or not.';
-    my $guide_new = 'Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one.';
+    my $guide_new = 'Every section named in the section list that is not on this page yet carries a purpose line there.';
     for my $case (
         [ 'collapsed', states( CODE20 => 'present' ) ],
         [ 'CODE9999',  states( CODE9999 => 'present' ) ],
@@ -516,7 +516,7 @@ sub names   { map { $_->{name} } entries( $_[0] ) }
         my ( $label, $st ) = @$case;
         my $i = intro($st); my $g = guide($st);
         ok( index( $i, $intro_new ) >= 0, "$label intro: bound named exact" );
-        ok( index( $g, $guide_new ) >= 0, "$label guide: shared purpose exact" );
+        ok( index( $g, $guide_new ) >= 0, "$label guide: bounded purpose claim exact" );
         ok( index( $i, 'every section, on the page or not' ) < 0,
             "$label intro: old false claim absent" );
         ok( index( $g, 'its own purpose line' ) < 0,
@@ -524,9 +524,9 @@ sub names   { map { $_->{name} } entries( $_[0] ) }
     }
     my %fresh = ( TITLE => 'present', STASH => 'present and empty' );
     my $fi = intro( \%fresh );
-    ok( index( $fi, 'Start your first page' ) >= 0, 'fresh intro stands' );
-    ok( index( $fi, 'every section' ) < 0, 'fresh intro: no every-section claim' );
-    ok( index( guide( \%fresh ), $guide_new ) >= 0, 'fresh guide: shared purpose exact' );
+    ok( index( $fi, 'Start a new page' ) >= 0, 'blank intro stands' );
+    ok( index( $fi, 'every section' ) < 0, 'blank intro: no every-section claim' );
+    ok( index( guide( \%fresh ), $guide_new ) >= 0, 'fresh guide: bounded purpose claim exact' );
 }
 
 done_testing();

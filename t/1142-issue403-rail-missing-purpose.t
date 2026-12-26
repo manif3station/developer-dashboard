@@ -52,13 +52,13 @@ sub rail_purposes {
     my $purpose = rail_purposes("TITLE: My Page\n:-----:\nHTML:\n<p>x</p>\n");
     is( $purpose->{TITLE}, 'Already on this page: My Page',
         'guard: present TITLE still quotes its first line' );
-    is( $purpose->{ICON}, 'An icon for the page.',
-        'guard: missing ICON line unchanged' );
+    is( $purpose->{ICON}, 'An icon for the page - click to add it, Tab never creates it',
+        'guard: missing ICON line at the issue 687 click wording' );
     is( $purpose->{HEAD},
         'Browser and search settings - click to add it, Tab never creates it',
         'guard: missing HEAD line unchanged' );
-    is( $purpose->{BOOKMARK}, 'A saved link that appears on the page.',
-        'guard: missing BOOKMARK line unchanged' );
+    is( $purpose->{BOOKMARK}, 'The name this page is saved under.',
+        'guard: missing BOOKMARK line at the issue 807 wording' );
     is( $purpose->{NOTE}, 'A note kept with the page.',
         'guard: missing NOTE line unchanged' );
 

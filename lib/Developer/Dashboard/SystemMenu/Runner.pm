@@ -10,7 +10,10 @@ use File::Basename qw(dirname);
 use File::Spec;
 use File::Temp qw(tempfile);
 use Fcntl qw(:flock);
-use JSON::XS ();
+# Issue 776: product encode goes through the house salvage road, never
+# the raw XS encoder, whose blessed-boolean test reads process-wide
+# statics the clone hook zeroes - after any routine it would refuse.
+use Developer::Dashboard::JSON qw(json_encode_with_options);
 
 use Developer::Dashboard::GoRoutine qw(
   process_running
@@ -126,7 +129,7 @@ sub start {
     # own dead claim.
     my ( $pid, $items_file );
     my $spawn_ok = eval {
-        my $items_json = JSON::XS->new->utf8->canonical->encode($items);
+        my $items_json = json_encode_with_options( $items, utf8 => 1 );
         my ( $fh, $file ) = tempfile( UNLINK => 0 );
         print {$fh} $items_json or die "Unable to write menu items file: $!";
         close $fh or die "Unable to close menu items file: $!";

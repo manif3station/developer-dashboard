@@ -114,7 +114,7 @@ _xs_inotify_add_watch(descriptor, path, mask)
 
 # _xs_win32_find_first_change(path)
 # Starts a wide-character Windows directory-change notification.
-# Input: a Perl path string encoded as UTF-8.
+# Input: a product path represented as bytes in the active Windows ACP.
 # Output: native handle as UV, or undef and a saved Win32 error on failure.
 SV *
 _xs_win32_find_first_change(path)
@@ -123,6 +123,7 @@ _xs_win32_find_first_change(path)
 #ifdef _WIN32
     STRLEN path_length;
     const char *path_bytes;
+    STRLEN path_index;
     int wide_length;
     WCHAR *wide_path;
     HANDLE handle;
@@ -132,11 +133,16 @@ _xs_win32_find_first_change(path)
     if (!SvOK(path) || SvROK(path)) {
         croak("Windows notification path must be a defined scalar");
     }
-    path_bytes = SvPVutf8(path, path_length);
+    path_bytes = SvPVbyte(path, path_length);
     if (path_length > INT_MAX) {
         croak("Windows notification path is too large");
     }
-    wide_length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+    for (path_index = 0; path_index < path_length; path_index++) {
+        if (path_bytes[path_index] == '\0') {
+            croak("Windows notification path contains a null byte");
+        }
+    }
+    wide_length = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS,
         path_bytes, (int)path_length, NULL, 0);
     if (!wide_length) {
         dd_windows_error = GetLastError();
@@ -144,7 +150,7 @@ _xs_win32_find_first_change(path)
         XSRETURN_UNDEF;
     }
     Newx(wide_path, wide_length + 1, WCHAR);
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+    if (!MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS,
         path_bytes, (int)path_length, wide_path, wide_length)) {
         dd_windows_error = GetLastError();
         Safefree(wide_path);

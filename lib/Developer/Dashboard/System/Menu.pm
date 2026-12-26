@@ -7,6 +7,10 @@ use Exporter 'import';
 use Encode ();
 use JSON::XS ();
 use Developer::Dashboard::Version ();
+# Issue 776: product encode goes through the house salvage road, never
+# the raw XS encoder, whose blessed-boolean test reads process-wide
+# statics the clone hook zeroes - after any routine it would refuse.
+use Developer::Dashboard::JSON qw(json_encode_with_options);
 
 our $VERSION = '6.59';
 our @EXPORT  = qw(menu);
@@ -56,7 +60,7 @@ sub _text {
 
 sub _json_command {
     my ($payload) = @_;
-    my $json = JSON::XS->new->canonical->utf8->encode($payload);
+    my $json = json_encode_with_options( $payload, utf8 => 1 );
     _command_json($json);
     return 1;
 }

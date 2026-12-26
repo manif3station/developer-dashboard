@@ -99,6 +99,7 @@ my @ids = sort keys %ids;
 SKIP: {
     skip 'the library or the header script was not served', 25
       if $library !~ /D2WS/ || !defined $header_script;
+    BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
     skip 'node is not available on this machine', 25 if !command_in_path('node');
 
     my $dir = tempdir( CLEANUP => 1 );
@@ -176,11 +177,17 @@ SKIP: {
         ok( $html ne '', 'premise: the top status area painted' );
         ok( $html !~ /<img\b/, 'status data makes no img element' );
         ok( $html !~ /<svg\b/, 'row status data makes no svg element' );
-        like( $html, qr/id="status-alpha">&lt;svg onload=pwn\(\)&gt;A<\/span>/,
+        like( $html, qr/id="status-alpha"[^>]*>&lt;svg onload=pwn\(\)&gt;A<\/span>/,
             'the row update stands as escaped text, not dropped' );
         ok( $html !~ /<script\b/, 'alias data makes no script element' );
-        ok( $html !~ /<[a-z][^>]*\bon(?:error|load|mouseover)\s*=/i,
-            'no field lands as an event handler attribute' );
+        # 741: escaped attribute text legitimately contains the
+        # words; judge parsed attribute names, never a regex over
+        # attribute text (544 strengthened).
+        my @bad;
+        while ( $html =~ /<span\s+([^>]*)>/g ) { my $a=$1;
+            while ( $a =~ /([\w-]+)="[^"]*"/g ) { push @bad,$1 if $1 =~ /\Aon/i || $1 !~ /\A(?:id|role|title|aria-label)\z/ } }
+        ok( !@bad && $html =~ /<span id="status-/,
+            'no field lands as an event handler attribute (parsed names)' ) or diag "@bad";
         like( $html, qr/&lt;img/,
             'the hostile status stands as escaped text, not dropped' );
         like( $html, qr/&amp;/, 'the ampersand in data is escaped' );
@@ -201,24 +208,24 @@ SKIP: {
         # else in an alias is text: mixed text and entity,
         # named entities, markup, handlers, and numeric shapes
         # naming no character stay escaped whole.
-        like( $html, qr/id="status-zeta">OK&#x1F433;<\/span>/,
+        like( $html, qr/id="status-zeta"[^>]*>OK&#x1F433;<\/span>/,
             'an anchored hex alias renders as its character, never literal text' );
-        like( $html, qr/id="status-theta">OK&#128051;<\/span>/,
+        like( $html, qr/id="status-theta"[^>]*>OK&#128051;<\/span>/,
             'an anchored decimal alias renders as its character' );
-        like( $html, qr/id="status-iota">OK&#x23F8;&#xFE0F;<\/span>/,
+        like( $html, qr/id="status-iota"[^>]*>OK&#x23F8;&#xFE0F;<\/span>/,
             'an alias of anchored references only renders whole' );
-        like( $html, qr/id="status-kappa">OKW&amp;#x1F433;<\/span>/,
+        like( $html, qr/id="status-kappa"[^>]*>OKW&amp;#x1F433;<\/span>/,
             'mixed text and entity in an alias is text, escaped whole' );
-        like( $html, qr/id="status-lambda">OK&amp;copy;<\/span>/,
+        like( $html, qr/id="status-lambda"[^>]*>OK&amp;copy;<\/span>/,
             'a named entity in an alias is text, escaped' );
-        ok( $html =~ qr/id="status-mu">OK&amp;#xD800;<\/span>/
-              && $html =~ qr/id="status-nu">OK&amp;#x110000;<\/span>/
-              && $html =~ qr/id="status-xi">OK&amp;#0;<\/span>/,
+        ok( $html =~ qr/id="status-mu"[^>]*>OK&amp;#xD800;<\/span>/
+              && $html =~ qr/id="status-nu"[^>]*>OK&amp;#x110000;<\/span>/
+              && $html =~ qr/id="status-xi"[^>]*>OK&amp;#0;<\/span>/,
             'surrogate, out-of-range and zero references name no character and stay escaped' );
-        like( $html, qr/id="status-omicron">OK&lt;img/,
+        like( $html, qr/id="status-omicron"[^>]*>OK&lt;img/,
             'markup with a handler in an alias stands as escaped text' );
-        ok( $html =~ qr/id="status-pi">OK&amp;#X1F433;<\/span>/
-              && $html =~ qr/id="status-rho">OK&amp;#x1F433<\/span>/,
+        ok( $html =~ qr/id="status-pi"[^>]*>OK&amp;#X1F433;<\/span>/
+              && $html =~ qr/id="status-rho"[^>]*>OK&amp;#x1F433<\/span>/,
             'capital X and semicolon-less aliases are not the anchored shape' );
         like( $html, qr/A&amp;B/, 'the alias ampersand itself is escaped, bound to its field' );
         ok( @{ $facts->{errors} } == 0, 'behaviour: no console errors' )
@@ -290,7 +297,7 @@ SKIP: {
         headers     => { host => '127.0.0.1:7890' },
     );
     my ( $st, undef, $bd ) = $r ? @{$r} : ();
-    my ($span) = ( $bd // '' ) =~ /<span id="status-on-top">(.*?)<\/span>/s;
+    my ($span) = ( $bd // '' ) =~ /<span id="status-on-top"[^>]*>(.*?)<\/span><\/div>/s;
     ok( ( $st // 0 ) == 200 && defined $span && $span ne '',
         'server premise: the first paint carries a status summary' );
     ok( ( $span // '' ) !~ /<img\b/,
