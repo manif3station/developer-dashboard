@@ -4452,7 +4452,7 @@ WAIT
 # read beside it still opens a pipe blocking. Each road runs
 # in its own child so a hang reds inside a bound.
 SKIP: {
-    skip 'hang orphan cells need POSIX', 39 if $^O eq 'MSWin32';
+    skip 'hang orphan cells need POSIX', 40 if $^O eq 'MSWin32';
     require POSIX;
     my $script_text = <<'HANG';
 use strict; use warnings;
@@ -4518,15 +4518,21 @@ if ($mode eq 'moved-stopped') {
   no warnings 'redefine';
   *Developer::Dashboard::SystemMenu::Runner::_identity_state=sub { 'unproven' };
 } elsif ($mode eq 'original-no-noted') {
-  # Replacement noted and dead, so no noted pid at all, yet
-  # the captured original stands proven. A standing check
-  # that requires a noted pid never sees it.
+  # Replacement noted and dead, so there is no noted pid. The
+  # first identity read of the captured original is transiently
+  # unproven, then its later shutdown check proves it and stops
+  # it. That road must reap the captured child too.
   my $original=$sleeper->(); my $dead=$sleeper->();
   push @pids,$original,$dead;
   kill 'KILL',$dead;
   $w->{pid}=$original;
   $w->{pid_token}=Developer::Dashboard::GoRoutine::process_row($original)->{start_token};
   $write->($w->{watcher},"$dead oldtoken\n");
+  my $identity_calls=0;
+  no warnings 'redefine';
+  *Developer::Dashboard::SystemMenu::Runner::_identity_state=sub {
+    return ++$identity_calls == 1 ? 'unproven' : 'stands';
+  };
 } elsif ($mode eq 'main-unreadable') {
   # Noted watcher proves at the note, then its row cannot be
   # read. Failure that erases the stopping file leaves the
@@ -4598,7 +4604,14 @@ if ($mode eq 'moved-stopped') {
 }
 $write->($f->('pids'), join(' ',@pids)."\n");
 my $ret=eval { $runner->_stop_watcher($w) }; my $err=$@;
-$write->($f->('returned'), 'ret='.($ret//'undef')." err=[$err]\n");
+my $original_state = '';
+if ( $mode eq 'original-no-noted' ) {
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row( $pids[0] ) };
+    $original_state = $row ? ( $row->{state} || '' ) : 'gone';
+}
+$write->($f->('returned'), 'ret='.($ret//'undef')
+  . ( length($original_state) ? " original_state=$original_state" : '' )
+  . " err=[$err]\n");
 HANG
     for my $cell (
         [ 'moved-stopped',
@@ -4659,6 +4672,12 @@ HANG
             ok( !( $standing && $returned =~ /\Aret=1\b/ ),
                 "hang verdict $mode: never success beside a standing own process" )
               or diag "standing=$standing returned=[$returned] stopping=$stopping";
+
+            if ( $mode eq 'original-no-noted' ) {
+                ok( $returned =~ /\boriginal_state=gone\b/,
+                    'original watcher without a valid note is reaped after termination' )
+                  or diag "returned=[$returned]";
+            }
             ok( !$standing || $stopping,
                 "hang verdict $mode: stopping file retained while it stands, no restoration" )
               or diag "standing=$standing returned=[$returned] stopping=$stopping";

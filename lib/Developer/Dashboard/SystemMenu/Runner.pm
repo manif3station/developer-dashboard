@@ -2850,7 +2850,8 @@ sub _stop_watcher {
         $standing_refused = 1
           if $state ne 'moved' && $live->( $watch->{pid} );
     }
-    $self->_bounded_reap( $watch->{pid} ) if $pid && $watch->{pid} && $watch->{pid} != $pid;
+    $self->_bounded_reap( $watch->{pid} )
+      if $watch->{pid} && ( !$pid || $watch->{pid} != $pid );
     if ( $live->( $watch->{monitor} ) ) {
         my $state = $self->_identity_state( $watch->{monitor}, $watch->{monitor_token} );
         if ( $state ne 'moved' && $state ne 'gone' ) {
