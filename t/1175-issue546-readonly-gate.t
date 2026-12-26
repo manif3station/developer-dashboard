@@ -149,6 +149,8 @@ my $page_payload = $store->encode_page( Developer::Dashboard::PageDocument->from
       . _counter_code( 'caller-page.runs', 'CALLER_PAGE_RAN' ) ) );
 my $safe_page_payload = $store->encode_page( Developer::Dashboard::PageDocument->from_instruction(
     "TITLE: Safe caller page\n:--------------------------------------------------------------------------------:\nHTML: safe-caller-page-546\n" ) );
+my $template_page_payload = $store->encode_page( Developer::Dashboard::PageDocument->from_instruction(
+    "TITLE: Template caller page\n:--------------------------------------------------------------------------------:\nHTML: [% PERL %] open my \$fh, '>>', \$ENV{HOME} . '/caller-template.runs' or die \$!; print {\$fh} \"run\\n\"; close \$fh; [% END %]\n" ) );
 
 # Caller supplied CODE tokens must be refused before token code runs in either mode.
 local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
@@ -187,6 +189,15 @@ my ( $safe_status, $safe_body ) = _request(
     'GET', '/', 'mode=render&token=' . uri_escape($safe_page_payload), '' );
 ok( $safe_status == 200 && $safe_body =~ /safe-caller-page-546/,
     'read-only mode preserves rendering of a caller token with no CODE' );
+for my $readonly ( 0, 1 ) {
+    $config->save_global_web_settings( no_editor => $readonly );
+    my $before = _count('caller-template.runs');
+    my ( $status ) = _request(
+        'GET', '/', 'mode=render&token=' . uri_escape($template_page_payload), '' );
+    ok( $status == 403 && _count('caller-template.runs') == $before,
+        "caller template token is refused before TT evaluation in mode=$readonly" )
+      or diag "status=$status runs=" . _count('caller-template.runs');
+}
 
 {
 my $action_page = Developer::Dashboard::PageDocument->new(
@@ -214,6 +225,12 @@ ok( $readonly_action_status == 403 && $readonly_token_action_status == 403
       && $action_probe->{calls} == 1,
     'read-only mode refuses saved and transient action POSTs before execution' )
   or diag "saved=$readonly_action_status transient=$readonly_token_action_status calls=$action_probe->{calls}";
+$config->save_global_web_settings( no_editor => 0 );
+my ( $caller_token_action_status ) = _request(
+    'POST', '/action', 'token=' . uri_escape($page_payload) . '&id=run', '' );
+ok( $caller_token_action_status == 403 && _count('caller-page.runs') == 0,
+    'normal mode classifies caller CODE token on /action before action lookup' )
+  or diag "status=$caller_token_action_status runs=" . _count('caller-page.runs');
 }
 
 # Read-only mode must refuse the singleton stop mutation while preserving its normal control.
@@ -507,15 +524,25 @@ my $raw_link_path = File::Spec->catfile( $nav_paths->skills_root, 'issue546-nav'
 _write_file( $raw_link_path, "https://example.test/saved-target?keep=yes\n", 0644 );
 my $nav_dispatcher = Developer::Dashboard::SkillDispatcher->new( paths => $nav_paths );
 my $raw_token_response = $nav_dispatcher->_skill_page_response(
-    skill_name => 'issue546-nav', route_id => 'raw-link', app => {},
+    skill_name => 'issue546-nav', route_id => 'raw-link', app => $nav_app,
     query_params => { token => $code_payload }, body_params => {},
 );
 my $raw_body_token_response = $nav_dispatcher->_skill_page_response(
-    skill_name => 'issue546-nav', route_id => 'raw-link', app => {},
+    skill_name => 'issue546-nav', route_id => 'raw-link', app => $nav_app,
     query_params => {}, body_params => { token => $code_payload },
 );
 ok( $raw_token_response->[0] == 403 && $raw_body_token_response->[0] == 403,
     'raw-URL skill redirects refuse caller CODE tokens from query and body' );
+my $harmless_raw_token_response = $nav_dispatcher->_skill_page_response(
+    skill_name => 'issue546-nav', route_id => 'raw-link', app => $nav_app,
+    query_params => { token => 'tok657', keep => 'query-value' }, body_params => {},
+);
+ok( $harmless_raw_token_response->[0] == 302
+      && $harmless_raw_token_response->[3]{Location} =~ /keep=query-value/
+      && $harmless_raw_token_response->[3]{Location} !~ /token=/,
+    'raw-URL skill redirects preserve non-code token values and strip token' )
+  or diag 'status=' . $harmless_raw_token_response->[0]
+      . ' location=' . ( $harmless_raw_token_response->[3]{Location} || '' );
 $nav_store->save_page( Developer::Dashboard::PageDocument->new(
     id => 'navhost546', title => 'Host', layout => { body => '<div>host546</div>' },
 ) );
@@ -544,6 +571,16 @@ my ( $nav_status, $nav_body ) = $render_nav_host->();
 ok( $nav_status == 200 && $nav_body =~ /literal-nav-546/
       && -s File::Spec->catfile( $nav_home, 'dynamic-nav.runs' ) == $dynamic_runs_before_readonly,
     'read-only saved render keeps literal skill nav and skips dynamic skill nav' );
+my $dynamic_runs_before_direct = -s File::Spec->catfile( $nav_home, 'dynamic-nav.runs' );
+my $direct_dynamic_nav_response = $nav_dispatcher->_skill_page_response(
+    skill_name => 'issue546-nav', route_id => 'nav/dynamic.tt', app => $nav_app,
+    path => '/skill/issue546-nav/nav/dynamic.tt', query_params => {}, body_params => {},
+);
+ok( $direct_dynamic_nav_response->[0] == 403
+      && -s File::Spec->catfile( $nav_home, 'dynamic-nav.runs' ) == $dynamic_runs_before_direct,
+    'read-only direct skill navigation refuses dynamic template execution' )
+  or diag 'status=' . $direct_dynamic_nav_response->[0]
+      . ' runs=' . ( -s File::Spec->catfile( $nav_home, 'dynamic-nav.runs' ) || 0 );
 
 $config->save_global_web_settings( no_editor => 1 );
 my ( $login_status ) = _request( 'GET', '/login', '', '' );
@@ -565,9 +602,10 @@ t/1175-issue546-readonly-gate.t - focused regression tests for Issue 546
 
 =head1 DESCRIPTION
 
-Exercises the Issue 546 no-editor contract for transient CODE and action routes,
-singleton stop, registered API and skill routes, WebSocket command/attach/send
-forms, configured saved-page rendering, and literal versus dynamic skill
-navigation. Run with C<prove -b -j 10 -lv t/1175-issue546-readonly-gate.t>.
+Exercises the Issue 546 no-editor contract for transient CODE and template
+tokens, action routes, singleton stop, registered API and skill routes,
+WebSocket command/attach/send forms, raw-URL token filtering, configured
+saved-page rendering, and literal versus dynamic skill navigation. Run with
+C<prove -b -j 10 -lv t/1175-issue546-readonly-gate.t>.
 
 =cut

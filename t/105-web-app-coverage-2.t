@@ -1288,17 +1288,18 @@ is( $m->_legacy_ajax_response->[0], 400, 'legacy ajax response with no params (2
     my $ok_token  = Developer::Dashboard::Codec::encode_payload('print "streamed-ok\n";');
     my $err_token = Developer::Dashboard::Codec::encode_payload('die "streamed-boom\n";');
     my $r_ok = $m->_legacy_ajax_response( params => { token => $ok_token } );
-    is( $r_ok->[0], 200, 'legacy ajax code token accepted (2380 true)' );
-    my $body_ok = drain( $r_ok->[2] );
-    ok( defined $body_ok, 'code-block stream drained clean (2433 false)' );
+    is( $r_ok->[0], 403, 'legacy ajax caller-code token is refused (2380 true)' );
+    like( $r_ok->[2], qr/caller-supplied token code never executes/,
+        'legacy ajax caller-code refusal names the policy (2433 false)' );
     my $r_err = $m->_legacy_ajax_response( params => { token => $err_token } );
-    my $body_err = drain( $r_err->[2] );
-    like( $body_err, qr/streamed-boom/, 'code-block stream writes runtime error (2433 true)' );
+    like( $r_err->[2], qr/caller-supplied token code never executes/,
+        'legacy ajax refuses the caller-code runtime error token (2433 true)' );
     require MIME::Base64;
     my $passthrough_token = MIME::Base64::encode_base64( 'print "passthrough-token\n";', '' );
     my $r_pt = $m->_legacy_ajax_response( params => { token => $passthrough_token } );
-    ok( $r_pt->[0], 'legacy ajax accepts a transparently-decoded token (2380 true, 2382 false)' );
-    drain( $r_pt->[2] );
+    is( $r_pt->[0], 403, 'legacy ajax refuses a transparently-decoded caller token (2380 true, 2382 false)' );
+    like( $r_pt->[2], qr/caller-supplied token code never executes/,
+        'legacy ajax refusal also covers transparently-decoded caller tokens' );
 
     my $r_saved = $m->_legacy_ajax_response( params => { file => 'demo.json', type => 'json' } );
     is( $r_saved->[0], 200, 'legacy ajax saved file stream (2412 true)' );

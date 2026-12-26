@@ -38,10 +38,12 @@ Overrides the config directory.
 
 =item * C<DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS>
 
-Allows browser execution of transient C</?token=...>, C</action?atoken=...>,
-and older C</ajax?token=...> payloads. The default is off, so the web UI only
-executes saved bookmark files unless this is set to a truthy value such as
-C<1>, C<true>, C<yes>, or C<on>.
+Allows supported transient page URLs and encoded action links. Caller-supplied
+page tokens containing CODE or executable Template Toolkit directives are
+always refused, and legacy C</ajax?token=...> code payloads are not executed,
+even when this variable is enabled. The default is off; set it to a truthy
+value such as C<1>, C<true>, C<yes>, or C<on> only when transient page URLs and
+encoded action links are required.
 
 =back
 
@@ -69,10 +71,12 @@ Override the config root.
 
 =item * C<DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS>
 
-Allow browser execution of transient C</?token=...>, C</action?atoken=...>,
-and older C</ajax?token=...> payloads. The default is off, so the web UI only
-executes saved bookmark files unless this is set to a truthy value such as
-C<1>, C<true>, C<yes>, or C<on>.
+Allow supported transient page URLs and encoded action links. Caller-supplied
+page tokens containing CODE or executable Template Toolkit directives are
+always refused, and legacy C</ajax?token=...> code payloads are not executed,
+even when this variable is enabled. The default is off; set it to a truthy
+value such as C<1>, C<true>, C<yes>, or C<on> only when transient page URLs and
+encoded action links are required.
 
 =back
 

@@ -33,7 +33,8 @@ use Developer::Dashboard::PathIdentity qw(_same_or_descendant_path _ancestor_wal
 use Developer::Dashboard::PerlEnv ();
 use Developer::Dashboard::Runtime::Result;
 use Developer::Dashboard::SkillManager;
-use Developer::Dashboard::Codec qw(strip_editor_markers strip_transient_params strip_transient_query page_request_mode);
+use Developer::Dashboard::Codec qw(decode_payload strip_editor_markers strip_transient_params strip_transient_query page_request_mode);
+use Developer::Dashboard::PageDocument ();
 use Developer::Dashboard::Platform qw(command_argv_for_path is_runnable_file resolve_runnable_file);
 our $MODULE_SOURCE_PATH = File::Spec->rel2abs(__FILE__);
 
@@ -1577,23 +1578,27 @@ sub _skill_page_response {
     };
     return [ 404, 'text/plain; charset=utf-8', "Skill bookmark '$args{route_id}' not found\n" ] if !$page;
     if ( $args{app} && ($page->{meta}{source_format} || '') eq 'raw-url' ) {
-        # Issue 546: a raw-URL skill route removes caller parameters while
-        # redirecting. Refuse a supplied token first so CODE cannot be
-        # stripped before the destination's gate sees it.
-        my $has_caller_token = 0;
+        # Issue 546: a raw-URL skill route removes transient parameters while
+        # redirecting. Inspect a decodable caller payload before stripping it,
+        # while preserving ordinary non-token values named token.
         for my $params ( $args{query_params} || {}, $args{body_params} || {} ) {
             my $caller_token = $params->{token};
             next if !defined $caller_token;
-            if ( ref($caller_token) eq 'ARRAY' ) {
-                $has_caller_token = 1 if grep { defined $_ && $_ ne '' } @{$caller_token};
+            my @tokens = ref($caller_token) eq 'ARRAY' ? @{$caller_token} : ($caller_token);
+            for my $value (@tokens) {
+                next if !defined $value || ref($value) || $value eq '';
+                next if $value !~ /\AH4sI/;
+                my $decoded = decode_payload($value);
+                next if !defined $decoded;
+                my $token_page = eval { Developer::Dashboard::PageDocument->from_instruction($decoded) };
+                return Developer::Dashboard::Web::App::_transient_code_token_response()
+                  if !$token_page
+                  || @{ $token_page->{meta}{codes} || [] }
+                  || ( defined $token_page->{layout}{body}
+                    && !ref( $token_page->{layout}{body} )
+                    && index( $token_page->{layout}{body}, '[%' ) >= 0 );
             }
-            elsif ( !ref($caller_token) && $caller_token ne '' ) {
-                $has_caller_token = 1;
-            }
-            last if $has_caller_token;
         }
-        return Developer::Dashboard::Web::App::_transient_code_token_response()
-          if $has_caller_token;
         my $target = _merge_saved_url_query(
             $page->{meta}{raw_url},
             { %{ $args{query_params} || {} }, %{ $args{body_params} || {} } },
@@ -1607,6 +1612,16 @@ sub _skill_page_response {
         $instruction = $page->canonical_instruction if !$instruction;
         return [ 200, 'text/plain; charset=utf-8', $instruction ];
     }
+
+    return $args{app}->_no_editor_shell_or_standing
+      if $args{app}->can('_editor_disabled')
+      && $args{app}->_editor_disabled
+      && ($page->{meta}{source_format} || '') eq 'raw-nav-tt'
+      && !$args{app}->_is_literal_raw_nav(
+          source_format => $page->{meta}{source_format},
+          body          => $page->{layout}{body},
+          codes         => $page->{meta}{codes},
+      );
 
     # Issue 658: this route reads the mode now, every entry
     # point that converges here alike, the /app fallback, the

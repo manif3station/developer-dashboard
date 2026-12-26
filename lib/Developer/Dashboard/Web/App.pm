@@ -435,7 +435,7 @@ sub _transient_code_token_response {
 }
 
 # _transient_page_or_response($token)
-# Loads a transient page only when it is valid and contains no CODE section.
+# Loads a transient page only when it contains no CODE or executable TT body.
 # Input: encoded transient page token. Output: ($page, undef) or (undef, response).
 sub _transient_page_or_response {
     my ( $self, $token ) = @_;
@@ -446,6 +446,9 @@ sub _transient_page_or_response {
       if $@ || !$page;
     return ( undef, _transient_code_token_response() )
       if @{ $page->{meta}{codes} || [] };
+    my $body = $page->{layout}{body};
+    return ( undef, _transient_code_token_response() )
+      if defined $body && !ref($body) && index( $body, '[%' ) >= 0;
     return ( $page, undef );
 }
 
@@ -2232,7 +2235,8 @@ sub transient_action_response {
     my $token = exists $params->{token} ? $params->{token} : ( $body_params->{token} // '' );
     return _transient_url_forbidden_response() if $token ne '' && !_transient_url_tokens_allowed();
     my $id   = exists $params->{id} ? $params->{id} : ( $body_params->{id} // '' );
-    my $page = $self->{pages}->load_transient_page($token);
+    my ( $page, $refusal ) = $self->_transient_page_or_response($token);
+    return $refusal if $refusal;
     $page = $self->_page_with_runtime_state(
         $page,
         query_params => $params,

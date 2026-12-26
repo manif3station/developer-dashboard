@@ -2319,6 +2319,17 @@ my $existing_stream = drain_stream_body($body7d);
 like($existing_stream, qr/existing-out/, 'existing ajax executable streams stdout');
 like($existing_stream, qr/existing-err/, 'existing ajax executable streams stderr');
 
+my $failing_ajax_file = File::Spec->catfile( $existing_ajax_dir, 'configured-failure.pl' );
+open my $failing_ajax_fh, '>', $failing_ajax_file or die $!;
+print {$failing_ajax_fh} "#!/usr/bin/env perl\nuse strict; use warnings; die \"configured ajax died\\n\";\n";
+close $failing_ajax_fh;
+chmod 0700, $failing_ajax_file or die $!;
+my ($configured_failure_code, $configured_failure_type, $configured_failure_body) =
+  @{ $app->handle(path => '/ajax/configured-failure.pl', query => 'type=text', remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' }) };
+is($configured_failure_code, 500, 'configured ajax handler failures retain their explicit error status');
+like($configured_failure_type, qr/text\/plain/, 'configured ajax handler failures retain the text response type');
+like(drain_stream_body($configured_failure_body), qr/configured ajax died/, 'configured ajax handler failures retain the streamed error details');
+
 my ($jquery_code, $jquery_type, $jquery_body) = @{ $app->handle(path => '/js/jquery.js', query => '', remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' }) };
 is($jquery_code, 200, 'built-in jquery bookmark helper route is available');
 like($jquery_type, qr/application\/javascript/, 'built-in jquery bookmark helper route returns javascript');
@@ -2539,9 +2550,9 @@ like(drain_stream_body($body9), qr/"ok"\s*:\s*1/, 'forwarded saved-url override 
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my $manual_ajax_token = uri_escape( encode_payload(q{die "token ajax died\n";}) );
     my ($manual_ajax_error_code, $manual_ajax_error_type, $manual_ajax_error_body) = @{ $app->handle(path => '/ajax', query => "token=$manual_ajax_token&type=text", remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' }) };
-    is($manual_ajax_error_code, 200, 'legacy ajax token runtime errors still return the streaming response shape');
-    like($manual_ajax_error_type, qr/text\/plain/, 'legacy ajax token runtime errors keep the requested content type');
-    like(drain_stream_body($manual_ajax_error_body), qr/token ajax died/, 'legacy ajax token runtime errors stream the runtime error text');
+    is($manual_ajax_error_code, 403, 'legacy ajax caller-code token is refused even when transient URLs are enabled');
+    like($manual_ajax_error_type, qr/text\/plain/, 'legacy ajax caller-code refusal returns plain text');
+    like($manual_ajax_error_body, qr/caller-supplied token code never executes/, 'legacy ajax caller-code refusal states the execution policy');
 }
 
 my $script_breakout_source = join "\n",
