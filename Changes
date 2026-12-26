@@ -1,5 +1,13 @@
 Unreleased
 
+  - The malformed-collector fallback now keeps managed and unmanaged status
+    rows in the same priority and collector order as the valid inventory.
+    Its regression covers a lower-priority unmanaged row alongside managed
+    rows. WebSocket command status reads now retain the native Windows process
+    handle before the child resumes, so a fast exit keeps its real code until
+    status capture or child release; the Perl wrapper no longer races to open
+    a handle after spawn.
+
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product
     card shadow. User-authored header, navigation, and other content are not

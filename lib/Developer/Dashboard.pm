@@ -217,6 +217,11 @@ structured data, managing pages, and running repeatable tasks.
 B<Collectors and prompt status> for scheduled checks whose latest results can
 appear in the browser and shell prompt.
 
+WebSocket command completion preserves the child's exit code and signal in
+the closing envelope. On Windows, the native spawn layer retains the process
+handle before the child resumes, so even a fast command keeps a readable exit
+code until the bridge captures it.
+
 =item *
 
 B<WebSocket close handling> preserves a received close status and reason.

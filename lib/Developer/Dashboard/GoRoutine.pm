@@ -42,26 +42,18 @@ die "Developer::Dashboard XS bundle is not loaded; GoRoutine requires its native
 # Windows spawn wrappers
 # -------------------------------------------------------------------------
 #
-# On Windows a child process object is destroyed as soon as the last handle
-# to it closes, and the native spawn layer closes its own handle immediately
-# after CreateProcess, so a child that exits and is only inspected afterwards
-# has no exit code left to report: wait_process answers the 255 "unknown"
-# sentinel and process_running reports 0 for a completed child that has not
-# been reaped yet. POSIX keeps the child as a zombie until it is reaped, so
-# the same code reports the real exit status there. To give Windows the same
-# shape, spawn keeps one handle open per child until wait_process collects
-# it. That handle is what makes a completed child still "exist" until it is
-# reaped, matching the documented contract that process_running is process
-# existence and process_exited is completion state. A child whose handle
-# could not be opened (it already exited, or Win32::Process is unavailable)
-# simply falls back to the previous behaviour.
+# On Windows, native spawn retains one process handle per child before it
+# resumes and keeps that handle until the child is reaped or released. This
+# preserves a fast child's exit code and makes a completed-but-unreaped child
+# still exist, matching POSIX zombie semantics. process_exited continues to
+# report completion state independently of process_running.
 #
 # The redesign runs no cloned interpreters, so nothing can close a registry
 # handle behind the owner's back: the handle is released only when
 # wait_process collects the child, or when the registry itself is destroyed
 # at process exit.
 
-my %_SPAWN_CHILDREN;    # pid => Win32::Process object, or 1 when no handle is held
+my %_SPAWN_CHILDREN;    # pid => 1 while the native Windows process handle is retained
 
 # The platform this process really runs on, captured at load time. Only
 # the wait_process reaped guard below keys off it: the guard must not fire
@@ -74,13 +66,14 @@ my $_REAL_OS_IS_WINDOWS = $^O eq 'MSWin32';
 my $_XS_SPAWN           = \&spawn;
 my $_XS_PROCESS_RUNNING = \&process_running;
 my $_XS_PROCESS_EXITED  = \&process_exited;
+my $_XS_PROCESS_EXIT_CODE = \&process_exit_code;
 my $_XS_WAIT_PROCESS    = \&wait_process;
 my $_XS_CLOSE_JOB       = \&close_job;
 
 # _keep_spawn_handle($pid)
-# Records one spawned child and, on Windows, opens a process handle for it
-# so its process object (and exit code) survives until wait_process collects
-# it. Input: child process id integer. Output: nothing.
+# Records one spawned child whose native Windows process handle stays open
+# until wait_process or release_child closes it. Input: child process id.
+# Output: nothing.
 sub _keep_spawn_handle {
     my ($pid) = @_;
     return if !defined $pid || $pid < 1;
@@ -88,29 +81,7 @@ sub _keep_spawn_handle {
     # wait_process collects it (the POSIX branch has zombies for that), so
     # a child spawned anywhere else is never recorded.
     return if $^O ne 'MSWin32';
-    my $handle = 1;
-    my $opened = eval {
-        require Win32::Process;
-        # Win32::Process objects must never be cloned into a go()
-        # worker interpreter: perl_clone copies the object with the
-        # same raw process HANDLE, and the worker's destruction runs
-        # DESTROY, which CloseHandle()s the PARENT's handle. The
-        # first worker only invalidates the registry handle; the
-        # second worker closes whatever handle value the OS has
-        # reused for the slot by then, which kills the process
-        # silently (this is what killed the t/17 SSL frontend after
-        # exactly two handled clients). CLONE_SKIP makes the clone
-        # hold undef instead, so no worker ever closes the handle.
-        if ( !defined &Win32::Process::CLONE_SKIP ) {
-            *Win32::Process::CLONE_SKIP = sub { 1 };
-        }
-        my $object;
-        Win32::Process::Open( $object, $pid, 0 )
-          or die "unable to open GoRoutine child process $pid\n";
-        $object;
-    };
-    $handle = $opened if $opened && !$@;
-    $_SPAWN_CHILDREN{$pid} = $handle;
+    $_SPAWN_CHILDREN{$pid} = 1;
     return;
 }
 
@@ -244,15 +215,13 @@ sub is_spawn_child {
 }
 
 # release_child($pid)
-# Releases one registry-tracked spawned child's kept handle without
+# Releases one registry-tracked spawned child's native handle without
 # waiting for it, so a caller that has already confirmed the child's
 # exit through the native check can close the child out in a path
-# that must never wait: dropping the registry entry drops the last
-# reference to the kept process object, and its destruction closes
-# the handle, which is what lets a terminated child's process object
-# go away on Windows. The exit status is not collected and cannot be
-# recovered afterwards; a caller that needs it waits with
-# wait_process instead. Input: child process id integer.
+# that must never wait: dropping the registry entry closes the native
+# process handle and any associated Job Object. This does not collect the
+# exit status, which cannot be recovered afterwards; a caller that needs it
+# waits with wait_process instead. Input: child process id integer.
 # Output: boolean true when a registry entry was released.
 sub release_child {
     my ($pid) = @_;
@@ -267,25 +236,16 @@ sub release_child {
 
 # child_exit_code($pid)
 # Reads one registry-tracked spawned child's exit code without waiting
-# (issue 548): the kept Win32::Process handle is what makes a terminated
-# child's code readable at all, and release_child drops it, so a caller
-# that needs the true code reads it here first. The native exited check
-# gates the read, so STILL_ACTIVE can never be mistaken for a code a
-# running child has not produced, and a child that really exited 259
-# still reports it. Input: child process id integer. Output: the numeric
-# exit code, or undef when it cannot be known - no registry entry, no
-# kept handle, the child still running, or the native read failing. No
-# code is ever invented.
+# (issue 548): the native spawn registry retains its process handle before
+# a child is resumed, so even a fast child keeps a readable exit code.
+# Input: child process id integer. Output: its numeric exit code, or undef
+# when the child is unregistered, still running, or the native read fails.
+# No code is ever invented.
 sub child_exit_code {
     my ($pid) = @_;
     return undef if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
-    my $handle = $_SPAWN_CHILDREN{$pid};
-    return undef if !ref $handle;
-    return undef if !$_XS_PROCESS_EXITED->($pid);
-    my $code;
-    my $read = eval { $handle->GetExitCode($code); 1 };
-    return undef if !$read || !defined $code;
-    return $code + 0;
+    return undef if !exists $_SPAWN_CHILDREN{$pid};
+    return $_XS_PROCESS_EXIT_CODE->($pid);
 }
 
 # reap_any_exited()
@@ -3247,10 +3207,10 @@ Operating system errors are also reported as exceptions.
 
 Callable by its fully qualified name; this helper is not exported.
 Reads the exit code for a spawned child without waiting for it or
-collecting it. On Windows, the process handle retained by C<spawn>
-must still be registered, and the native exited check must confirm the
-child has terminated before its code is read. Call it before
-C<release_child> or another reap removes that handle.
+collecting it. On Windows, C<spawn> retains the native process handle
+before resuming the child, and this function checks that handle before
+reading the completed status. Call it before C<release_child> or another
+reap removes that handle.
 
 Takes: a positive child process id. Returns: the numeric exit code when
 the registered child has exited and the native read succeeds; otherwise
@@ -3303,8 +3263,8 @@ Takes: a process id. Returns: 1 when this call reaped the child, and
 0 when the id is invalid, when the child is not tracked, or when it
 has not exited yet. Throws: nothing; bad input returns 0.
 
-The spawn registry tracks children on Windows, where it keeps each
-child's process object alive; on POSIX the registry stays empty and
+The spawn registry tracks children on Windows, where native code keeps each
+child's process handle open; on POSIX the registry stays empty and
 children are collected with C<waitpid> as usual, so this function
 returns 0 there. It exists so C<waitpid>-based helpers can collect
 GoRoutine children on Windows, where C<waitpid> cannot see them.
@@ -3341,12 +3301,10 @@ On POSIX the registry stays empty, so the answer is always 0 there.
 
 Not exported: call it as
 C<Developer::Dashboard::GoRoutine::release_child>. Releases one
-tracked child's kept handle without waiting for it, for a caller
-that has already confirmed the child's exit through the native
-check and is running in a path that must never wait: dropping the
-registry entry drops the last reference to the kept process
-object, and its destruction closes the handle, which is what lets
-a terminated child's process object go away on Windows.
+tracked child's native process handle without waiting for it, for a
+caller that has already confirmed the child's exit through the native
+check and is running in a path that must never wait. The native entry
+also closes any associated Job Object.
 
 Takes: a process id. Returns: 1 when a registry entry was
 released, and 0 when the id is invalid or not tracked. Throws:

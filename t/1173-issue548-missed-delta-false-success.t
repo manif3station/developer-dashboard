@@ -596,6 +596,7 @@ SKIP: {
         my $flip_at = Time::HiRes::time();
         flip_alpha($target);
         my @pre = recv_frames( $a, 0.02 );
+        $a_alpha = alpha_status_in(@pre) // $a_alpha;
         $a_clean = !carries_alpha( $ICON{$target}, @pre );
         my $frac = Time::HiRes::time() - int( Time::HiRes::time() );
         if ( !$not_target || !$a_clean || $frac > 0.70
@@ -612,6 +613,7 @@ SKIP: {
         my $snapshot_at = Time::HiRes::time();
         $b_snapshot_new = carries_alpha( $ICON{$target}, @b_frames );
         my @a_after = recv_frames( $a, 0.03 );
+        $a_alpha = alpha_status_in(@a_after) // $a_alpha;
         $clean_at_snapshot = !carries_alpha( $ICON{$target}, @a_after );
         $same_second = int($flip_at) == int($subscribed_at)
           && int($flip_at) == int($snapshot_at)
@@ -1410,6 +1412,23 @@ $server->stop if $started;
     cmp_ok( $reads, '>=', 2, 'the native exit read really ran on the retry' );
 }
 
+SKIP: {
+    skip 'the retained native process handle is a Windows behaviour', 2
+      if $^O ne 'MSWin32';
+    my $fast_pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', 'exit 23' ], { job_object => 1 } );
+    my $fast_exit_code;
+    for ( 1 .. 200 ) {
+        $fast_exit_code = Developer::Dashboard::GoRoutine::child_exit_code($fast_pid);
+        last if defined $fast_exit_code;
+        Time::HiRes::sleep(0.01);
+    }
+    is( $fast_exit_code, 23,
+        'a fast Windows child keeps its exit code through spawn registration' );
+    is( Developer::Dashboard::GoRoutine::release_child($fast_pid), 1,
+        'the fast Windows child releases its retained native handle' );
+}
+
 # Malformed collector configuration keeps the last valid managed projection,
 # while current unmanaged indicators continue to flow through status and chrome.
 $config->save_global( { %{ $config->load_global }, collectors => \@jobs } );
@@ -1417,6 +1436,34 @@ my $status_host = bless {
     config => $config,
     prompt => { indicators => $indicators },
 }, 'Developer::Dashboard::Web::App';
+my @order_jobs;
+for my $name (qw(alpha beta)) {
+    my %job = %{ $job_by{$name} };
+    my %indicator = %{ $job{indicator} || {} };
+    $indicator{priority} = $name eq 'alpha' ? 10 : 20;
+    $job{indicator} = \%indicator;
+    push @order_jobs, \%job;
+}
+$config->save_global( { %{ $config->load_global }, collectors => \@order_jobs } );
+$indicators->set_indicator(
+    'issue548-unmanaged-order', icon => 'O', alias => 'order-live-unmanaged', priority => 1 );
+my $ordered_valid = $status_host->_page_status_payload( \my $ordered_valid_unchanged, 0 );
+my %order_names = map { $_ => 1 } qw(issue548-unmanaged-order alpha beta);
+my @ordered_valid_names = map { $_->{prog} }
+  grep { ref($_) eq 'HASH' && $order_names{ $_->{prog} // '' } }
+  @{ $ordered_valid->{array} || [] };
+is_deeply( \@ordered_valid_names, [ 'issue548-unmanaged-order', 'alpha', 'beta' ],
+    'valid indicator inventory follows priority before the malformed-config fallback' );
+$config->save_global( { %{ $config->load_global }, collectors => [undef] } );
+my $ordered_malformed = $status_host->_page_status_payload( \my $ordered_malformed_unchanged, 0 );
+my @ordered_malformed_names = map { $_->{prog} }
+  grep { ref($_) eq 'HASH' && $order_names{ $_->{prog} // '' } }
+  @{ $ordered_malformed->{array} || [] };
+is_deeply( \@ordered_malformed_names, [ 'issue548-unmanaged-order', 'alpha', 'beta' ],
+    'malformed config preserves the same priority order across managed and unmanaged indicators' );
+unlink File::Spec->catfile( $paths->indicator_dir('issue548-unmanaged-order'), 'status.json' )
+  or die 'cannot remove the issue548 ordering indicator status file: ' . $!;
+$config->save_global( { %{ $config->load_global }, collectors => \@jobs } );
 my $initial_status_unchanged = 0;
 my $initial_status = $status_host->_page_status_payload( \$initial_status_unchanged, 0 );
 ok( $initial_status && $initial_status->{hash}{alpha} && $initial_status->{hash}{beta},
@@ -1498,7 +1545,9 @@ rejects attempts where tab A saw an intervening tick. A command closing envelope
 numeric-or-null exit_code and signal fields, the closing text
 names a non-zero code or a signal, exit 0 stands word for word,
 and D2WS.runCommand resolves only exit_code 0, rejecting kind
-failed with exitCode or signal and the output preserved.
+failed with exitCode or signal and the output preserved. The Windows-only
+fast-child pin checks that native spawn retains its process handle before
+resume, while the malformed-config status pin keeps canonical priority order.
 
 =head1 WHY IT EXISTS
 

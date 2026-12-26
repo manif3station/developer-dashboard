@@ -125,6 +125,12 @@ and [Skills System](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide
 structured data, managing pages, and running repeatable tasks.
 - **Collectors and prompt status** for scheduled checks whose latest results can
 appear in the browser and shell prompt.
+
+    WebSocket command completion preserves the child's exit code and signal in
+    the closing envelope. On Windows, the native spawn layer retains the process
+    handle before the child resumes, so even a fast command keeps a readable exit
+    code until the bridge captures it.
+
 - **WebSocket close handling** preserves a received close status and reason.
 Invalid UTF-8 text is never routed and closes with code 1007. These close
 frames drain behind buffered output within the existing bounded deadline, so

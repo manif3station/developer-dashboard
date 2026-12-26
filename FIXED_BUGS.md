@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The malformed-collector fallback concatenated retained managed indicators
+  before current unmanaged indicators, changing display order when priority
+  put an unmanaged row first. It now uses the indicator store's canonical
+  ordering. On Windows, a child could exit before the Perl wrapper opened its
+  process handle, losing a still-readable command exit code. Native spawn now
+  retains the process handle before resume and releases it with the child.
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card

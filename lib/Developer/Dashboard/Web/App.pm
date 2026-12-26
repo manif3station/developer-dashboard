@@ -8648,7 +8648,7 @@ sub _page_status_payload {
               @{$managed_source};
             my @unmanaged = grep { ref($_) eq 'HASH' && !$_->{managed_by_collector} }
               @current_inventory;
-            $inventory = [ @managed, @unmanaged ];
+            $inventory = [ $indicators->_sort_indicators( @managed, @unmanaged ) ];
         }
         else {
             my $sync = $indicators->sync_collectors(

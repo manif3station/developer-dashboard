@@ -216,6 +216,10 @@ status could not be read, stream ended >> with both fields
 null. No code is ever invented, and an unknown status is an
 error, never a success.
 
+On Windows, spawn retains the native process handle before the child
+resumes. A command that exits immediately therefore keeps its readable
+status until the bridge captures it or releases the child.
+
 If a command's output can no longer be read after some of
 it was already delivered, the stream does not close as a
 clean end: the closing line reads C<< Command '<command>'
