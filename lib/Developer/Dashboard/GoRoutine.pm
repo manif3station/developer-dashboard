@@ -42,11 +42,13 @@ die "Developer::Dashboard XS bundle is not loaded; GoRoutine requires its native
 # Windows spawn wrappers
 # -------------------------------------------------------------------------
 #
-# On Windows, native spawn retains one process handle per child before it
-# resumes and keeps that handle until the child is reaped or released. This
-# preserves a fast child's exit code and makes a completed-but-unreaped child
-# still exist, matching POSIX zombie semantics. process_exited continues to
-# report completion state independently of process_running.
+# On Windows, native spawn retains each original process handle until the
+# child is reaped or released. A child started with a Job Object is suspended
+# until its process and job handles are registered, then resumed. A child
+# started without a Job Object may run before registration, but its original
+# handle still preserves the exit code. This makes a completed-but-unreaped
+# child still exist, matching POSIX zombie semantics. process_exited continues
+# to report completion state independently of process_running.
 #
 # The redesign runs no cloned interpreters, so nothing can close a registry
 # handle behind the owner's back: the handle is released only when
@@ -3221,10 +3223,11 @@ Operating system errors are also reported as exceptions.
 
 Callable by its fully qualified name; this helper is not exported.
 Reads the exit code for a spawned child without waiting for it or
-collecting it. On Windows, C<spawn> retains the native process handle
-before resuming the child, and this function checks that handle before
-reading the completed status. Call it before C<release_child> or another
-reap removes that handle.
+collecting it. On Windows, C<spawn> retains the original native process handle
+until reaping or release. A child started with a Job Object is suspended until
+its process handle is registered; a child started without one may already be
+running, but its original handle still preserves the exit status. Call this
+before C<release_child> or another reap removes that handle.
 
 Takes: a positive child process id. Returns: the numeric exit code when
 the registered child has exited and the native read succeeds; otherwise
@@ -3612,6 +3615,14 @@ still running or is not registered. It throws when the Windows status read
 fails. On other platforms it always returns C<undef>. Use
 C<Developer::Dashboard::GoRoutine::child_exit_code> when the caller needs the
 module's tracked-child check and warning on a native read exception.
+
+Example:
+
+  my $exit_code = eval {
+      Developer::Dashboard::GoRoutine::process_exit_code($pid);
+  };
+  die $@ if $@;
+  print defined $exit_code ? $exit_code : "still running or unavailable\n";
 
 =head2 subreaper_syscall
 

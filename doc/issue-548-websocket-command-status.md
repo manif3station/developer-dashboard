@@ -9,8 +9,10 @@ The collector status fallback retains the last valid managed rows and reads
 unmanaged rows afresh. It now sorts the combined inventory with the same
 priority, collector-order, and name rules as the valid indicator inventory.
 
-Windows spawn retains each native process handle before resuming the child.
-This preserves the real exit code for a fast child that exits before Perl
-returns from spawn. Reaping or releasing the child closes that handle and any
-associated Job Object. The focused regression lives in
-`t/1173-issue548-missed-delta-false-success.t`.
+Windows spawn retains the original native process handle for each registered
+child. A child started with a Job Object is suspended until its process and job
+handles are registered, then resumed. A child started without a Job Object may
+run before registration, but its original handle still preserves the real exit
+code if it finishes before Perl returns from spawn. Reaping or releasing the
+child closes that handle and any associated Job Object. The focused regression
+lives in `t/1173-issue548-missed-delta-false-success.t`.

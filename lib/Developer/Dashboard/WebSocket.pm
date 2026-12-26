@@ -3922,6 +3922,9 @@ sub _collect_ended_producer {
 #         undef each, also stored on the record.
 sub _capture_command_status {
     my ($producer) = @_;
+    # exit_status is assigned only when at least one status field is defined
+    # below, so an unknown { exit_code => undef, signal => undef } result
+    # never reaches this early return and remains readable on a later retry.
     return $producer->{exit_status} if $producer->{exit_status};
     my $status = { exit_code => undef, signal => undef };
     my $pid = $producer->{pid};
