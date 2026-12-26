@@ -177,7 +177,6 @@ sub _run_child_command {
     die "child command is empty\n" if !@command || !defined $command[0] || $command[0] eq '';
     my ( $stdout, $stderr, $exit ) = capture {
         system { $command[0] } @command;
-        return $?;
     };
     return ( $stdout, $stderr, $exit );
 }
