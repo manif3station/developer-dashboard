@@ -8565,6 +8565,8 @@ sub _prompt_summary {
 # Builds the `/system/status` payload from the indicator store.
 # Invalidates cached prompt text whenever synchronization changes configured or
 # persisted indicator data, including when the status route synchronizes first.
+# A changed collector projection also invalidates both response caches even when
+# an empty sync reports unchanged against its previous indicator signature.
 # Input: optional scalar reference receiving the sync freshness result, and an
 #        optional boolean that allows a caller with a validated cached response
 #        to skip building an identical payload. A validated config snapshot
@@ -8611,6 +8613,9 @@ sub _page_status_payload {
         else {
             $collector_jobs_signature = json_encode_stored($collectors);
         }
+        my $previous_collector_projection = $self->{_collector_projection_signature};
+        my $collector_projection_changed = !defined $previous_collector_projection
+          || $previous_collector_projection ne $collector_jobs_signature;
         my $sync = $indicators->sync_collectors(
             $collectors,
             return_indicators            => 1,
@@ -8623,7 +8628,22 @@ sub _page_status_payload {
             $$unchanged_ref = $sync_unchanged if ref($unchanged_ref) eq 'SCALAR';
             delete $self->{_prompt_summary_cache} if !$sync_unchanged;
         }
+        if ($collector_projection_changed) {
+            $$unchanged_ref = 0 if ref($unchanged_ref) eq 'SCALAR';
+            delete $self->{_status_body_json_cache};
+            delete $self->{_prompt_summary_cache};
+        }
+        $self->{_collector_projection_signature} = $collector_jobs_signature;
         $inventory = $sync->{indicators} if ref($sync) eq 'HASH' && ref($sync->{indicators}) eq 'ARRAY';
+        # Issue 548: no indicator collector configured is a
+        # truly empty collector set, not the standing records
+        # an empty sync returns. Managed collector indicators
+        # left on disk by a deletion of every collector must
+        # not draw again; indicators nobody's collector
+        # manages stand untouched.
+        if ( ref($collectors) eq 'ARRAY' && !@{$collectors} && defined $inventory ) {
+            $inventory = [ grep { ref($_) ne 'HASH' || !$_->{managed_by_collector} } @{$inventory} ];
+        }
         return undef
           if $skip_when_unchanged
           && ref($unchanged_ref) eq 'SCALAR'

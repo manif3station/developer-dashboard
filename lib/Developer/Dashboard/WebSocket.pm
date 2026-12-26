@@ -12,7 +12,7 @@ use File::Spec;
 use IO::Select;
 use IO::Socket::INET;
 use MIME::Base64 qw(encode_base64);
-use Scalar::Util qw(refaddr);
+use Scalar::Util qw(blessed refaddr);
 use Time::HiRes ();
 
 use Developer::Dashboard::Config;
@@ -2529,12 +2529,57 @@ sub _route_subscription {
     }
     if ( $producer->{kind} eq 'collectors' ) {
         my $payload = _status_payload($state);
+        # Issue 548: a builder that yields nothing sends this
+        # tab no snapshot at all, so the next truthful tick
+        # owes everyone the whole truth, identical rows or not.
+        $producer->{owed_snapshot} = 1 if !$payload;
         if ($payload) {
-            $producer->{last_rows} = _payload_rows($payload);
-            _stamp_output( $producer, json_encode($payload) );
-            _queue_envelope( $client, _envelope_form($producer), $payload,
-                kind => 'output', run_id => $producer->{run_id} );
-            _flush_client( $state, $client );
+            # Issue 548: the snapshot goes to the new client
+            # alone, so it must not move the shared broadcast
+            # baseline while other tabs stand on it. A row or
+            # set that moved inside this tick second would
+            # otherwise never be diffed for the tabs already
+            # open. Convergence happens on the tick: the next
+            # pass diffs against the baseline those tabs hold
+            # and broadcasts the move to everyone. No broadcast
+            # is made at subscription time. A lone subscriber
+            # has no other tab to strand, so its snapshot is
+            # the baseline, as before.
+            # A successful empty projection is authoritative and
+            # goes to the new client. Its difference from the shared
+            # baseline owes a full broadcast on the next tick,
+            # while an unavailable payload above sends nothing and
+            # leaves that debt for the next truthful tick.
+            my $rows = _payload_rows($payload);
+            my $order = _payload_order($payload);
+            if ( keys %{ $producer->{subscribers} } == 1 ) {
+                $producer->{last_payload}  = $payload;
+                $producer->{last_rows}     = $rows;
+                $producer->{last_order}    = $order;
+                $producer->{owed_snapshot} = 0;
+            }
+            elsif ( _rows_differ( $rows, $producer->{last_rows} )
+                || _order_differs( $order, _producer_order($producer) ) )
+            {
+                # The fresh snapshot stands ahead of the baseline
+                # the open tabs hold. A row that moves back
+                # inside this tick second is byte-identical to
+                # the baseline at the tick, so a plain diff
+                # would send nothing and strand this tab on the
+                # transient row for ever. The tick therefore
+                # owes one full broadcast of the next truthful
+                # payload, whatever the diff says. The baseline
+                # and its snapshot stay unmoved until that tick.
+                $producer->{owed_snapshot} = 1;
+            }
+            if ($payload) {
+                _stamp_output( $producer, json_encode($payload) );
+                _queue_envelope(
+                    $client, _envelope_form($producer), $payload,
+                    kind => 'output', run_id => $producer->{run_id}
+                );
+                _flush_client( $state, $client );
+            }
         }
     }
     if ( $producer->{kind} eq 'cmd' && $producer->{internal_status} ) {
@@ -2552,7 +2597,8 @@ sub _route_subscription {
 # _new_collectors_producer($cfg, $parsed)
 # Builds the all-collectors status producer: one shared producer
 # for the ws:collectors identity, carrying the rows it last
-# published so its tick can push only the rows that move.
+# published and their order so its tick can push row changes or
+# reconcile a changed projection with a full snapshot.
 # Input: configuration and the parsed subscription.
 # Output: producer record.
 sub _new_collectors_producer {
@@ -2564,6 +2610,9 @@ sub _new_collectors_producer {
         subscribers   => {},
         last_empty_at => undef,
         last_rows     => {},
+        last_order    => [],
+        last_payload  => undef,
+        owed_snapshot => 0,
         last_check    => time(),
     };
 }
@@ -2833,12 +2882,17 @@ sub _read_small_file {
 # Prompt) the builder reads - so the stream and the endpoint can
 # never drift apart.
 # Input: serving state.
-# Output: the payload hash reference, or undef when it cannot be
-#         built this pass. A builder failure is never silent: it
-#         warns, naming the error, and the caller sends nothing.
+# Output: the payload hash reference, including a successful empty
+#         projection, or undef when the indicator store is unavailable
+#         or the payload cannot be built. A builder failure is never
+#         silent: it warns, naming the error, and the caller sends nothing.
 sub _status_payload {
     my ($state) = @_;
     my $host = $state->{status_host} or return undef;
+    my $prompt = $host->{prompt};
+    my $indicators = blessed($prompt) ? $prompt->{indicators} : undef;
+    return undef
+      if !blessed($indicators) || !$indicators->can('page_header_payload');
     my $unchanged = 0;
     my $payload = eval { $host->_page_status_payload( \$unchanged, 0 ) };
     if ($@) {
@@ -2863,6 +2917,68 @@ sub _payload_rows {
         $rows{$name} = json_encode( $payload->{hash}{$name} );
     }
     return \%rows;
+}
+
+# _payload_order($payload)
+# Returns collector names in the exact order of the status array,
+# falling back to sorted hash keys for a legacy or partial payload.
+# Input: status payload hash reference.
+# Output: array reference of collector names.
+sub _payload_order {
+    my ($payload) = @_;
+    my $array = ref($payload) eq 'HASH' ? $payload->{array} : undef;
+    if ( ref($array) eq 'ARRAY' ) {
+        return [ map { $_->{prog} } grep {
+            ref($_) eq 'HASH' && defined $_->{prog} && !ref $_->{prog}
+        } @{$array} ];
+    }
+    return [ sort keys %{ _payload_rows( ref($payload) eq 'HASH' ? $payload : {} ) } ];
+}
+
+# _producer_order($producer)
+# Reads the established order baseline, deriving it from the last
+# payload or row map when an older producer record has no order field.
+# Input: collectors producer record.
+# Output: array reference of collector names.
+sub _producer_order {
+    my ($producer) = @_;
+    return $producer->{last_order}
+      if ref( $producer->{last_order} ) eq 'ARRAY'
+      && @{ $producer->{last_order} };
+    return _payload_order( $producer->{last_payload} )
+      if ref( $producer->{last_payload} ) eq 'HASH';
+    return [ sort keys %{ $producer->{last_rows} || {} } ];
+}
+
+# _order_differs($order, $baseline)
+# Determines whether two ordered collector name lists differ.
+# Input: two array references of collector names.
+# Output: true when their lengths or corresponding names differ.
+sub _order_differs {
+    my ( $order, $baseline ) = @_;
+    return 1 if @{$order} != @{$baseline};
+    for my $index ( 0 .. $#{$order} ) {
+        return 1 if $order->[$index] ne $baseline->[$index];
+    }
+    return 0;
+}
+
+# _rows_differ($rows, $baseline)
+# Whether two row maps differ in set or in any row's bytes
+# (issue 548): the question a non-lone snapshot asks of the
+# shared baseline before the tick owes everyone the whole
+# truth again.
+# Input: two name to row JSON hash references.
+# Output: true when they differ.
+sub _rows_differ {
+    my ( $rows, $baseline ) = @_;
+    return 1 if keys %{$rows} != keys %{$baseline};
+    for my $name ( keys %{$rows} ) {
+        return 1
+          if !exists $baseline->{$name}
+          || $rows->{$name} ne $baseline->{$name};
+    }
+    return 0;
 }
 
 # _new_collector_producer($cfg, $parsed)
@@ -3432,11 +3548,13 @@ sub _note_output_read_failure {
 #        own-output stamp flag, and the optional envelope kind.
 # Output: nothing.
 sub _broadcast {
-    my ( $state, $producer, $payload, $own_output, $kind ) = @_;
+    my ( $state, $producer, $payload, $own_output, $kind, $extra ) = @_;
     _stamp_output( $producer, ref $payload ? json_encode($payload) : $payload )
       if $own_output;
     my $wire = _envelope( _envelope_form($producer), $payload,
-        kind => ( $kind // 'output' ), run_id => $producer->{run_id} );
+        kind => ( $kind // 'output' ),
+        run_id => $producer->{run_id},
+        %{ $extra || {} } );
     for my $client ( values %{ $producer->{subscribers} } ) {
         _queue_text( $client, $wire );
         _flush_client( $state, $client );
@@ -3503,10 +3621,37 @@ sub _tick_collectors {
     $producer->{last_check} = $now;
     my $payload = _status_payload($state) or return;
     my $rows = _payload_rows($payload);
+    # A successful empty hash is a real projection, including when
+    # platform visibility rules hide the last configured collector.
+    # An unavailable builder result is undef and returned above
+    # without changing this baseline.
+    $producer->{last_payload} = $payload;
+    # Issue 548: a snapshot that differed from the baseline
+    # (or never arrived) is owed the whole truth once, here,
+    # past the empty guard - a transient row that reverted
+    # inside the tick second diffs identical and would
+    # otherwise strand the tab that was sent it. The debt
+    # stands through guarded empty ticks and is paid by the
+    # first truthful payload.
+    if ( $producer->{owed_snapshot} ) {
+        $producer->{owed_snapshot} = 0;
+        $producer->{last_rows}     = $rows;
+        $producer->{last_order}    = _payload_order($payload);
+        _broadcast( $state, $producer, $payload, 1 );
+        return;
+    }
+    my $order = _payload_order($payload);
+    if ( _order_differs( $order, _producer_order($producer) ) ) {
+        $producer->{last_rows}  = $rows;
+        $producer->{last_order} = $order;
+        _broadcast( $state, $producer, $payload, 1 );
+        return;
+    }
     my @names_now  = sort keys %{$rows};
     my @names_last = sort keys %{ $producer->{last_rows} };
     if ( "@names_now" ne "@names_last" ) {
         $producer->{last_rows} = $rows;
+        $producer->{last_order} = $order;
         _broadcast( $state, $producer, $payload, 1 );
         return;
     }
@@ -3590,6 +3735,10 @@ sub _tick_collector {
 sub _collect_ended_producer {
     my ($producer) = @_;
     my $pid = $producer->{pid} or return 0;
+    # Native process-state checks can update Perl's caller status
+    # on Windows as well as waitpid on POSIX. Collection must not
+    # decide the serving process's exit result on either platform.
+    local $?;
     if ( is_windows() ) {
         # A pid the registry no longer holds has nothing left
         # to collect: its entry is released only by a
@@ -3601,10 +3750,8 @@ sub _collect_ended_producer {
         $producer->{pid} = undef;
         return 1;
     }
-    # The waitpid reads the child's status into $?, which is
-    # the caller's own exit-status word: localise it so the
-    # collection never decides the serving process's $?.
-    local $?;
+    # The waitpid reads the child's status into $?, protected by
+    # the function-wide localisation above.
     my $waited = waitpid( $pid, POSIX::WNOHANG() );
     if ( $waited == $pid ) {
         $producer->{pid} = undef;
@@ -3612,6 +3759,59 @@ sub _collect_ended_producer {
     }
     return -1 if $waited == -1 && $!{ECHILD};
     return 0;
+}
+
+# _capture_command_status($producer)
+# Reads an ended command's true status without ever blocking
+# (issue 548), before its closing frame is broadcast: the
+# collection that used to run after the closing discarded the
+# status, so exit 1, 255 and signal death all closed as
+# success. On POSIX the WNOHANG waitpid both collects the
+# zombie and reads its status word - a signal death carries
+# the signal number and no code, a normal exit the code and
+# no signal. On Windows the native exit-code read answers
+# from the spawn registry's kept handle, before release_child
+# drops it; Windows has no signal death here. A status that
+# cannot be read - the pid already reaped elsewhere, no kept
+# handle, not yet waitable - stands unknown, both fields
+# null: no code is ever invented, and unknown is an error,
+# never a success (Ryan's ruling, 17 Dec 2026). Only a known
+# status is cached on the record: unknown is never final, on
+# either platform, so a guarded tick retrying after a die
+# between capture and forget reads the status again.
+# Input: producer record.
+# Output: hash reference { exit_code, signal }, numeric or
+#         undef each, also stored on the record.
+sub _capture_command_status {
+    my ($producer) = @_;
+    # This is an observation for the producer, not a change to the
+    # serving process's own status. Native status reads may touch $?.
+    local $?;
+    return $producer->{exit_status} if $producer->{exit_status};
+    my $status = { exit_code => undef, signal => undef };
+    my $pid = $producer->{pid};
+    if ($pid) {
+        if ( is_windows() ) {
+            $status->{exit_code}
+              = Developer::Dashboard::GoRoutine::child_exit_code($pid);
+        }
+        else {
+            my $waited = waitpid( $pid, POSIX::WNOHANG() );
+            if ( $waited == $pid ) {
+                my $word = $?;
+                $producer->{pid} = undef;
+                if ( $word & 127 ) {
+                    $status->{signal} = $word & 127;
+                }
+                else {
+                    $status->{exit_code} = $word >> 8;
+                }
+            }
+        }
+    }
+    $producer->{exit_status} = $status
+      if defined $status->{exit_code} || defined $status->{signal};
+    return $status;
 }
 
 # _tick_command($cfg, $state, $producer)
@@ -3644,10 +3844,16 @@ sub _tick_command {
     $producer->{output_moved_at} = Time::HiRes::time()
       if $producer->{offset} != $offset_before;
     _drain_input($producer) if length $producer->{in_queue};
-    return if !$producer->{pid} && !$producer->{escape_warned};
+    return if !$producer->{pid} && !$producer->{escape_warned}
+      && !defined $producer->{exit_seen_at};
     return if $producer->{terminating_at} && !$producer->{escape_warned};
     return if $producer->{pid} && !process_exited( $producer->{pid} );
     my $now = Time::HiRes::time();
+    # A process-exit observation and its status read are separate
+    # non-blocking operations. Read at the first confirmed exit and on
+    # each confirmation pass, so a transient unknown result can be
+    # retried before the final closing envelope is built.
+    my $status = _capture_command_status($producer);
     if ( !defined $producer->{exit_seen_at} ) {
         # First sight of the exit: drain what is already written
         # and stand in the confirming state. The growth baseline
@@ -3681,11 +3887,33 @@ sub _tick_command {
         _broadcast( $state, $producer, _decode_file_text($tail), 1 );
         $producer->{partial} = '';
     }
-    _broadcast( $state, $producer,
+    # Issue 548: the true status is captured before the
+    # closing, and the envelope always carries both fields,
+    # numeric or null, never text parsing. The unreadable
+    # text keeps precedence over failure, with the known
+    # fields still riding; exit 0 stands word for word. A
+    # status that could not be read at all closes as an
+    # error in its own words, both fields null - unknown
+    # is never reported as success.
+    $status = _capture_command_status($producer);
+    my $closing_text =
         $producer->{read_failed}
-          ? "Command '$producer->{command}' finished - output could not be read, stream ended"
-          : "Command '$producer->{command}' finished - stream ended",
-        undef, 'closing' );
+      ? "Command '$producer->{command}' finished - output could not be read, stream ended"
+      : defined $status->{signal}
+      ? "Command '$producer->{command}' killed by signal $status->{signal} - stream ended"
+      : defined $status->{exit_code} && $status->{exit_code} != 0
+      ? "Command '$producer->{command}' failed with exit code $status->{exit_code} - stream ended"
+      : defined $status->{exit_code}
+      ? "Command '$producer->{command}' finished - stream ended"
+      : "Command '$producer->{command}' finished - exit status could not be read, stream ended";
+    # Fresh numerics: the closing text interpolated the stored
+    # scalars, and a stringified scalar encodes as a JSON
+    # string, not the numeric field the protocol carries.
+    _broadcast( $state, $producer, $closing_text,
+        undef, 'closing',
+        {   exit_code => defined $status->{exit_code} ? $status->{exit_code} + 0 : undef,
+            signal    => defined $status->{signal}    ? $status->{signal} + 0    : undef,
+        } );
     # The collection is attempted without blocking (issue
     # 291): whether it lands now or is left outstanding, the
     # finalise completes - the record goes either way, so an

@@ -43,18 +43,14 @@ die "Developer::Dashboard XS bundle is not loaded; GoRoutine requires its native
 # -------------------------------------------------------------------------
 #
 # On Windows a child process object is destroyed as soon as the last handle
-# to it closes, and the native spawn layer closes its own handle immediately
-# after CreateProcess, so a child that exits and is only inspected afterwards
-# has no exit code left to report: wait_process answers the 255 "unknown"
-# sentinel and process_running reports 0 for a completed child that has not
-# been reaped yet. POSIX keeps the child as a zombie until it is reaped, so
-# the same code reports the real exit status there. To give Windows the same
-# shape, spawn keeps one handle open per child until wait_process collects
-# it. That handle is what makes a completed child still "exist" until it is
-# reaped, matching the documented contract that process_running is process
-# existence and process_exited is completion state. A child whose handle
-# could not be opened (it already exited, or Win32::Process is unavailable)
-# simply falls back to the previous behaviour.
+# to it closes. The native spawn layer calls the private Perl callback while
+# its original CreateProcess handle is still open, so _keep_spawn_handle can
+# open and retain a Win32::Process handle before a short-lived child exits.
+# That handle keeps a completed child available until wait_process collects
+# it, matching the POSIX zombie shape and the contract that process_running
+# is process existence while process_exited is completion state. If
+# Win32::Process is unavailable, the registry keeps its existing unknown
+# status fallback.
 #
 # The redesign runs no cloned interpreters, so nothing can close a registry
 # handle behind the owner's back: the handle is released only when
@@ -124,6 +120,17 @@ sub _keep_spawn_handle {
 sub _spawn_wrapper ($$) {
     my ( $argv, $options ) = @_;
     my $pid;
+    my $after_create_callback_ran = 0;
+    my $spawn_options = $options;
+    if ( $^O eq 'MSWin32' && ref($options) eq 'HASH' ) {
+        my %copy = %{$options};
+        $copy{_dd_after_create} = sub {
+            $after_create_callback_ran = 1;
+            _keep_spawn_handle( $_[0] );
+            return;
+        };
+        $spawn_options = \%copy;
+    }
     if (   ref($options) eq 'HASH'
         && $options->{stdin_pipe}
         && defined $options->{stdin} )
@@ -132,10 +139,10 @@ sub _spawn_wrapper ($$) {
     }
     if (   $^O eq 'MSWin32'
         && ref($options) eq 'HASH'
-        && ref( $options->{env} ) eq 'HASH'
-        && %{ $options->{env} } )
+        && ref( $spawn_options->{env} ) eq 'HASH'
+        && %{ $spawn_options->{env} } )
     {
-        my $overrides = $options->{env};
+        my $overrides = $spawn_options->{env};
         for my $key ( keys %{$overrides} ) {
             die "GoRoutine child environment keys must be non-empty and contain no '=' or NUL\n"
               if $key eq '' || $key =~ /=/ || $key =~ /\0/;
@@ -148,13 +155,21 @@ sub _spawn_wrapper ($$) {
         my @values = @{ $overrides }{@keys};
         {
             local @ENV{@keys} = @values;
-            $pid = $_XS_SPAWN->( $argv, $options );
+            $pid = $_XS_SPAWN->( $argv, $spawn_options );
         }
     }
     else {
-        $pid = $_XS_SPAWN->( $argv, $options );
+        $pid = $_XS_SPAWN->( $argv, $spawn_options );
     }
-    _keep_spawn_handle($pid);
+    # POSIX-backed tests that localize $^O exercise this wrapper without the
+    # Windows XS callback. Real Windows spawn captures the handle in the
+    # callback before the native handle is closed.
+    if ( $^O eq 'MSWin32' && !$after_create_callback_ran ) {
+        # POSIX-backed tests that localize $^O exercise this wrapper without
+        # the Windows XS callback. Never retry a failed real Windows capture
+        # after the native process handle has been closed.
+        _keep_spawn_handle($pid);
+    }
     return $pid;
 }
 
@@ -263,6 +278,30 @@ sub release_child {
     # dropped with the registry entry, as in the wait path.
     $_XS_CLOSE_JOB->($pid);
     return 1;
+}
+
+# child_exit_code($pid)
+# Reads one registry-tracked spawned child's exit code without waiting
+# (issue 548): the kept Win32::Process handle is what makes a terminated
+# child's code readable at all, and release_child drops it, so a caller
+# that needs the true code reads it here first. The native exited check
+# gates the read, so STILL_ACTIVE can never be mistaken for a code a
+# running child has not produced, and a child that really exited 259
+# still reports it. Input: child process id integer. Output: the numeric
+# exit code, or undef when it cannot be known - no registry entry, no
+# kept handle, the child still running, or the native read failing. No
+# code is ever invented.
+sub child_exit_code {
+    my ($pid) = @_;
+    return undef if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
+    my $handle = $_SPAWN_CHILDREN{$pid};
+    return undef if !ref $handle;
+    my $exited = eval { $_XS_PROCESS_EXITED->($pid) };
+    return undef if !$exited || $@;
+    my $code;
+    my $read = eval { $handle->GetExitCode($code); 1 };
+    return undef if !$read || !defined $code;
+    return $code + 0;
 }
 
 # reap_any_exited()
@@ -3307,9 +3346,36 @@ released, and 0 when the id is invalid or not tracked. Throws:
 nothing.
 
 The exit status is not collected and cannot be recovered
-afterwards; a caller that needs it waits with C<wait_process>
-instead. On POSIX the registry stays empty, as described under
-L</reap_child>, and the call returns 0.
+afterwards; a caller that needs status can read it with
+C<child_exit_code> before release, or use C<wait_process> when a
+blocking collection is appropriate. On POSIX the registry stays
+empty, as described under L</reap_child>, and the call returns 0.
+
+=head2 child_exit_code
+
+Not exported: call it as
+C<Developer::Dashboard::GoRoutine::child_exit_code>. Reads the
+exit code of a tracked spawned child without waiting for it.
+
+Takes: a process id. Returns: the numeric exit code after the
+native exit check confirms that the child has finished. Returns
+C<undef> when the pid is invalid or untracked, when the child is
+still running, or when the kept process handle or native read is
+unavailable. It never invents an exit code and does not release the
+child handle.
+
+On Windows the process handle is kept by the spawn registry so the
+exit code remains readable after process termination. Read the code
+before calling C<release_child>, because release drops that handle.
+On POSIX the registry is empty; use C<wait_process> to collect the
+child and read its status.
+
+Example:
+
+  my $code = Developer::Dashboard::GoRoutine::child_exit_code($pid);
+  if (defined $code) {
+      print "child exited with $code\n";
+  }
 
 =head2 terminate_process
 

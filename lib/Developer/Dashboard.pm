@@ -895,6 +895,22 @@ If you start the web service with C<d2 serve --no-editor> or C<d2 serve --no-end
 
 If you start it with C<d2 serve --no-indicators> or C<d2 serve --no-indicator>, the right-top browser chrome is cleared while normal page rendering still works.
 
+Live collector streams keep each open browser tab in step with the next
+collector tick. A new subscription receives the current snapshot when the
+status builder returns a truthful projection, without replacing the shared
+baseline used to broadcast changes to existing tabs. During an unavailable or
+failed result, a new subscription waits for the next truthful tick. An
+unavailable or failed snapshot does not erase the last valid collector rows.
+A successful empty projection clears those rows, including when all collectors
+are removed or platform visibility rules hide the last row. When the collector
+set or its configured order changes, a full snapshot reconciles existing tabs.
+The status response and prompt summary
+caches are invalidated even if indicator synchronisation reports no new data.
+The WebSocket command bridge preserves output and reports the process exit code
+or signal in its closing envelope; only a numeric exit code of zero is success.
+See L<Developer::Dashboard::Guide::WebSocket> for the stream protocol and
+lifecycle.
+
 Stop the local app and collector loops:
 
   d2 stop
