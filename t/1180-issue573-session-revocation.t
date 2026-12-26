@@ -10278,6 +10278,8 @@ SEAM
     # unsupported name; it must not turn an ordinary refusal into a storage
     # error from a too-long filename component.
     my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+    $rt->{auth}->add_user(
+        username => 'oversize_guard', password => 'oversize-guard-pass-123', role => 'helper' );
     my $user;
     my $completed = eval {
         $user = $rt->{auth}->verify_user(
@@ -10545,7 +10547,7 @@ SEAM
     my $ssl_probe = index( $proof_job // '', 'perl -MNet::SSLeay -MIO::Socket::SSL' );
     my $proof_run = index( $proof_job // '', 'prove -b -j 10 -lv t/1180-issue573-session-revocation.t' );
     ok( defined $proof_job && $ssl_probe >= 0 && $proof_run > $ssl_probe,
-        '(100) the ticket workflow loads both Perl SSL modules before the non-loopback proof' )
+        '(101) the ticket workflow loads both Perl SSL modules before the non-loopback proof' )
       or diag( 'Issue 573 workflow does not smoke-load the SSL modules before running t/1180' );
     chdir_to($REPO);
 }

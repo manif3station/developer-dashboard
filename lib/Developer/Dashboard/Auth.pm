@@ -204,6 +204,13 @@ sub verify_user {
     my ( $self, %args ) = @_;
     my $username = $args{username} || return;
     my $password = $args{password} || return;
+    # Issue 573: validate the supported account-name grammar before building
+    # any filesystem path. Unsupported names are absent users, not storage
+    # errors, and a decoy derivation keeps their refusal on the normal path.
+    if ( ref $username || $username !~ /\A[A-Za-z0-9_.-]{1,64}\z/ ) {
+        _pbkdf2_hmac_sha256_hex( $password, $ABSENT_USER_SALT, $PBKDF2_ITERATIONS );
+        return;
+    }
     my ( $user, $user_file ) = $self->_load_user($username);
     if ( !$user ) {
         # DD-783: burn an equivalent derivation before refusing, so an absent
