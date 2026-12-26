@@ -479,9 +479,8 @@ sub collector_tick_ids_overlapping {
     my %started_at = map { $_->[0] => $_->[1] } @{$starts};
     my %finished_at = map { $_->[0] => $_->[1] } ( @{$completions}, @{$failures} );
     return sort { $a <=> $b } grep {
-        exists $finished_at{$_}
-          && $started_at{$_} <= $window_end
-          && $finished_at{$_} >= $window_start
+        $started_at{$_} <= $window_end
+          && ( !exists $finished_at{$_} || $finished_at{$_} >= $window_start )
     } keys %started_at;
 }
 sub post_revert_tick_completed {
@@ -496,12 +495,12 @@ sub post_revert_tick_completed {
 is_deeply(
     [ collector_tick_ids_overlapping(
         10, 20,
-        [ [ 1, 9 ], [ 2, 12 ], [ 3, 8 ], [ 4, 21 ], [ 5, 9 ] ],
+        [ [ 1, 9 ], [ 2, 12 ], [ 3, 8 ], [ 4, 21 ], [ 5, 9 ], [ 6, 9 ] ],
         [ [ 1, 11 ], [ 2, 22 ], [ 3, 9 ], [ 4, 22 ] ],
         [ [ 5, 11 ] ],
     ) ],
-    [ 1, 2, 5 ],
-    'the transient barrier detects ticks spanning either boundary and failed ticks',
+    [ 1, 2, 5, 6 ],
+    'the transient barrier detects boundary-spanning, failed and in-flight ticks',
 );
 {
     my @starts = collector_tick_starts();
