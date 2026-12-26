@@ -177,6 +177,7 @@ sub start {
         $wg_added = 1;
         my $cfg = {
             paths        => $self->{paths},
+            config       => $config,
             host         => $host,
             wide_open    => $host eq '0.0.0.0' ? 1 : 0,
             windows      => is_windows() ? 1 : 0,
@@ -555,6 +556,11 @@ sub _handle_send {
         return;
     }
     my $producer = $resolved;
+    if ( _no_editor_now($cfg) ) {
+        _send_refusal( $state, $client, $form,
+            "Send refused: dashboard is running in read-only no-editor mode" );
+        return;
+    }
     if ( $producer->{kind} ne 'cmd' || $producer->{internal_status} ) {
         _send_refusal( $state, $client, $form, "Send refused: '$form' takes no input" );
         return;
@@ -2383,6 +2389,15 @@ sub _route_subscription {
         _flush_client( $state, $client );
         return;
     }
+    if ( ( $parsed->{kind} eq 'attach'
+          || ( $parsed->{kind} eq 'cmd' && $parsed->{command} ne 'd2.ws.status' ) )
+        && _no_editor_now($cfg) )
+    {
+        _queue_subscription_refusal( $client, $parsed->{identity},
+            'Subscription refused: dashboard is running in read-only no-editor mode' );
+        _flush_client( $state, $client );
+        return;
+    }
     # The built-in status command's identity is canonicalised in
     # _cmd_identity, so the parse here already carries it.
     if ( $cfg->{wide_open} || $parsed->{kind} eq 'cmd' || $parsed->{kind} eq 'attach' ) {
@@ -2547,6 +2562,24 @@ sub _route_subscription {
         _flush_client( $state, $client );
     }
     return;
+}
+
+# _no_editor_now($cfg)
+# Reads the current no-editor policy from the server's config object so a live
+# settings change applies to new command subscriptions and send frames.
+# Input: server worker configuration hash reference containing a Config object.
+# Output: boolean true when the current web policy is read-only.
+sub _no_editor_now {
+    my ($cfg) = @_;
+    die 'WebSocket worker configuration must be a hash reference'
+      if ref($cfg) ne 'HASH';
+    my $config = $cfg->{config};
+    die 'WebSocket worker configuration is missing its Config object'
+      if !ref($config) || !$config->can('web_settings');
+    my $settings = $config->web_settings;
+    die 'WebSocket Config->web_settings must return a hash reference'
+      if ref($settings) ne 'HASH';
+    return $settings->{no_editor} ? 1 : 0;
 }
 
 # _new_collectors_producer($cfg, $parsed)

@@ -230,7 +230,15 @@ the browser in read-only mode. That hides the Share, Play, and View Source
 links, blocks bookmark editor and source routes with C<403>, blocks
 bookmark-save POST requests even if someone tries to hit them directly, and
 persists the mode so later C<d2 restart> runs stay read-only until you
-switch it back with C<d2 serve --editor>.
+switch it back with C<d2 serve --editor>. The server also refuses action
+POSTs, executable Ajax and skill routes, registered skill API routes,
+WebSocket command subscriptions, attach requests, and input sent to a running
+command. Caller-supplied transient page or Ajax CODE tokens are refused in
+both modes, from either the query or form body. Configured saved-page
+rendering remains available, along with login and logout, static assets,
+status reads, C<ws:collectors>, and C<d2.ws.status>. In normal editor mode,
+saved actions and executable Ajax or skill routes still work; transient CODE
+tokens remain refused.
 
 Run C<d2 serve --no-indicators> or C<d2 serve --no-indicator> to
 clear the whole top-right browser chrome area. That hides the browser-only
