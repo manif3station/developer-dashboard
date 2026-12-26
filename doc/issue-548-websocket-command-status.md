@@ -11,7 +11,7 @@ priority, collector-order, and name rules as the valid indicator inventory.
 
 Windows spawn retains the original native process handle for each registered
 child. A child started with a Job Object is suspended until its process and job
-handles are registered, then resumed. A child started without a Job Object may
+handles are registered, then ResumeThread is called. A child started without a Job Object may
 run before registration, but its original handle still preserves the real exit
 code if it finishes before Perl returns from spawn. Reaping or releasing the
 child closes that handle and any associated Job Object. The focused regression

@@ -44,9 +44,9 @@ die "Developer::Dashboard XS bundle is not loaded; GoRoutine requires its native
 #
 # On Windows, native spawn retains each original process handle until the
 # child is reaped or released. A child started with a Job Object is suspended
-# until its process and job handles are registered, then resumed. A child
-# started without a Job Object may run before registration, but its original
-# handle still preserves the exit code. This makes a completed-but-unreaped
+# until its process and job handles are registered, then ResumeThread is
+# called. A child started without a Job Object may run before registration,
+# but its original handle still preserves the exit code. This makes a completed-but-unreaped
 # child still exist, matching POSIX zombie semantics. process_exited continues
 # to report completion state independently of process_running.
 #
@@ -3225,8 +3225,9 @@ Callable by its fully qualified name; this helper is not exported.
 Reads the exit code for a spawned child without waiting for it or
 collecting it. On Windows, C<spawn> retains the original native process handle
 until reaping or release. A child started with a Job Object is suspended until
-its process handle is registered; a child started without one may already be
-running, but its original handle still preserves the exit status. Call this
+its process handle is registered and ResumeThread is called; a child started
+without one may already be running, but its original handle still preserves
+the exit status. Call this
 before C<release_child> or another reap removes that handle.
 
 Takes: a positive child process id. Returns: the numeric exit code when
@@ -3609,9 +3610,10 @@ C<close_job> to close its Job Object without discarding its process status.
 =head2 process_exit_code
 
 C<process_exit_code($pid)> is a public XS function, not exported by default.
-On Windows it reads the exit code of a registered child without waiting,
-returning the numeric code when the process has exited and C<undef> when it is
-still running or is not registered. It throws when the Windows status read
+It takes a process id. On Windows it reads the exit code of a registered child
+without waiting, returning the numeric code when the process has exited and
+C<undef> when it is still running or is not registered. It throws for process
+id 0 or an id above the Windows DWORD range, and when the Windows status read
 fails. On other platforms it always returns C<undef>. Use
 C<Developer::Dashboard::GoRoutine::child_exit_code> when the caller needs the
 module's tracked-child check and warning on a native read exception.
