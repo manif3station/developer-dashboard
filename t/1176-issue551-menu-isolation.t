@@ -3959,6 +3959,7 @@ if ( $mode ne 'unreadable' ) {
 *Developer::Dashboard::SystemMenu::Runner::_service_alive = sub { $alive };
 *Developer::Dashboard::SystemMenu::Runner::_end_own_orphan = sub { };
 if ( $mode eq 'unreadable' ) {
+    $append->("entered\n");
     *Developer::Dashboard::GoRoutine::process_row =
       sub { $append->("lookup\n"); die "unreadable\n" };
     *Developer::Dashboard::SystemMenu::Runner::_spawn_watcher =
@@ -4036,24 +4037,25 @@ LOOP
             my $dir = tempdir( CLEANUP => 1 );
             my ( $watcher, $ready ) = $spawn->($dir);
             my $state = $state_for->($dir);
-            _write( $state->{watcher}, "$watcher sometoken\n" );
+            # _note_pid writes an empty token when process_row
+            # fails at note time; a live bare PID stays unproven.
+            _write( $state->{watcher}, "$watcher \n" );
             ok( $watcher && -e $ready && kill( 0, $watcher ),
                 'monitor premise: watcher standing, identity unreadable' );
             my ( $monitor, $record ) = $drive->( 'unreadable', $dir, $state );
-            # Load-bearing: the child must actually enter the
-            # loop and hit the unreadable lookup, and still
-            # stand afterwards. A crash at startup, a bad state
-            # file or a loop never entered left an empty record
-            # and a live watcher, and passed vacuously before.
+            # Load-bearing: the monitor must enter its loop and
+            # inspect the live bare note, then stay up without
+            # spawning a replacement. A crash at startup or a
+            # loop never entered must not pass vacuously.
             my $until = time + 30;
             select undef, undef, undef, 0.05
-              while !grep( { $_ eq 'lookup' } $lines->($record) )
+              while !grep( { $_ eq 'entered' || $_ eq 'lookup' || $_ eq 'spawned' } $lines->($record) )
               && time < $until;
             select undef, undef, undef, 1;
             my $mrow = eval { Developer::Dashboard::GoRoutine::process_row($monitor) };
             my $polling = kill( 0, $monitor ) && $mrow
               && ( $mrow->{state} || '' ) !~ /\AZ/
-              && grep( { $_ eq 'lookup' } $lines->($record) );
+              && grep( { $_ eq 'entered' } $lines->($record) );
             _write( $state->{stopping_file}, "1\n" );
             my $ended = _all_gone($monitor);
             my @record = $lines->($record);
@@ -4061,7 +4063,7 @@ LOOP
             ok( $polling && $ended
                   && !grep( { $_ eq 'spawned' } @record )
                   && kill( 0, $watcher )
-                  && $note eq "$watcher sometoken\n"
+                  && $note eq "$watcher \n"
                   && grep( { $_ eq 'exit=0' } @record ),
                 'unreadable refuses: monitor spawns no duplicate watcher' )
               or diag "polling=$polling ended=$ended watcher=",

@@ -2233,14 +2233,17 @@ sub _noted_pid {
 # worker, and it is ours exactly because our watcher was the
 # one starting - a yielded watcher notes none, never starting
 # standing.
-# _note_unreadable($file): a live noted pid whose row cannot
-# be read. Unreadable refuses: never success, never a duplicate.
+# _note_unreadable($file): a live noted pid whose token is
+# absent or whose row cannot be read. Such identity is
+# unproven: defer restoration, never signal it or duplicate it.
 sub _note_unreadable {
     my ($file) = @_;
     my $note = _watch_state_read($file);
-    return 0 if !defined $note || $note !~ /\A([0-9]+) ([^\s]+)/;
-    my $pid = $1 + 0;
+    my ( $pid, $token ) = defined $note ? $note =~ /\A([0-9]+)(?: ([^\s]*))?/ : ();
+    return 0 if !defined $pid;
+    $pid += 0;
     return 0 if !process_running($pid);
+    return 1 if !defined $token || $token eq '';
     my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
     return ( !$row || !defined $row->{start_token} ) ? 1 : 0;
 }
