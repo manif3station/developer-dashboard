@@ -660,6 +660,29 @@ static int dd_pipe_name_random(unsigned char *buffer, unsigned long length) {
     return generate(NULL, buffer, length, 0x02) == 0;
 }
 
+/* Calls the private Perl spawn callback before CreateProcess' original
+   process handle is closed. That handle keeps the process object alive if
+   the child exits immediately, allowing Win32::Process::Open to retain its
+   own handle without a PID-reuse window. The callback is installed only by
+   GoRoutine's Windows wrapper; other callers of the native entry point have
+   no callback to run. */
+static void dd_after_create_callback(pTHX_ HV *options, UV pid) {
+    SV **slot = hv_fetch(options, "_dd_after_create", 16, 0);
+    if (slot == NULL || !SvROK(*slot) || SvTYPE(SvRV(*slot)) != SVt_PVCV)
+        return;
+    dSP;
+    ENTER;
+    SAVETMPS;
+    PUSHMARK(SP);
+    XPUSHs(sv_2mortal(newSVuv(pid)));
+    PUTBACK;
+    (void)call_sv(SvRV(*slot), G_VOID);
+    SPAGAIN;
+    PUTBACK;
+    FREETMPS;
+    LEAVE;
+}
+
 static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     I32 argc = 0;
     char **argv = dd_argv_from_av(aTHX_ argv_array, &argc);
@@ -961,6 +984,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         }
         ResumeThread(process.hThread);
     }
+    dd_after_create_callback(aTHX_ options, (UV)process.dwProcessId);
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     if (stdin_path || stdin_pipe) CloseHandle(child_in);

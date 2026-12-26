@@ -1444,11 +1444,47 @@ my $sync_attempts = 0;
     $real_tick_collectors->( {}, $state, $producer );
     is( scalar @broadcasts, 1,
         'the next collector tick broadcasts an order-only projection change' );
-    is( $broadcasts[0][3], 1,
-        'the order-only projection is sent as a full snapshot' );
+    is_deeply( [ map { $_->{prog} } @{ $broadcasts[0][2]{array} } ],
+        [ 'beta', 'alpha' ],
+        'the broadcast payload carries the changed collector order' );
+    is_deeply( [ sort keys %{ $broadcasts[0][2]{hash} } ], [ 'alpha', 'beta' ],
+        'the broadcast payload carries both collectors' );
     is_deeply( [ map { $_->{prog} } @{ $producer->{last_payload}{array} } ],
         [ 'beta', 'alpha' ],
         'the shared collector baseline records the new order after broadcast' );
+}
+
+{
+    my @broadcasts;
+    my $alpha = { prog => 'alpha', alias => 'A', status => 'ok', state => 'running' };
+    my $beta  = { prog => 'beta', alias => 'B', status => 'ok', state => 'running' };
+    my $producer = {
+        last_check    => 0,
+        last_rows     => { alpha => json_encode($alpha), beta => json_encode($beta) },
+        last_payload  => { array => [ $alpha, $beta ], hash => { alpha => $alpha, beta => $beta } },
+        last_order    => [ 'alpha', 'beta' ],
+        owed_snapshot => 0,
+        subscribers   => { 10 => {}, 11 => {} },
+    };
+    my $state = {};
+    no warnings 'redefine';
+    local *Developer::Dashboard::WebSocket::_status_payload = sub {
+        return {
+            array => [ $beta, $alpha ],
+            hash  => { alpha => $alpha, beta => $beta },
+            status => {},
+        };
+    };
+    local *Developer::Dashboard::WebSocket::_broadcast = sub {
+        push @broadcasts, [@_];
+        return;
+    };
+    Developer::Dashboard::WebSocket::_tick_collectors( {}, $state, $producer );
+    is( scalar @broadcasts, 1,
+        'an order-only change broadcasts without an owed joining snapshot' );
+    is_deeply( [ map { $_->{prog} } @{ $broadcasts[0][2]{array} } ],
+        [ 'beta', 'alpha' ],
+        'the independent order-change branch sends the changed order' );
 }
 
 {
@@ -1579,6 +1615,28 @@ my $sync_attempts = 0;
     }
     is( $caller_status, 0,
         'Windows terminal collection leaves the caller process status unchanged' );
+}
+
+SKIP: {
+    skip 'short-lived process handle capture is Windows-only', 18 if $^O ne 'MSWin32';
+    for my $attempt ( 1 .. 6 ) {
+        my $expected = $attempt % 2 ? 0 : 7;
+        my $pid = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e', "exit $expected" ], {}
+        );
+        my $deadline = Time::HiRes::time() + 5;
+        while ( !Developer::Dashboard::GoRoutine::process_exited($pid)
+            && Time::HiRes::time() < $deadline )
+        {
+            select undef, undef, undef, 0.01;
+        }
+        ok( Developer::Dashboard::GoRoutine::process_exited($pid),
+            "short-lived child $attempt exits while its spawn handle is retained" );
+        is( Developer::Dashboard::GoRoutine::child_exit_code($pid), $expected,
+            "short-lived child $attempt keeps exit code $expected available" );
+        is( Developer::Dashboard::GoRoutine::wait_process($pid), $expected,
+            "short-lived child $attempt is collected with exit code $expected" );
+    }
 }
 
 done_testing();

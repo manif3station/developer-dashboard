@@ -43,18 +43,14 @@ die "Developer::Dashboard XS bundle is not loaded; GoRoutine requires its native
 # -------------------------------------------------------------------------
 #
 # On Windows a child process object is destroyed as soon as the last handle
-# to it closes, and the native spawn layer closes its own handle immediately
-# after CreateProcess, so a child that exits and is only inspected afterwards
-# has no exit code left to report: wait_process answers the 255 "unknown"
-# sentinel and process_running reports 0 for a completed child that has not
-# been reaped yet. POSIX keeps the child as a zombie until it is reaped, so
-# the same code reports the real exit status there. To give Windows the same
-# shape, spawn keeps one handle open per child until wait_process collects
-# it. That handle is what makes a completed child still "exist" until it is
-# reaped, matching the documented contract that process_running is process
-# existence and process_exited is completion state. A child whose handle
-# could not be opened (it already exited, or Win32::Process is unavailable)
-# simply falls back to the previous behaviour.
+# to it closes. The native spawn layer calls the private Perl callback while
+# its original CreateProcess handle is still open, so _keep_spawn_handle can
+# open and retain a Win32::Process handle before a short-lived child exits.
+# That handle keeps a completed child available until wait_process collects
+# it, matching the POSIX zombie shape and the contract that process_running
+# is process existence while process_exited is completion state. If
+# Win32::Process is unavailable, the registry keeps its existing unknown
+# status fallback.
 #
 # The redesign runs no cloned interpreters, so nothing can close a registry
 # handle behind the owner's back: the handle is released only when
@@ -124,6 +120,17 @@ sub _keep_spawn_handle {
 sub _spawn_wrapper ($$) {
     my ( $argv, $options ) = @_;
     my $pid;
+    my $handle_captured = 0;
+    my $spawn_options = $options;
+    if ( $^O eq 'MSWin32' ) {
+        my %copy = ref($options) eq 'HASH' ? %{$options} : ();
+        $copy{_dd_after_create} = sub {
+            _keep_spawn_handle( $_[0] );
+            $handle_captured = 1;
+            return;
+        };
+        $spawn_options = \%copy;
+    }
     if (   ref($options) eq 'HASH'
         && $options->{stdin_pipe}
         && defined $options->{stdin} )
@@ -132,10 +139,10 @@ sub _spawn_wrapper ($$) {
     }
     if (   $^O eq 'MSWin32'
         && ref($options) eq 'HASH'
-        && ref( $options->{env} ) eq 'HASH'
-        && %{ $options->{env} } )
+        && ref( $spawn_options->{env} ) eq 'HASH'
+        && %{ $spawn_options->{env} } )
     {
-        my $overrides = $options->{env};
+        my $overrides = $spawn_options->{env};
         for my $key ( keys %{$overrides} ) {
             die "GoRoutine child environment keys must be non-empty and contain no '=' or NUL\n"
               if $key eq '' || $key =~ /=/ || $key =~ /\0/;
@@ -148,13 +155,16 @@ sub _spawn_wrapper ($$) {
         my @values = @{ $overrides }{@keys};
         {
             local @ENV{@keys} = @values;
-            $pid = $_XS_SPAWN->( $argv, $options );
+            $pid = $_XS_SPAWN->( $argv, $spawn_options );
         }
     }
     else {
-        $pid = $_XS_SPAWN->( $argv, $options );
+        $pid = $_XS_SPAWN->( $argv, $spawn_options );
     }
-    _keep_spawn_handle($pid);
+    # POSIX-backed tests that localize $^O exercise this wrapper without the
+    # Windows XS callback. Real Windows spawn captures the handle in the
+    # callback before the native handle is closed.
+    _keep_spawn_handle($pid) if $^O eq 'MSWin32' && !$handle_captured;
     return $pid;
 }
 
@@ -281,7 +291,8 @@ sub child_exit_code {
     return undef if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
     my $handle = $_SPAWN_CHILDREN{$pid};
     return undef if !ref $handle;
-    return undef if !$_XS_PROCESS_EXITED->($pid);
+    my $exited = eval { $_XS_PROCESS_EXITED->($pid) };
+    return undef if !$exited || $@;
     my $code;
     my $read = eval { $handle->GetExitCode($code); 1 };
     return undef if !$read || !defined $code;
