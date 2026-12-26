@@ -1,0 +1,652 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use lib 'lib';
+use lib 't/lib';
+use Test::More;
+use Config ();
+use Capture::Tiny qw(capture);
+use Developer::Dashboard::Web::Source qw(valid_port);
+require IO::Socket::SSL;
+
+# The whole file needs a real listener, and the WebSocket serving
+# loop is a plain go() that dies loud without ithreads, so a
+# threadless leg skips by name instead of bailing. A skip is never
+# a pass: the threadless judge stays unjudged until the 595
+# companion process lands; 595 and the 710 narrowing revisit this
+# guard. Threaded, every start failure below still BAIL_OUTs.
+plan skip_all => 'this perl is built without interpreter threads'
+  if !$Config::Config{useithreads};
+
+is( valid_port('7531'), 7531, 'ASCII port spelling is accepted' );
+is( valid_port("80\x{0661}"), undef, 'Unicode decimal digit is rejected in a port spelling' );
+use IO::Socket::INET;
+use IO::Select;
+use MIME::Base64 qw(encode_base64);
+use File::Spec ();
+use File::Temp qw(tempfile);
+use Local::WebSocketProbe;
+require Developer::Dashboard::WebSocket;
+
+# Issue 729: the WebSocket handshake judged a browser source by
+# name only. A page on any other localhost service in the user's
+# browser upgraded at 101, and a loopback peer is exempt for
+# every subscription kind including cmd, so that reached command
+# subscriptions with no session. The web layer (630) already
+# refuses the same sources. These pins hold the ruled contract
+# (ticket comment 7885932942): one explicit actual serving web
+# port in handshake state, equality road removed, absent/empty
+# Host skips the Host check only, an explicit Host port must
+# name the bound listener, no valid serving port refuses a
+# present browser source loudly, scheme defaults 80/443.
+# Every cell is a real RFC 6455 upgrade against a real listener
+# with distinct ports asserted in-cell, so no cell passes by
+# port coincidence. 728 is separate, composition at the gate.
+
+my $home = Local::WebSocketProbe::make_home();
+local $ENV{HOME} = $home;
+my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
+delete $ENV{DEVELOPER_DASHBOARD_WEB_PORT};
+
+sub distinct_ports {
+    my ($n) = @_;
+    my ( @p, %seen );
+    for my $try ( 1 .. 200 ) {
+        last if @p >= $n;
+        my $p = Local::WebSocketProbe::free_port();
+        next if $seen{$p}++ || $p == 80 || $p == 443;
+        push @p, $p;
+    }
+    BAIL_OUT("could not find $n distinct free ports in 200 tries") if @p < $n;
+    return @p;
+}
+
+my ( $server, $ws );
+sub start_with {
+    my (%web) = @_;
+    eval { $server->stop } if $server;
+    $ws = $web{websocket_port};
+    Local::WebSocketProbe::set_web_config( $config,
+        { host => '127.0.0.1', ssl_subject_alt_names => ['dash729.local'], %web } );
+    my $st = $config->web_settings;
+    is( $st->{websocket_port}, $ws, "premise: config websocket_port $ws" );
+    is( $st->{port}, $web{port}, "premise: config serving port $web{port}" );
+    $server = Developer::Dashboard::WebSocket->new( paths => $paths );
+    my $started = eval { $server->start; 1 };
+    BAIL_OUT("websocket listener on $ws did not start: $@") if !$started;
+    my $probe = IO::Socket::INET->new( PeerAddr => '127.0.0.1', PeerPort => $ws, Proto => 'tcp', Timeout => 5 );
+    ok( $probe, "premise: listener really bound 127.0.0.1:$ws" )
+      or BAIL_OUT("listener $ws not accepting after start");
+    close $probe if $probe;
+}
+
+sub hs {
+    my (@lines) = @_;
+    my $s = IO::Socket::INET->new( PeerAddr => '127.0.0.1', PeerPort => $ws, Proto => 'tcp', Timeout => 5 )
+      or return ( 0, "connect failed $!" );
+    my $key = encode_base64( '0123456789abcdef', '' );
+    print {$s} join( "\r\n", 'GET / HTTP/1.1', @lines, 'Upgrade: websocket',
+        'Connection: Upgrade', "Sec-WebSocket-Key: $key", 'Sec-WebSocket-Version: 13' ) . "\r\n\r\n";
+    my ( $buf, $sel, $end ) = ( '', IO::Select->new($s), time + 5 );
+    while ( time < $end ) {
+        last if $buf =~ /\r\n\r\n/ && ( $buf =~ / 101 / || $buf =~ /Handshake refused: [^\n]*\n/ );
+        if ( $sel->can_read(0.2) ) { my $c = ''; my $n = sysread( $s, $c, 4096 ); last if !$n; $buf .= $c }
+    }
+    close $s;
+    my ($code)  = $buf =~ m{\AHTTP/1\.1 (\d+)};
+    my ($cause) = $buf =~ /(Handshake refused: [^\r\n]*)/;
+    return ( $code // 0, $cause // '' );
+}
+sub cell {
+    my ( $want, $name, @lines ) = @_;
+    my ( $code, $cause ) = hs(@lines);
+    is( $code, $want, $name ) or diag "cause: $cause";
+    like( $cause, qr/Handshake refused: \S/, "$name - refusal named" ) if $want == 403;
+    return $cause;
+}
+
+# _command_available($name)
+# Checks whether one executable is present on PATH using platform-aware file
+# names and executable permissions. A supplied directory list makes the PATH
+# lookup deterministic for the prerequisite-absence test.
+# Input: executable basename and optional ordered PATH directories.
+# Output: true when an executable candidate exists, otherwise false.
+sub _command_available {
+    my ( $name, @directories ) = @_;
+    return 0 if !defined $name || ref $name || $name eq '';
+    @directories = File::Spec->path if !@directories;
+    my $candidate_name = $^O eq 'MSWin32' ? "$name.exe" : $name;
+    for my $directory (@directories) {
+        my $candidate = File::Spec->catfile( $directory, $candidate_name );
+        return 1 if -f $candidate && ( $^O eq 'MSWin32' || -x $candidate );
+    }
+    return 0;
+}
+
+# _diagnostic_log_tail($path, $limit)
+# Reads the end of a startup log for a test failure report, with a fixed byte
+# limit so a child failure cannot flood the TAP output.
+# Input: log path and positive maximum number of bytes to include.
+# Output: labelled log tail, or a labelled reason when the log cannot be read.
+sub _diagnostic_log_tail {
+    my ( $path, $limit ) = @_;
+    return '[unavailable: invalid diagnostic path]' if !defined $path || ref $path || $path eq '';
+    return '[unavailable: invalid diagnostic byte limit]' if !defined $limit || $limit !~ /\A[1-9]\d*\z/;
+    open my $fh, '<:raw', $path
+      or return "[unavailable: $path: $!]";
+    my $size = -s $fh;
+    if ( !defined $size ) {
+        my $error = $!;
+        close $fh;
+        return "[unavailable: cannot size $path: $error]";
+    }
+    my $offset = $size > $limit ? $size - $limit : 0;
+    if ( !seek $fh, $offset, 0 ) {
+        my $error = $!;
+        close $fh;
+        return "[unavailable: cannot seek $path: $error]";
+    }
+    local $/;
+    my $content = <$fh>;
+    if ( !defined $content ) {
+        my $error = $!;
+        close $fh;
+        return "[unavailable: cannot read $path: $error]";
+    }
+    close $fh or return "[unavailable: cannot close $path: $!]";
+    my $label = $size > $limit ? "[last $limit bytes of $path]" : "[complete log $path]";
+    return "$label\n$content";
+}
+
+# _startup_failure_diagnostics($stdout_path, $stderr_path)
+# Builds a bounded, labelled report for both streams from a failed web child.
+# Input: child stdout log path and child stderr log path.
+# Output: diagnostic text containing each stream's bounded tail or read error.
+sub _startup_failure_diagnostics {
+    my ( $stdout_path, $stderr_path ) = @_;
+    return "child stdout log:\n" . _diagnostic_log_tail( $stdout_path, 8192 )
+      . "\nchild stderr log:\n" . _diagnostic_log_tail( $stderr_path, 8192 );
+}
+
+# _run_child_command(@command)
+# Runs a child command under Capture::Tiny and reports its full wait status.
+# Input: executable followed by its argument list.
+# Output: stdout, stderr, and the raw system wait status.
+sub _run_child_command {
+    local $?;
+    my (@command) = @_;
+    die "child command is empty\n" if !@command || !defined $command[0] || $command[0] eq '';
+    my ( $stdout, $stderr, $exit ) = capture {
+        system { $command[0] } @command;
+    };
+    return ( $stdout, $stderr, $exit );
+}
+
+# _child_socket_load()
+# Re-executes Perl with the same literal -I path list used by dashboard child
+# launches, then loads Socket and reports its Perl and native XS paths.
+# Input: none; reads the current interpreter's @INC.
+# Output: stdout, stderr, and raw system wait status.
+sub _child_socket_load {
+    my @include_args = map { '-I' . File::Spec->rel2abs($_) }
+      grep { defined && !ref && length } @INC;
+    my ( $child_fh, $child_path ) = tempfile();
+    print {$child_fh} <<'CHILD_PERL' or die "write Socket child probe: $!";
+use strict;
+use warnings;
+use Socket ();
+use DynaLoader ();
+print join( ' ', $Socket::VERSION, $INC{'Socket.pm'},
+    grep { /Socket/ } @DynaLoader::dl_shared_objects ), "\n";
+CHILD_PERL
+    close $child_fh or die "close Socket child probe: $!";
+    my ( $stdout, $stderr, $exit ) = _run_child_command( $^X, @include_args, $child_path );
+    unlink $child_path or die "remove Socket child probe: $!";
+    return ( $stdout, $stderr, $exit );
+}
+
+# _child_dashboard_auth_load()
+# Re-executes Perl through the private helper's compile-time imports and
+# PERL5LIB bootstrap, then loads Auth and reports the resolved Socket module
+# and native XS library paths.
+# Input: none; reads the current interpreter's @INC and checkout lib path.
+# Output: stdout, stderr, and raw system wait status.
+sub _child_dashboard_auth_load {
+    my @include_args = map { '-I' . File::Spec->rel2abs($_) }
+      grep { defined && !ref && length } @INC;
+    my ( $child_fh, $child_path ) = tempfile();
+    print {$child_fh} <<'CHILD_PERL' or die "write dashboard Auth child probe: $!";
+use strict;
+use warnings;
+use Config ();
+use FindBin qw($Bin);
+use lib grep { defined && -d } ( $ENV{DEVELOPER_DASHBOARD_REPO_LIB}, "$Bin/../lib" );
+use Developer::Dashboard::PerlEnv ();
+use File::Spec;
+BEGIN {
+    my $dashboard_lib = File::Spec->catdir( $Bin, '..', 'lib' );
+    Developer::Dashboard::PerlEnv->bootstrap_perl5lib(
+        dashboard_lib => $dashboard_lib,
+    );
+}
+require Developer::Dashboard::Auth;
+use DynaLoader ();
+print join( ' ', 'perl=' . $^X, 'Socket=' . $Socket::VERSION,
+    'Socket.pm=' . ( $INC{'Socket.pm'} || '' ),
+    'Socket.xs=' . join( ',', grep { /Socket/ } @DynaLoader::dl_shared_objects ),
+    'PERL5LIB=' . ( $ENV{PERL5LIB} || '' ),
+    'PERL5OPT=' . ( $ENV{PERL5OPT} || '' ) ), "\n";
+CHILD_PERL
+    close $child_fh or die "close dashboard Auth child probe: $!";
+    local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->rel2abs('lib');
+    my ( $stdout, $stderr, $exit ) = _run_child_command( $^X, @include_args, $child_path );
+    unlink $child_path or die "remove dashboard Auth child probe: $!";
+    return ( $stdout, $stderr, $exit );
+}
+
+my ( $socket_child_out, $socket_child_err, $socket_child_exit ) = _child_socket_load();
+is( $socket_child_exit, 0,
+    'a re-exec child can load Socket through the dashboard child include paths' );
+like( $socket_child_out, qr/\d+\.\d+\s+.*Socket\.pm.*Socket/s,
+    're-exec child reports Socket.pm and its native XS module paths' );
+diag("re-exec Socket stderr: $socket_child_err") if $socket_child_exit != 0;
+
+my ( $auth_child_out, $auth_child_err, $auth_child_exit ) = _child_dashboard_auth_load();
+is( $auth_child_exit, 0,
+    'a re-exec child loads Auth after the dashboard helper Perl bootstrap' );
+my $auth_child_report = qr/perl=.+?\s+Socket=\d+\.\d+\s+Socket\.pm=.*Socket\.xs=.*PERL5LIB=.*PERL5OPT=/s;
+like( $auth_child_out, $auth_child_report,
+    'helper-bootstrap child reports interpreter, Socket.pm and native XS paths' );
+like( 'perl=C:\\Program Files\\Perl\\bin\\perl.exe Socket=2.041 Socket.pm=Socket.pm Socket.xs=Socket.xs PERL5LIB= PERL5OPT=',
+    $auth_child_report, 'helper-bootstrap child report accepts interpreter paths with spaces' );
+diag("re-exec Socket load: $socket_child_out") if $socket_child_exit == 0;
+diag("helper-bootstrap Socket load: $auth_child_out") if $auth_child_exit == 0;
+diag("helper-bootstrap Socket child stderr: $auth_child_err") if $auth_child_exit != 0;
+
+SKIP: {
+    skip 'native signal termination is unavailable on Windows', 1 if $^O eq 'MSWin32';
+    my ( undef, undef, $signal_exit ) = _run_child_command( $^X, '-e', 'kill 9, $$' );
+    is( $signal_exit & 0x7f, 9, 'a child terminated by SIGKILL reports the SIGKILL wait-status bits' );
+}
+
+my ( $diagnostic_fh, $diagnostic_path ) = tempfile();
+binmode $diagnostic_fh;
+print {$diagnostic_fh} 'older line' . ( 'x' x 20 ) . "\nlatest startup failure\n";
+close $diagnostic_fh or die "close diagnostic fixture: $!";
+like( _diagnostic_log_tail( $diagnostic_path, 32 ), qr/latest startup failure\n\z/,
+    'startup diagnostic tail includes the final child error' );
+like( _diagnostic_log_tail( $diagnostic_path, 32 ), qr/\A\[last 32 bytes of /,
+    'startup diagnostic tail states when older output was clipped' );
+like( _diagnostic_log_tail( "$diagnostic_path.missing", 32 ), qr/\A\[unavailable: /,
+    'missing startup log is reported explicitly' );
+my ( $stderr_fh, $stderr_path ) = tempfile();
+print {$stderr_fh} "native child error\n";
+close $stderr_fh or die "close stderr diagnostic fixture: $!";
+like( _startup_failure_diagnostics( $diagnostic_path, $stderr_path ),
+    qr/child stdout log:\n\[complete log \Q$diagnostic_path\E\].*child stderr log:\n\[complete log \Q$stderr_path\E\]\nnative child error\n\z/s,
+    'startup diagnostics format both child streams for an explicit TAP diagnostic' );
+unlink $diagnostic_path or die "remove diagnostic fixture: $!";
+unlink $stderr_path or die "remove stderr diagnostic fixture: $!";
+
+ok( !_command_available( 'openssl', $home ),
+    'TLS prerequisite lookup detects a PATH directory without openssl' );
+
+my ( $w, $web, $other ) = distinct_ports(3);
+my $alien = IO::Socket::INET->new( LocalAddr => '127.0.0.1', LocalPort => $other, Listen => 4, Proto => 'tcp' )
+  or die "alien service: $!";
+ok( $alien, "premise: alien localhost service really bound $other, distinct from web $web and ws $w" );
+start_with( websocket_port => $w, port => $web );
+my $H = "Host: 127.0.0.1:$w";
+
+# Own roads stand
+cell( 101, 'own Origin serving port', $H, "Origin: http://127.0.0.1:$web" );
+cell( 101, 'own alias localhost', $H, "Origin: http://localhost:$web" );
+cell( 101, 'own https SSL same public port', $H, "Origin: https://localhost:$web" );
+cell( 101, 'own SAN', $H, "Origin: http://dash729.local:$web" );
+cell( 101, 'own IPv6 [::1] serving port', $H, "Origin: http://[::1]:$web" );
+cell( 101, 'own Referer', $H, "Referer: http://localhost:$web/page" );
+cell( 101, 'own loopback 127.0.0.2', $H, "Origin: http://127.0.0.2:$web" );
+cell( 101, 'non-browser neither header', $H );
+cell( 101, 'Host no explicit port, no Host-port judge', 'Host: 127.0.0.1', "Origin: http://127.0.0.1:$web" );
+cell( 101, 'Host alias explicit listener port', "Host: localhost:$w", "Origin: http://localhost:$web" );
+cell( 101, 'Host with trailing optional space is accepted', "Host: 127.0.0.1:$w  ", "Origin: http://127.0.0.1:$web" );
+cell( 101, 'Host with trailing optional tab is accepted', "Host: 127.0.0.1:$w\t", "Origin: http://127.0.0.1:$web" );
+
+# Cross-port class, whole
+cell( 403, 'cross Origin alien service', $H, "Origin: http://localhost:$other" );
+cell( 403, 'cross Origin 127.0.0.1 alien', $H, "Origin: http://127.0.0.1:$other" );
+cell( 403, 'cross Referer alien', $H, "Referer: http://localhost:$other/page" );
+cell( 403, 'cross https alien', $H, "Origin: https://localhost:$other" );
+cell( 403, 'cross IPv6 [::1] alien, bracket port judged', $H, "Origin: http://[::1]:$other" );
+cell( 403, 'cross SAN alien', $H, "Origin: http://dash729.local:$other" );
+cell( 403, 'cross no-port http effective 80', $H, 'Origin: http://localhost' );
+cell( 403, 'cross no-port https effective 443', $H, 'Origin: https://localhost' );
+cell( 403, 'malformed over-range 99999', $H, 'Origin: http://localhost:99999' );
+cell( 403, 'malformed abc', $H, 'Origin: http://localhost:abc' );
+cell( 403, 'port zero', $H, 'Origin: http://localhost:0' );
+cell( 403, 'equality road removed: Origin authority equals Host whole at listener port', $H, "Origin: http://127.0.0.1:$w" );
+cell( 403, 'equality alias spelling at listener port', "Host: localhost:$w", "Origin: http://localhost:$w" );
+cell( 403, 'Referer at listener port', $H, "Referer: http://127.0.0.1:$w/page" );
+cell( 403, 'foreign bare', $H, 'Origin: https://evil.example.com' );
+cell( 403, 'foreign on serving port', $H, "Origin: http://evil.example.com:$web" );
+cell( 403, 'null Origin', $H, 'Origin: null' );
+cell( 403, 'userinfo', $H, "Origin: http://x\@localhost:$web" );
+cell( 403, 'whitespace in authority', $H, "Origin: http://local host:$web" );
+cell( 403, 'LAN Origin not widened', $H, "Origin: http://192.168.1.50:$web" );
+cell( 403, 'Origin wins: cross Origin beside own Referer', $H, "Origin: http://localhost:$other", "Referer: http://localhost:$web/" );
+
+# Host judged
+cell( 403, 'foreign Host', 'Host: evil.example.com', "Origin: http://127.0.0.1:$web" );
+cell( 403, 'LAN Host not widened', "Host: 192.168.1.50:$w", "Origin: http://127.0.0.1:$web" );
+cell( 403, 'explicit Host port is alien, not bound listener', "Host: localhost:$other", "Origin: http://127.0.0.1:$web" );
+cell( 403, 'explicit Host port is serving port, not listener', "Host: 127.0.0.1:$web", "Origin: http://127.0.0.1:$web" );
+cell( 403, 'explicit Host port malformed', 'Host: localhost:abc', "Origin: http://127.0.0.1:$web" );
+cell( 403, 'explicit Host port over-range', 'Host: localhost:99999', "Origin: http://127.0.0.1:$web" );
+cell( 403, 'duplicate Host cannot hide an alien port',
+    "Host: localhost:$other", "Host: localhost:$w", "Origin: http://localhost:$web" );
+cell( 403, 'duplicate Origin cannot hide a cross-port source',
+    $H, "Origin: http://localhost:$other", "Origin: http://localhost:$web" );
+cell( 403, 'duplicate Referer cannot hide a cross-port source',
+    $H, "Referer: http://localhost:$other/page", "Referer: http://localhost:$web/page" );
+cell( 403, 'wrong Host port refused even non-browser', "Host: localhost:$other" );
+
+# Absent/empty Host: option (a), source still judged in full
+cell( 101, 'absent Host own', "Origin: http://127.0.0.1:$web" );
+cell( 403, 'absent Host cross', "Origin: http://localhost:$other" );
+cell( 403, 'absent Host foreign', 'Origin: https://evil.example.com' );
+cell( 101, 'absent Host non-browser' );
+cell( 101, 'empty Host own', 'Host:', "Origin: http://127.0.0.1:$web" );
+cell( 403, 'empty Host cross', 'Host: ', "Origin: http://localhost:$other" );
+cell( 101, 'empty Host non-browser', 'Host:' );
+
+# Serving port truth: RuntimeManager sets the actual port in
+# DEVELOPER_DASHBOARD_WEB_PORT before the companion starts
+# (foreground and background), config can be stale under --port.
+my ($actual);
+for my $try ( 1 .. 200 ) {
+    my ($c) = distinct_ports(1);
+    next if $c == $w || $c == $web || $c == $other;
+    $actual = $c; last;
+}
+BAIL_OUT('no distinct actual port in 200 tries') if !$actual;
+$ENV{DEVELOPER_DASHBOARD_WEB_PORT} = $actual;
+start_with( websocket_port => $w, port => $web );
+cell( 101, 'overridden actual port: own page connects', $H, "Origin: http://127.0.0.1:$actual" );
+cell( 403, 'overridden actual port: stale config port refused', $H, "Origin: http://127.0.0.1:$web" );
+cell( 403, 'overridden actual port: alien still refused', $H, "Origin: http://localhost:$other" );
+$ENV{DEVELOPER_DASHBOARD_WEB_PORT} = 'not-a-port';
+start_with( websocket_port => $w, port => $web );
+cell( 101, 'invalid env falls back to config, own connects', $H, "Origin: http://127.0.0.1:$web" );
+cell( 403, 'invalid env fallback still port-judged', $H, "Origin: http://localhost:$other" );
+for my $bad ( 99999, 0 ) {
+    $ENV{DEVELOPER_DASHBOARD_WEB_PORT} = $bad;
+    start_with( websocket_port => $w, port => $web );
+    cell( 101, "numeric invalid env $bad falls back to config", $H, "Origin: http://127.0.0.1:$web" );
+    cell( 403, "numeric invalid env $bad fallback still judged", $H, "Origin: http://localhost:$other" );
+}
+delete $ENV{DEVELOPER_DASHBOARD_WEB_PORT};
+
+# No valid serving port: loud refusal, never port-blind
+start_with( websocket_port => $w, port => 99999 );
+my $cause = cell( 403, 'no valid serving port: present browser source refused', $H, "Origin: http://127.0.0.1:$web" );
+like( $cause, qr/port/i, 'no valid serving port refusal names the port loudly' );
+cell( 101, 'no valid serving port: non-browser unchanged', $H );
+start_with( websocket_port => $w, port => 0 );
+cell( 403, 'config port 0: present browser source refused', $H, "Origin: http://127.0.0.1:$web" );
+cell( 101, 'config port 0: non-browser unchanged', $H );
+
+# Scheme defaults, really-serving 80/443 shape without binding
+# privileged ports: the serving number in state is 80 or 443.
+start_with( websocket_port => $w, port => 80 );
+cell( 101, 'serving 80: http no-port connects', $H, 'Origin: http://localhost' );
+cell( 101, 'serving 80: explicit 80 connects', $H, 'Origin: http://localhost:80' );
+cell( 403, 'serving 80: https no-port is 443, refused', $H, 'Origin: https://localhost' );
+cell( 403, 'serving 80: alien refused', $H, "Origin: http://localhost:$other" );
+start_with( websocket_port => $w, port => 443 );
+cell( 101, 'serving 443: https no-port connects', $H, 'Origin: https://localhost' );
+cell( 403, 'serving 443: http no-port is 80, refused', $H, 'Origin: http://localhost' );
+
+# Same number on different addresses: trusted name plus serving
+# port passes it, equality adds nothing.
+start_with( websocket_port => $w, port => $w );
+cell( 101, 'serving equals listener number: own source passes by serving port', $H, "Origin: http://127.0.0.1:$w" );
+cell( 403, 'serving equals listener number: alien still refused', $H, "Origin: http://localhost:$other" );
+
+# Real --port road through RuntimeManager (Sana fault 1): a
+# background start whose requested port differs from config.
+# Whatever plumbing carries the actual port (env today, an
+# explicit argument tomorrow, 595 companion later) is judged
+# here, not an in-process env set by the test.
+eval { $server->stop }; $server = undef;
+{
+    require Developer::Dashboard::RuntimeManager;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::Collector;
+    require Developer::Dashboard::CollectorRunner;
+    require Developer::Dashboard::IndicatorStore;
+    require File::Spec; require FindBin;
+    my ( $rws, $ractual );
+    for my $try ( 1 .. 200 ) {
+        my @c = distinct_ports(2);
+        next if grep { $_ == $w || $_ == $web || $_ == $other || $_ == $actual } @c;
+        ( $rws, $ractual ) = @c; last;
+    }
+    BAIL_OUT('no distinct real-road ports in 200 tries') if !$rws;
+    Local::WebSocketProbe::set_web_config( $config,
+        { host => '127.0.0.1', port => $web, websocket_port => $rws,
+          ssl_subject_alt_names => ['dash729.local'] } );
+    is( $config->web_settings->{port}, $web, "premise: config port $web stale beside requested $ractual" );
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $runtime = Developer::Dashboard::RuntimeManager->new(
+        app_builder => sub { die "background path never builds in parent\n" },
+        config => $config, files => $files, paths => $paths,
+        runner => Developer::Dashboard::CollectorRunner->new(
+            collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+            files => $files, paths => $paths,
+            indicators => Developer::Dashboard::IndicatorStore->new( paths => $paths ) ) );
+    local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->rel2abs('lib');
+    delete $ENV{DEVELOPER_DASHBOARD_WEB_PORT};
+    my $pid = eval { $runtime->start_web( host => '127.0.0.1', port => $ractual, workers => 1 ) };
+    my $err = $@;
+    if ( !$pid ) {
+        my $log = $files->dashboard_log;
+        diag _startup_failure_diagnostics( $log, "$log.stderr" );
+        BAIL_OUT("real --port serve did not start: $err");
+    }
+    ok( $pid, "premise: RuntimeManager serve running on requested $ractual" );
+    $ws = $rws;
+    my $RH = "Host: 127.0.0.1:$rws";
+    cell( 101, 'real --port: own page connects', $RH, "Origin: http://127.0.0.1:$ractual" );
+    cell( 403, 'real --port: stale config port refused', $RH, "Origin: http://127.0.0.1:$web" );
+    cell( 403, 'real --port: alien refused', $RH, "Origin: http://localhost:$other" );
+    eval { $runtime->stop_web };
+
+    SKIP: {
+    skip 'OpenSSL executable is required for certificate integration checks', 7
+      if !_command_available('openssl');
+    my ($ssl_actual) = distinct_ports(1);
+    BAIL_OUT('SSL serving port collides with a ticket test port')
+      if $ssl_actual == $rws || $ssl_actual == $web || $ssl_actual == $other;
+    my $ssl_pid = eval {
+        $runtime->start_web(
+            host => '127.0.0.1', port => $ssl_actual, workers => 1, ssl => 1,
+        );
+    };
+    my $ssl_error = $@;
+    BAIL_OUT("real SSL front-proxy did not start on $ssl_actual: $ssl_error") if !$ssl_pid;
+    ok( $ssl_pid, "premise: SSL RuntimeManager serve running on public port $ssl_actual" );
+    $ws = $rws;
+    my $tls = IO::Socket::SSL->new(
+        PeerAddr        => '127.0.0.1',
+        PeerPort        => $ssl_actual,
+        SSL_verify_mode => 0,
+        Timeout         => 5,
+    );
+    ok( $tls, 'real SSL front-proxy accepts TLS on its public serving port' )
+      or BAIL_OUT("HTTPS front-proxy TLS handshake failed: " . IO::Socket::SSL::errstr());
+    close $tls;
+    cell( 101, 'real SSL --port: own https page connects', $RH, "Origin: https://127.0.0.1:$ssl_actual" );
+    cell( 403, 'real SSL --port: stale config port refused', $RH, "Origin: https://127.0.0.1:$web" );
+    cell( 403, 'real SSL --port: alien refused', $RH, "Origin: https://localhost:$other" );
+    eval { $runtime->stop_web };
+    }
+}
+
+eval { $server->stop } if $server;
+my $test_process_wait_status = $?;
+is( $test_process_wait_status, 0,
+    'test cleanup leaves no stale child wait status for the test runner' );
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1262-issue729-ws-serving-port.t - WebSocket handshake serving-port judge
+
+=head1 PURPOSE
+
+Prove the handshake judges a browser source by trusted name and
+the actual serving web port, on the real RuntimeManager road too.
+
+=head1 WHY IT EXISTS
+
+A page on any other localhost service upgraded at 101 and a
+loopback peer reaches cmd subscriptions with no session; the
+web layer already refused those sources, the handshake did not.
+
+=head1 SYNOPSIS
+
+    prove -j 10 -Iblib/lib -Iblib/arch -lv t/1262-issue729-ws-serving-port.t
+
+=head1 DESCRIPTION
+
+Issue 729. The handshake judged a browser source by trusted name
+only, so a page on any other localhost service upgraded at 101;
+a loopback peer is exempt for every subscription kind including
+cmd, so that reached command subscriptions with no session.
+These pins hold the ruled contract: one explicit actual serving
+web port in handshake state (overridden actual before stale
+config, no valid port a loud refusal), the Host-equality bypass
+removed, absent or empty Host skipping the Host check only, an
+explicit Host port naming the bound listener, scheme defaults
+80 and 443, LAN not widened. Real upgrades, distinct ports
+asserted, duplicate Host/Origin/Referer rejected before a trusted
+last value can hide a hostile one, skips are never passes.
+
+=head1 WHEN TO USE
+
+When changing the WebSocket handshake trust checks, the serving
+port plumbing, or the 595 companion boundary, whose composed
+delta must prove this judge still stands.
+
+=head1 HOW TO USE
+
+Run from the repository root after building the local library. Run
+beside the 630 port-aware alias pins; this ticket's gate also names
+t/1048-websocket-handshake-trust.t.
+
+=head1 WHAT USES IT
+
+The WebSocket handshake implementation and RuntimeManager consume the
+behaviour pinned here. The test itself uses Local::WebSocketProbe and
+starts isolated WebSocket listeners and RuntimeManager web services.
+
+=head1 EXAMPLES
+
+A cross-port Origin with no Host at all is refused 403 by name. The
+dashboard's own page on an overridden public port upgrades, while the
+stale configured port is refused. Duplicate Host, Origin and Referer
+headers are refused even if their last values look trusted. The SSL
+front-proxy serves HTTPS on its public port and the matching HTTPS
+Origin upgrades through the WebSocket companion.
+
+=head2 Internal test helpers
+
+=over 4
+
+=item C<distinct_ports($count)>
+
+Gets the requested number of distinct available TCP port numbers, excluding
+the HTTP and HTTPS defaults. It fails the test with C<BAIL_OUT> if the bounded
+search cannot find enough ports. The argument is the requested count; the
+return value is the list of selected port numbers.
+
+=item C<start_with(%web_settings)>
+
+Writes isolated web settings and starts the WebSocket listener for the test.
+The arguments are the web setting key/value pairs, including listener and
+serving ports. It returns no value and bails out with the startup error if the
+listener cannot bind.
+
+=item C<hs(@header_lines)>
+
+Opens a real TCP connection and sends a WebSocket handshake with the supplied
+header lines. It returns the HTTP status and named refusal text, or a
+connection-failure status when the listener cannot be reached.
+
+=item C<cell($status, $name, @header_lines)>
+
+Runs one handshake assertion. The arguments are the expected HTTP status, a
+descriptive test name, and request header lines. It returns the refusal cause
+and adds a named-refusal assertion for expected 403 responses.
+
+=item C<_command_available($name)>
+
+Checks PATH for one executable, adding the Windows executable suffix and
+using the platform's executable rule. The first argument is a basename; an
+optional list of PATH directories supports deterministic lookup tests. With
+no directory list, the helper uses the process PATH. The return value is true
+when an executable is found and false otherwise.
+
+=item C<_diagnostic_log_tail($path, $limit)>
+
+Reads at most the final C<$limit> bytes from a startup log and labels the
+result with its path. The arguments are a log path and a positive byte limit.
+It returns the labelled tail or an explicit unavailable reason if the file
+cannot be opened, sized, sought, read, or closed. This keeps startup failure
+reports useful while bounding their size.
+
+=item C<_startup_failure_diagnostics($stdout_path, $stderr_path)>
+
+Builds labelled diagnostics for both child streams from their paths. It uses
+the same fixed 8 KB tail bound for each stream and returns the combined text
+for C<diag> before the startup failure is reported with C<BAIL_OUT>.
+
+=item C<_run_child_command(@command)>
+
+Runs the executable and arguments in list form under C<Capture::Tiny> and
+returns standard output, standard error, and the raw C<system> wait status.
+The raw status preserves signal deaths and command-launch failures instead of
+turning them into a successful zero exit code.
+
+=item C<_child_socket_load()>
+
+Runs the current interpreter as a child with one C<-I> argument for every
+filesystem path in the parent C<@INC>, matching dashboard detached process
+launches. It loads C<Socket> and returns the child's standard output, standard
+error, and raw C<system> wait status, preserving signal termination and spawn
+failure. The output identifies both the Perl module and the loaded native XS
+library so the test can catch a split module and bootstrap path before
+starting the server.
+
+=item C<_child_dashboard_auth_load()>
+
+Re-executes the current interpreter with the dashboard helper's early imports
+and Perl library bootstrap, then loads C<Developer::Dashboard::Auth>. It takes
+no arguments and returns the child's standard output, standard error, and raw
+C<system> wait status. The output reports the interpreter, Socket module path,
+and loaded native XS library paths so a standalone Socket probe cannot hide a
+helper startup load-order failure. The report check accepts interpreter paths
+that contain spaces.
+
+=back
+
+=head1 EXPECTED STATE
+
+The ticket-specific thread-capable Linux test run passes every named
+cell without skips. A threadless Perl skips this file by name because
+the real serving loop requires interpreter threads; that skip remains
+unjudged and is not a pass.
+
+=cut

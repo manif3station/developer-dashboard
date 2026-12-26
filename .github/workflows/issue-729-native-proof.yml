@@ -1,0 +1,142 @@
+name: Issue 729 native proof
+
+on:
+  pull_request:
+    branches: [revolution]
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths:
+      - '.github/workflows/issue-729-native-proof.yml'
+      - 'lib/Developer/Dashboard/RuntimeManager.pm'
+      - 'lib/Developer/Dashboard/Web/App.pm'
+      - 'lib/Developer/Dashboard/Web/Source.pm'
+      - 'lib/Developer/Dashboard/WebSocket.pm'
+      - 't/1048-websocket-handshake-trust.t'
+      - 't/1214-issue630-port-aware-alias.t'
+      - 't/1262-issue729-ws-serving-port.t'
+      - 't/1263-issue729-native-proof-workflow.t'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-729-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-proof:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.ref == 'codex/issue-729'
+    name: Issue 729 - ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux AMD64
+            runner: ubuntu-24.04
+            arch: X64
+          - name: Linux ARM64
+            runner: ubuntu-24.04-arm
+            arch: ARM64
+          - name: macOS ARM64
+            runner: macos-15
+            arch: ARM64
+          - name: Windows AMD64
+            runner: windows-2025
+            arch: X64
+
+    steps:
+      - name: Check out the PR source branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Verify native runner architecture
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          if [[ "$RUNNER_ARCH" != "$EXPECTED_ARCH" ]]; then
+            printf 'Expected native architecture %s, got %s\n' "$EXPECTED_ARCH" "$RUNNER_ARCH" >&2
+            exit 1
+          fi
+          printf 'Verified native runner architecture: %s\n' "$RUNNER_ARCH"
+
+      - name: Set up threaded Perl and dependencies on Unix
+        if: runner.os != 'Windows'
+        uses: shogo82148/actions-setup-perl@731a1cc491e84727c03a267e9450d079595b6bf3 # v1
+        with:
+          perl-version: '5.40'
+          multi-thread: true
+          enable-modules-cache: false
+          install-modules-with: cpanm
+          install-modules-args: --with-develop --with-configure
+
+      - name: Install dependencies on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PERL_MM_USE_DEFAULT: '1'
+        run: |
+          perl -V
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $expatInclude = Join-Path $strawberryRoot 'c\include'
+          $expatLibrary = Join-Path $strawberryRoot 'c\lib'
+          $expatHeader = Join-Path $expatInclude 'expat.h'
+          if (-not (Test-Path $expatHeader)) { throw "Strawberry Expat header not found: $expatHeader" }
+          if (-not (Test-Path $expatLibrary -PathType Container)) { throw "Strawberry Expat library directory not found: $expatLibrary" }
+          $env:EXPATINCPATH = $expatInclude
+          $env:EXPATLIBPATH = $expatLibrary
+          $env:PATH = (Join-Path $strawberryRoot 'c\bin') + ';' + $env:PATH
+          if (-not (Get-Command cpanm -ErrorAction SilentlyContinue)) {
+            cpan App::cpanminus
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to install cpanm with the runner Perl' }
+          }
+          if (-not (Get-Command cpanm -ErrorAction SilentlyContinue)) {
+            throw 'cpanm is unavailable from the runner Perl'
+          }
+          cpanm --verbose --installdeps --notest .
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to install declared dependencies with native Strawberry Perl' }
+
+      - name: Verify threaded Perl and build XS on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          perl -MConfig -e 'die "threaded Perl required\n" unless $Config::Config{useithreads}; print "threaded Perl verified\n"'
+          perl Makefile.PL
+          make -j 10
+
+      - name: Verify threaded Perl and build XS on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          perl -MConfig -e 'die "threaded Perl required\n" unless $Config::Config{useithreads}; print "threaded Perl verified\n"'
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $perlRoot = Split-Path $perlBin -Parent
+          $siteLib = Join-Path $perlRoot 'site\lib'
+          $env:PERL5LIB = $siteLib + ';' + $env:PERL5LIB
+          $env:PERL5OPT = "-I$siteLib -MSocket" + ' ' + $env:PERL5OPT
+          "PERL5LIB=$env:PERL5LIB" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PERL5OPT=$env:PERL5OPT" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          perl -MSocket -e 'print "$Socket::VERSION $INC{q{Socket.pm}}\n"; exit($Socket::VERSION < 2.041 ? 1 : 0)'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows focused tests require installed Strawberry Socket 2.041 or newer' }
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $strawberryBin = Join-Path $strawberryRoot 'c\bin'
+          $env:PATH = $strawberryBin + ';' + $env:PATH
+          $gccPath = (Get-Command gcc).Source
+          if (-not $gccPath.StartsWith($strawberryBin, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Expected Strawberry GCC under $strawberryBin, resolved $gccPath"
+          }
+          $gmakePath = (Get-Command gmake).Source
+          if (-not $gmakePath.StartsWith($strawberryBin, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Expected Strawberry gmake under $strawberryBin, resolved $gmakePath"
+          }
+          perl Makefile.PL
+          if ($LASTEXITCODE -ne 0) { throw 'Makefile.PL failed on native Strawberry Perl' }
+          gmake -j 10
+          if ($LASTEXITCODE -ne 0) { throw 'Native Strawberry gmake failed to build XS' }
+
+      - name: Run the Issue 729 handshake pin
+        run: prove -j 10 -b -lv t/1262-issue729-ws-serving-port.t

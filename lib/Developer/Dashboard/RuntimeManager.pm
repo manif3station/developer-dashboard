@@ -191,7 +191,7 @@ sub start_web {
         # a later stop proves it instead of guessing from a
         # title. Best effort beside the serve itself.
         eval { $self->{files}->write( 'web_pid', "$$\n" ); 1; };
-        $self->_start_websocket_companion;
+        $self->_start_websocket_companion($port);
         my $result    = eval { $server->run };
         my $run_error = $@;
         $self->_stop_companion_before_web_end;
@@ -231,21 +231,26 @@ sub start_web {
     );
 }
 
-# _start_websocket_companion()
+# _start_websocket_companion($serving_port)
 # Starts the item 80 WebSocket server (Developer::Dashboard::WebSocket)
 # alongside the foreground web service, so the websocket lifecycle
 # follows the web: it starts with the web, on the web settings'
-# websocket port, and its listener is released when the web stops.
+# websocket port, and its listener is released when the web stops. The
+# actual public serving port is passed explicitly so an overridden --port
+# and an SSL front-proxy use the same value for handshake source checks.
 # A companion that cannot start is reported as a warning and never
 # fails the web start itself.
-# Input: none.
+# Input: actual public serving port selected by start_web.
 # Output: true when the companion is running, false when it is not.
 sub _start_websocket_companion {
-    my ($self) = @_;
+    my ( $self, $serving_port ) = @_;
     return 1 if $self->{websocket_server};
     my $started = eval {
         require Developer::Dashboard::WebSocket;
-        my $server = Developer::Dashboard::WebSocket->new( paths => $self->{paths} );
+        my $server = Developer::Dashboard::WebSocket->new(
+            paths        => $self->{paths},
+            serving_port => $serving_port,
+        );
         # Issue 343, arm one: register this process's
         # companion teardown as the web server's close hook,
         # so a signal-driven close of the serve - whose
