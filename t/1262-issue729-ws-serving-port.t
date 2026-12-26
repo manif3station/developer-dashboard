@@ -168,11 +168,25 @@ sub _startup_failure_diagnostics {
       . "\nchild stderr log:\n" . _diagnostic_log_tail( $stderr_path, 8192 );
 }
 
+# _run_child_command(@command)
+# Runs a child command under Capture::Tiny and reports its full wait status.
+# Input: executable followed by its argument list.
+# Output: stdout, stderr, and the raw system wait status.
+sub _run_child_command {
+    my (@command) = @_;
+    die "child command is empty\n" if !@command || !defined $command[0] || $command[0] eq '';
+    my ( $stdout, $stderr, $exit ) = capture {
+        system { $command[0] } @command;
+        return $?;
+    };
+    return ( $stdout, $stderr, $exit );
+}
+
 # _child_socket_load()
 # Re-executes Perl with the same literal -I path list used by dashboard child
 # launches, then loads Socket and reports its Perl and native XS paths.
 # Input: none; reads the current interpreter's @INC.
-# Output: stdout, stderr, and numeric child exit code.
+# Output: stdout, stderr, and raw system wait status.
 sub _child_socket_load {
     my @include_args = map { '-I' . File::Spec->rel2abs($_) }
       grep { defined && !ref && length } @INC;
@@ -186,10 +200,7 @@ print join( ' ', $Socket::VERSION, $INC{'Socket.pm'},
     grep { /Socket/ } @DynaLoader::dl_shared_objects ), "\n";
 CHILD_PERL
     close $child_fh or die "close Socket child probe: $!";
-    my ( $stdout, $stderr, $exit ) = capture {
-        system {$^X} $^X, @include_args, $child_path;
-        return $? >> 8;
-    };
+    my ( $stdout, $stderr, $exit ) = _run_child_command( $^X, @include_args, $child_path );
     unlink $child_path or die "remove Socket child probe: $!";
     return ( $stdout, $stderr, $exit );
 }
@@ -199,7 +210,7 @@ CHILD_PERL
 # PERL5LIB bootstrap, then loads Auth and reports the resolved Socket module
 # and native XS library paths.
 # Input: none; reads the current interpreter's @INC and checkout lib path.
-# Output: stdout, stderr, and numeric child exit code.
+# Output: stdout, stderr, and raw system wait status.
 sub _child_dashboard_auth_load {
     my @include_args = map { '-I' . File::Spec->rel2abs($_) }
       grep { defined && !ref && length } @INC;
@@ -228,10 +239,7 @@ print join( ' ', 'perl=' . $^X, 'Socket=' . $Socket::VERSION,
 CHILD_PERL
     close $child_fh or die "close dashboard Auth child probe: $!";
     local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->rel2abs('lib');
-    my ( $stdout, $stderr, $exit ) = capture {
-        system {$^X} $^X, @include_args, $child_path;
-        return $? >> 8;
-    };
+    my ( $stdout, $stderr, $exit ) = _run_child_command( $^X, @include_args, $child_path );
     unlink $child_path or die "remove dashboard Auth child probe: $!";
     return ( $stdout, $stderr, $exit );
 }
@@ -246,11 +254,20 @@ diag("re-exec Socket stderr: $socket_child_err") if $socket_child_exit != 0;
 my ( $auth_child_out, $auth_child_err, $auth_child_exit ) = _child_dashboard_auth_load();
 is( $auth_child_exit, 0,
     'a re-exec child loads Auth after the dashboard helper Perl bootstrap' );
-like( $auth_child_out, qr/perl=\S+\s+Socket=\d+\.\d+\s+Socket\.pm=.*Socket\.xs=.*PERL5LIB=.*PERL5OPT=/s,
+my $auth_child_report = qr/perl=.+?\s+Socket=\d+\.\d+\s+Socket\.pm=.*Socket\.xs=.*PERL5LIB=.*PERL5OPT=/s;
+like( $auth_child_out, $auth_child_report,
     'helper-bootstrap child reports interpreter, Socket.pm and native XS paths' );
+like( 'perl=C:\\Program Files\\Perl\\bin\\perl.exe Socket=2.041 Socket.pm=Socket.pm Socket.xs=Socket.xs PERL5LIB= PERL5OPT=',
+    $auth_child_report, 'helper-bootstrap child report accepts interpreter paths with spaces' );
 diag("re-exec Socket load: $socket_child_out") if $socket_child_exit == 0;
 diag("helper-bootstrap Socket load: $auth_child_out") if $auth_child_exit == 0;
 diag("helper-bootstrap Socket child stderr: $auth_child_err") if $auth_child_exit != 0;
+
+SKIP: {
+    skip 'native signal termination is unavailable on Windows', 1 if $^O eq 'MSWin32';
+    my ( undef, undef, $signal_exit ) = _run_child_command( $^X, '-e', 'kill 9, $$' );
+    isnt( $signal_exit, 0, 'a child terminated by signal has a nonzero captured wait status' );
+}
 
 my ( $diagnostic_fh, $diagnostic_path ) = tempfile();
 binmode $diagnostic_fh;
@@ -593,23 +610,32 @@ Builds labelled diagnostics for both child streams from their paths. It uses
 the same fixed 8 KB tail bound for each stream and returns the combined text
 for C<diag> before the startup failure is reported with C<BAIL_OUT>.
 
+=item C<_run_child_command(@command)>
+
+Runs the executable and arguments in list form under C<Capture::Tiny> and
+returns standard output, standard error, and the raw C<system> wait status.
+The raw status preserves signal deaths and command-launch failures instead of
+turning them into a successful zero exit code.
+
 =item C<_child_socket_load()>
 
 Runs the current interpreter as a child with one C<-I> argument for every
 filesystem path in the parent C<@INC>, matching dashboard detached process
 launches. It loads C<Socket> and returns the child's standard output, standard
-error, and exit code. The output identifies both the Perl module and the
-loaded native XS library so the test can catch a split module and bootstrap
-path before starting the server.
+error, and raw C<system> wait status, preserving signal termination and spawn
+failure. The output identifies both the Perl module and the loaded native XS
+library so the test can catch a split module and bootstrap path before
+starting the server.
 
 =item C<_child_dashboard_auth_load()>
 
 Re-executes the current interpreter with the dashboard helper's early imports
 and Perl library bootstrap, then loads C<Developer::Dashboard::Auth>. It takes
-no arguments and returns the child's standard output, standard error, and exit
-code. The output reports the interpreter, Socket module path, and loaded native
-XS library paths so a standalone Socket probe cannot hide a helper startup
-load-order failure.
+no arguments and returns the child's standard output, standard error, and raw
+C<system> wait status. The output reports the interpreter, Socket module path,
+and loaded native XS library paths so a standalone Socket probe cannot hide a
+helper startup load-order failure. The report check accepts interpreter paths
+that contain spaces.
 
 =back
 
