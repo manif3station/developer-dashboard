@@ -6706,6 +6706,8 @@ sub _prompt_summary {
 # Builds the `/system/status` payload from the indicator store.
 # Invalidates cached prompt text whenever synchronization changes configured or
 # persisted indicator data, including when the status route synchronizes first.
+# A changed collector projection also invalidates both response caches even when
+# an empty sync reports unchanged against its previous indicator signature.
 # Input: optional scalar reference receiving the sync freshness result, and an
 #        optional boolean that allows a caller with a validated cached response
 #        to skip building an identical payload. A validated config snapshot
@@ -6747,6 +6749,10 @@ sub _page_status_payload {
         else {
             $collector_jobs_signature = json_encode($collectors);
         }
+        my $previous_collector_projection = $self->{_collector_projection_signature};
+        my $collector_projection_changed = !defined $previous_collector_projection
+          || $previous_collector_projection ne $collector_jobs_signature;
+        $self->{_collector_projection_signature} = $collector_jobs_signature;
         my $sync = $indicators->sync_collectors(
             $collectors,
             return_indicators            => 1,
@@ -6758,6 +6764,11 @@ sub _page_status_payload {
             my $sync_unchanged = $sync->{unchanged} ? 1 : 0;
             $$unchanged_ref = $sync_unchanged if ref($unchanged_ref) eq 'SCALAR';
             delete $self->{_prompt_summary_cache} if !$sync_unchanged;
+        }
+        if ($collector_projection_changed) {
+            $$unchanged_ref = 0 if ref($unchanged_ref) eq 'SCALAR';
+            delete $self->{_status_body_json_cache};
+            delete $self->{_prompt_summary_cache};
         }
         $inventory = $sync->{indicators} if ref($sync) eq 'HASH' && ref($sync->{indicators}) eq 'ARRAY';
         # Issue 548: no indicator collector configured is a

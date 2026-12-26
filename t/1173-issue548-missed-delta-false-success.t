@@ -7,7 +7,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use FindBin qw($Bin);
 use IO::Select ();
-use JSON::PP   ();
+use JSON::XS   ();
 use Test::More;
 use Time::HiRes ();
 
@@ -181,6 +181,7 @@ my @jobs = map {
         indicator => { name => $_, icon => 'R', priority => 1 },
     }
 } qw(alpha beta);
+my %test_collector_names = map { $_ => 1 } qw(alpha beta);
 $config->save_global( { %{ $config->load_global }, collectors => \@jobs } );
 Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
 Developer::Dashboard::Collector->new( paths => $paths )->write_job($_) for @jobs;
@@ -192,7 +193,11 @@ my $empty_calls = File::Spec->catfile( $home, 'issue548-empty-calls' );
 my $throw_flag = File::Spec->catfile( $home, 'issue548-throw-payload' );
 my $throw_calls = File::Spec->catfile( $home, 'issue548-throw-calls' );
 my $all_calls = File::Spec->catfile( $home, 'issue548-all-builder-calls' );
+my $collector_subscriptions = File::Spec->catfile( $home, 'issue548-collector-subscriptions' );
+my $collector_ticks = File::Spec->catfile( $home, 'issue548-collector-ticks' );
 my $real_builder = \&Developer::Dashboard::Web::App::_page_status_payload;
+my $real_route_subscription = \&Developer::Dashboard::WebSocket::_route_subscription;
+my $real_tick_collectors = \&Developer::Dashboard::WebSocket::_tick_collectors;
 {
     no warnings 'redefine';
     *Developer::Dashboard::Web::App::_page_status_payload = sub {
@@ -206,6 +211,33 @@ my $real_builder = \&Developer::Dashboard::Web::App::_page_status_payload;
             return { array => [], hash => {}, status => {} };
         }
         return $real_builder->(@_);
+    };
+    *Developer::Dashboard::WebSocket::_route_subscription = sub {
+        my ( $cfg, $state, $client, $raw, @rest ) = @_;
+        my $result = $real_route_subscription->(@_);
+        if ( defined $raw && $raw eq 'ws:collectors'
+            && ref( $client->{subs} ) eq 'HASH'
+            && $client->{subs}{'ws:collectors'} )
+        {
+            open my $fh, '>>', $collector_subscriptions
+              or die "cannot mark issue548 collectors subscription: $!";
+            print {$fh} "x\n";
+            close $fh or die "cannot close issue548 subscription marker: $!";
+        }
+        return $result;
+    };
+    *Developer::Dashboard::WebSocket::_tick_collectors = sub {
+        my ( $cfg, $state, $producer ) = @_;
+        my $now = time();
+        my $will_tick = !defined $producer->{last_check}
+          || $producer->{last_check} != $now;
+        if ($will_tick) {
+            open my $fh, '>>', $collector_ticks
+              or die "cannot mark issue548 collectors tick: $!";
+            print {$fh} "x\n";
+            close $fh or die "cannot close issue548 tick marker: $!";
+        }
+        return $real_tick_collectors->(@_);
     };
 }
 
@@ -241,7 +273,7 @@ my $server = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds
 my $started = eval { $server->start; 1 };
 ok( $started, 'the WebSocket server starts' ) or diag $@;
 
-my $JSON = JSON::PP->new->allow_nonref;
+my $JSON = JSON::XS->new->allow_nonref;
 
 # Frame collection under a HiRes deadline. The probe's own
 # collectors read integer time(), which cannot express the
@@ -330,7 +362,8 @@ sub carries_set {
     for my $env ( envelopes(@raw) ) {
         my $p = $env->{payload};
         next if ref $p ne 'HASH' || ref $p->{hash} ne 'HASH';
-        return 1 if join( ',', sort keys %{ $p->{hash} } ) eq $want;
+        my @observed = grep { $test_collector_names{$_} } keys %{ $p->{hash} };
+        return 1 if join( ',', sort @observed ) eq $want;
     }
     return 0;
 }
@@ -343,8 +376,13 @@ sub picture_rows {
     for my $env ( envelopes(@_) ) {
         my $p = $env->{payload};
         next if ref $p ne 'HASH';
-        if ( ref $p->{hash} eq 'HASH' ) { %rows = %{ $p->{hash} }; }
-        elsif ( defined $p->{prog} )    { $rows{ $p->{prog} } = $p; }
+        if ( ref $p->{hash} eq 'HASH' ) {
+            %rows = map { $_ => $p->{hash}{$_} }
+              grep { $test_collector_names{$_} } keys %{ $p->{hash} };
+        }
+        elsif ( defined $p->{prog} && $test_collector_names{ $p->{prog} } ) {
+            $rows{ $p->{prog} } = $p;
+        }
     }
     return \%rows;
 }
@@ -354,6 +392,21 @@ sub empty_call_count {
     local $/;
     my $text = <$fh>;
     return scalar( () = ( $text // '' ) =~ /x/g );
+}
+sub marker_count {
+    my ($file) = @_;
+    return 0 if !-e $file;
+    open my $fh, '<', $file or die "cannot read issue548 marker $file: $!";
+    local $/;
+    my $text = <$fh>;
+    close $fh or die "cannot close issue548 marker $file: $!";
+    return scalar( () = ( $text // '' ) =~ /x/g );
+}
+sub collector_subscription_count {
+    return marker_count($collector_subscriptions);
+}
+sub collector_tick_count {
+    return marker_count($collector_ticks);
 }
 sub all_call_count {
     return 0 if !-e $all_calls;
@@ -373,6 +426,7 @@ my %job_by = map { $_->{name} => $_ } @jobs;
 sub save_collectors {
     my (@names) = @_;
     for my $name (@names) {
+        $test_collector_names{$name} = 1;
         $job_by{$name} ||= {
             name => $name, command => q{perl -e "print 1"}, cwd => 'home',
             interval => 60, indicator => { name => $name, icon => 'R', priority => 1 },
@@ -545,12 +599,19 @@ SKIP: {
       or diag 'flagged builder calls in window: '
       . ( $late_calls_ticks - $late_calls_before );
     my $flag_at_subscribe = -e $empty_flag;
+    my $subscriptions_before = collector_subscription_count();
     Local::WebSocketProbe::ws_send_text( $late, 'ws:collectors' );
+    my $subscription_deadline = Time::HiRes::time() + 1.4;
+    while ( collector_subscription_count() <= $subscriptions_before
+        && Time::HiRes::time() < $subscription_deadline )
+    {
+        Time::HiRes::sleep(0.01);
+    }
     my @late_window = recv_frames( $late, 1.4 );
     push @a_late_window, recv_frames( $a, 0.2 );
     ok( $flag_at_subscribe && -e $empty_flag
-          && empty_call_count() > $late_calls_ticks,
-        'premise: the new tab subscribed while the builder stood flagged empty' );
+          && collector_subscription_count() > $subscriptions_before,
+        'premise: the server handled the new subscription while the builder stood flagged empty' );
     unlink $empty_flag;
     my $late_converged = sub {
         my $rows = picture_rows( @late_window, @_ );
@@ -594,6 +655,7 @@ SKIP: {
         $revert_not_target = $a_standing eq $ICON{$recovery}
           && $a_standing ne $ICON{$flip_target};
         my $flip_at = Time::HiRes::time();
+        my $ticks_before_flip = collector_tick_count();
         flip_alpha($flip_target);
         my @pre = recv_frames( $a, 0.02 );
         $revert_a_clean = !carries_alpha( $ICON{$flip_target}, @pre );
@@ -613,16 +675,18 @@ SKIP: {
         my $snapshot_at = Time::HiRes::time();
         flip_alpha($recovery);
         my $reverted_at = Time::HiRes::time();
+        my $ticks_during_transient = collector_tick_count() - $ticks_before_flip;
         $revert_timing = scalar(@snapshot)
           && int($flip_at) == int($subscribed_at)
           && int($flip_at) == int($snapshot_at)
           && int($flip_at) == int($reverted_at)
-          && $snapshot_at <= $reverted_at;
+          && $snapshot_at <= $reverted_at
+          && $ticks_during_transient == 0;
         push @revert_attempt_log,
-          sprintf 'attempt %d flip %.3f sub %.3f snap %.3f (%d frames) revert %.3f',
+          sprintf 'attempt %d flip %.3f sub %.3f snap %.3f (%d frames) revert %.3f ticks %d',
           $attempt, $flip_at - int($flip_at),
           $subscribed_at - int($flip_at), $snapshot_at - int($flip_at),
-          scalar(@snapshot), $reverted_at - int($flip_at);
+          scalar(@snapshot), $reverted_at - int($flip_at), $ticks_during_transient;
         if ( !$revert_timing ) {
             close $r;
             $a_standing = alpha_status_in( recv_frames( $a, 1.2 ) ) // $a_standing;
@@ -634,7 +698,7 @@ SKIP: {
         last;
     }
     ok( $revert_tab && $revert_timing,
-        'premise: flip, subscription, snapshot and flip-back inside one tick second' )
+        'premise: flip, subscription, snapshot and flip-back inside one tick second with no intervening collector tick' )
       or diag join( ' | ', @revert_attempt_log );
     ok( $revert_not_target,
         'premise: alpha was not already at the flipped row in tab A' );
@@ -1018,6 +1082,37 @@ SKIP: {
 
 $server->stop if $started;
 
+# Removing and restoring the same collector projection must not let either
+# response cache retain the filtered empty view after sync says unchanged.
+save_collectors(qw(alpha beta));
+my $cache_app = Developer::Dashboard::Web::App->new(
+    auth => {}, pages => {}, sessions => {}, config => $config,
+    prompt => { indicators => $indicators }, runtime => {},
+);
+my $configured_response = $cache_app->status_response;
+my $configured_payload = $JSON->decode( $configured_response->[2] );
+ok( $configured_payload->{hash}{alpha} && $configured_payload->{hash}{beta},
+    'cache premise: the initial status response carries both managed indicators' );
+my $configured_summary = $cache_app->_prompt_summary;
+save_collectors();
+my $empty_response = $cache_app->status_response;
+my $empty_payload = $JSON->decode( $empty_response->[2] );
+ok( !$empty_payload->{hash}{alpha} && !$empty_payload->{hash}{beta},
+    'cache premise: removing all collectors produces an empty managed projection' );
+my $empty_summary = $cache_app->_prompt_summary;
+unlike( $empty_summary, qr/alpha|beta/,
+    'cache premise: prompt summary drops the removed managed indicators' );
+save_collectors(qw(alpha beta));
+my $restored_response = $cache_app->status_response;
+my $restored_payload = $JSON->decode( $restored_response->[2] );
+ok( $restored_payload->{hash}{alpha} && $restored_payload->{hash}{beta},
+    'restoring the same collector projection returns managed indicators to the status response' );
+my $restored_summary = $cache_app->_prompt_summary;
+ok( length $configured_summary,
+    'cache premise: configured managed indicators produce a prompt summary' );
+is( $restored_summary, $configured_summary,
+    'restoring the same collector projection restores its status and alias text to the prompt summary' );
+
 # Q 19 Dec: an unknown Windows read must not be cached as final.
 # Normal closing calls this once and forgets the producer, but
 # the producer tick is guarded: a die after capture leaves the
@@ -1025,6 +1120,8 @@ $server->stop if $started;
 {
     my @answers = ( undef, 7 );
     my $reads = 0;
+    my $original_is_windows = \&Developer::Dashboard::WebSocket::is_windows;
+    my $original_child_exit_code = \&Developer::Dashboard::GoRoutine::child_exit_code;
     no warnings 'redefine';
     local *Developer::Dashboard::WebSocket::is_windows = sub { 1 };
     local *Developer::Dashboard::GoRoutine::child_exit_code = sub { $reads++; shift @answers };
