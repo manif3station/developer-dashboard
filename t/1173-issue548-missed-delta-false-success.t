@@ -1113,6 +1113,26 @@ ok( length $configured_summary,
 is( $restored_summary, $configured_summary,
     'restoring the same collector projection restores its status and alias text to the prompt summary' );
 
+# A failed sync must not mark its new collector projection as cached. The
+# retry has to invalidate the old serialized response after sync succeeds.
+save_collectors();
+my $sync_attempts = 0;
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::IndicatorStore::sync_collectors = sub {
+        $sync_attempts++;
+        die "issue548 deliberate sync failure\n" if $sync_attempts == 1;
+        return { unchanged => 1, indicators => [] };
+    };
+    my $failed = eval { $cache_app->status_response; 1 };
+    ok( !$failed && $@ =~ /issue548 deliberate sync failure/,
+        'cache premise: collector sync failure remains visible to the caller' );
+    my $retry_response = $cache_app->status_response;
+    my $retry_payload = $JSON->decode( $retry_response->[2] );
+    ok( !$retry_payload->{hash}{alpha} && !$retry_payload->{hash}{beta},
+        'a successful retry after sync failure does not reuse the stale status response' );
+}
+
 # Q 19 Dec: an unknown Windows read must not be cached as final.
 # Normal closing calls this once and forgets the producer, but
 # the producer tick is guarded: a die after capture leaves the

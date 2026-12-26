@@ -6752,7 +6752,6 @@ sub _page_status_payload {
         my $previous_collector_projection = $self->{_collector_projection_signature};
         my $collector_projection_changed = !defined $previous_collector_projection
           || $previous_collector_projection ne $collector_jobs_signature;
-        $self->{_collector_projection_signature} = $collector_jobs_signature;
         my $sync = $indicators->sync_collectors(
             $collectors,
             return_indicators            => 1,
@@ -6770,6 +6769,7 @@ sub _page_status_payload {
             delete $self->{_status_body_json_cache};
             delete $self->{_prompt_summary_cache};
         }
+        $self->{_collector_projection_signature} = $collector_jobs_signature;
         $inventory = $sync->{indicators} if ref($sync) eq 'HASH' && ref($sync->{indicators}) eq 'ARRAY';
         # Issue 548: no indicator collector configured is a
         # truly empty collector set, not the standing records
