@@ -13,6 +13,16 @@ open my $fh, '<', $workflow or die "Unable to read $workflow: $!";
 my $source = do { local $/; <$fh> };
 close $fh or die "Unable to close $workflow: $!";
 
+my $manifest_skip = File::Spec->catfile( $repository, 'MANIFEST.SKIP' );
+open my $skip_fh, '<', $manifest_skip or die "Unable to read $manifest_skip: $!";
+my $skip_source = do { local $/; <$skip_fh> };
+close $skip_fh or die "Unable to close $manifest_skip: $!";
+my @skip_pattern = grep { length } split /\R/, $skip_source;
+ok(
+    ( scalar grep { 't/1263-issue729-native-proof-workflow.t' =~ $_ } @skip_pattern ),
+    'MANIFEST.SKIP excludes the workflow-only test from MakeMaker tarballs',
+);
+
 for my $runner ( qw(ubuntu-24.04 ubuntu-24.04-arm macos-15 windows-2025) ) {
     like( $source, qr/^\s+runner:\s*\Q$runner\E\s*$/m, "$runner is a native proof runner" );
 }
@@ -61,8 +71,10 @@ __END__
 
 This repository-only test reads the Issue 729 GitHub Actions workflow and
 checks that each proof runs on the expected native operating system and
-architecture. It also protects the codename pull request source-branch guard, the
-focused test command, and the prohibition on emulated runners.
+architecture. It also protects the codename pull request source-branch guard,
+the focused test command, the prohibition on emulated runners, and the
+MakeMaker exclusion that keeps this workflow-only test out of release
+tarballs where its workflow input is not packaged.
 
 =head1 PURPOSE
 
@@ -74,7 +86,8 @@ simulation instead of a native runner.
 =head1 WHEN TO USE
 
 Run this test when changing the Issue 729 native proof workflow or its branch
-admission, runner matrix, architecture checks or selected test command.
+admission, runner matrix, architecture checks, selected test command or
+release exclusion.
 
 =head1 HOW TO USE
 
@@ -88,8 +101,8 @@ native matrix legs.
 =head1 WHAT USES IT
 
 Maintainers use this test to review workflow edits. It uses core
-C<File::Spec>, C<FindBin> and C<Test::More>, and reads the workflow file from
-the repository checkout.
+C<File::Spec>, C<FindBin> and C<Test::More>, and reads the workflow and
+C<MANIFEST.SKIP> files from the repository checkout.
 
 =head1 EXAMPLES
 
@@ -97,17 +110,20 @@ The workflow runner labels are C<ubuntu-24.04>, C<ubuntu-24.04-arm>,
 C<macos-15> and C<windows-2025>. The selected native test command is
 C<prove -j 10 -b -lv t/1262-issue729-ws-serving-port.t>; the workflow
 admits pull requests from C<codex/issue-729> that target C<revolution>.
-Pushes do not trigger this workflow.
+Pushes do not trigger this workflow. C<MANIFEST.SKIP> excludes this test from
+MakeMaker tarballs because those tarballs do not contain the workflow input.
 
 =head1 INPUTS
 
-No command-line arguments are read. The input is the checked-out workflow
-file at C<.github/workflows/issue-729-native-proof.yml>.
+No command-line arguments are read. The inputs are
+C<.github/workflows/issue-729-native-proof.yml> and the repository's
+C<MANIFEST.SKIP> file.
 
 =head1 OUTPUT
 
-The test reports one assertion for each runner, both architecture values, the
-native architecture guard, branch admission, selected test command, absence
-of emulation and target branch. It exits non-zero if a contract is missing.
+The test reports one assertion for the MakeMaker exclusion and one for each
+runner, architecture value, native architecture guard, branch admission,
+selected test command, absence of emulation and target branch. It exits
+non-zero if a contract is missing.
 
 =cut
