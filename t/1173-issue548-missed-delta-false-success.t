@@ -168,6 +168,10 @@ plan skip_all => 'the WebSocket module does not load' if !$LOADED;
 
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
+# Keep mutable per-runtime state inside the test home. The repository's
+# project layer is still discovered, but stale project indicators must not
+# leak into this fixture's exact collector-set assertions.
+local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = File::Spec->catdir( $home, 'state' );
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
 my $port = Local::WebSocketProbe::free_port();
 my $indicators = Developer::Dashboard::IndicatorStore->new( paths => $paths );
@@ -917,6 +921,31 @@ SKIP: {
     ok( Developer::Dashboard::WebSocket::_collectors_visible_configured(
             { status_host => { config => $config } } ),
         'a malformed collector declaration from real config cannot authorise an empty projection' );
+    {
+        package Local::Issue548MalformedCollectorConfig;
+        # indicator_collector_config_valid()
+        # Simulates a validated config whose projected collector array has
+        # malformed entries, so the visibility guard must inspect job shape.
+        # Input: none.
+        # Output: true.
+        sub indicator_collector_config_valid { return 1 }
+
+        # indicator_collectors()
+        # Supplies undefined and nameless entries to the visibility guard.
+        # Input: none.
+        # Output: array reference of malformed collector jobs.
+        sub indicator_collectors {
+            return [ undef, { name => '', indicator => { prompt_visible => 1 } } ];
+        }
+    }
+    my $malformed_job_config = bless {}, 'Local::Issue548MalformedCollectorConfig';
+    my $malformed_job_visible = eval {
+        Developer::Dashboard::WebSocket::_collectors_visible_configured(
+            { status_host => { config => $malformed_job_config, prompt => { indicators => $indicators } } } );
+    };
+    ok( !$@, 'malformed collector job entries are skipped without dereference errors' );
+    ok( !$malformed_job_visible,
+        'nameless collector jobs do not count as visible configured collectors' );
     my ($bad_config_client) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $bad_config_client, 'ws:collectors' );
     my @bad_config_frames = wait_frames( $bad_config_client, 8, sub {

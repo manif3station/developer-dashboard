@@ -3504,6 +3504,7 @@ sub _collectors_visible_configured {
       : undef;
     return 1 if ref($jobs) ne 'ARRAY';
     for my $job (@{$jobs}) {
+        next if ref($job) ne 'HASH' || !defined $job->{name} || $job->{name} eq '';
         my $indicator = $job->{indicator};
         next if ref($indicator) eq 'HASH'
           && exists $indicator->{prompt_visible}
