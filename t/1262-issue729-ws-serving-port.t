@@ -173,6 +173,7 @@ sub _startup_failure_diagnostics {
 # Input: executable followed by its argument list.
 # Output: stdout, stderr, and the raw system wait status.
 sub _run_child_command {
+    local $?;
     my (@command) = @_;
     die "child command is empty\n" if !@command || !defined $command[0] || $command[0] eq '';
     my ( $stdout, $stderr, $exit ) = capture {
