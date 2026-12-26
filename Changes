@@ -6,7 +6,8 @@ Unreleased
     rows. WebSocket command status reads now retain the native Windows process
     handle before the child resumes, so a fast exit keeps its real code until
     status capture or child release; the Perl wrapper no longer races to open
-    a handle after spawn.
+    a handle after spawn. A native exit-status read exception is logged and
+    returned as unknown instead of escaping command-status capture.
 
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product

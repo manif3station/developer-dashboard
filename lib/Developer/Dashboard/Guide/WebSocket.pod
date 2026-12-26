@@ -218,7 +218,10 @@ error, never a success.
 
 On Windows, spawn retains the native process handle before the child
 resumes. A command that exits immediately therefore keeps its readable
-status until the bridge captures it or releases the child.
+status until the bridge captures it or releases the child. If the native
+exit-status read raises an exception, the server logs a warning naming the
+child and reports an unknown status in the closing envelope; it never
+converts that read failure into a successful exit.
 
 If a command's output can no longer be read after some of
 it was already delivered, the stream does not close as a

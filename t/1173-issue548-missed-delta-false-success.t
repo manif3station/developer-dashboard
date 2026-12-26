@@ -1429,6 +1429,32 @@ SKIP: {
         'the fast Windows child releases its retained native handle' );
 }
 
+# A native Windows exit-status API failure must become an explicit unknown
+# status for the WebSocket protocol, without escaping as an exception.
+{
+    my $pid = 987654321;
+    my $reads = 0;
+    my $warning = '';
+    no warnings qw(redefine once);
+    local $^O = 'MSWin32';
+    local *Developer::Dashboard::GoRoutine::process_exit_code = sub {
+        $reads++;
+        die "synthetic native exit-status read failure\n";
+    };
+    local $SIG{__WARN__} = sub { $warning .= join '', @_ };
+    Developer::Dashboard::GoRoutine::_keep_spawn_handle($pid);
+    my $code;
+    my $exception = '';
+    {
+        local $@;
+        eval { $code = Developer::Dashboard::GoRoutine::child_exit_code($pid) };
+        $exception = $@;
+    }
+    ok( !defined $code && $reads == 1 && !$exception
+          && $warning =~ /synthetic native exit-status read failure/,
+        'native exit-status failure is logged and returned as unknown, not thrown' );
+}
+
 # Malformed collector configuration keeps the last valid managed projection,
 # while current unmanaged indicators continue to flow through status and chrome.
 $config->save_global( { %{ $config->load_global }, collectors => \@jobs } );

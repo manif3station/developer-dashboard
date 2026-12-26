@@ -129,7 +129,9 @@ appear in the browser and shell prompt.
     WebSocket command completion preserves the child's exit code and signal in
     the closing envelope. On Windows, the native spawn layer retains the process
     handle before the child resumes, so even a fast command keeps a readable exit
-    code until the bridge captures it.
+    code until the bridge captures it. If a native status read raises an
+    exception, the server logs a warning and reports an unknown status rather
+    than treating the command as successful.
 
 - **WebSocket close handling** preserves a received close status and reason.
 Invalid UTF-8 text is never routed and closes with code 1007. These close

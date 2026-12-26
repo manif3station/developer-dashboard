@@ -66,7 +66,6 @@ my $_REAL_OS_IS_WINDOWS = $^O eq 'MSWin32';
 my $_XS_SPAWN           = \&spawn;
 my $_XS_PROCESS_RUNNING = \&process_running;
 my $_XS_PROCESS_EXITED  = \&process_exited;
-my $_XS_PROCESS_EXIT_CODE = \&process_exit_code;
 my $_XS_WAIT_PROCESS    = \&wait_process;
 my $_XS_CLOSE_JOB       = \&close_job;
 
@@ -240,12 +239,26 @@ sub release_child {
 # a child is resumed, so even a fast child keeps a readable exit code.
 # Input: child process id integer. Output: its numeric exit code, or undef
 # when the child is unregistered, still running, or the native read fails.
-# No code is ever invented.
+# A native exception is reported with a warning before returning unknown;
+# no code is ever invented.
 sub child_exit_code {
     my ($pid) = @_;
     return undef if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
     return undef if !exists $_SPAWN_CHILDREN{$pid};
-    return $_XS_PROCESS_EXIT_CODE->($pid);
+    my $code;
+    my $error = '';
+    {
+        local $@;
+        $code = eval { process_exit_code($pid) };
+        $error = $@;
+    }
+    if ($error) {
+        chomp $error;
+        warn "GoRoutine child exit status read failed for pid $pid: $error\n";
+        return undef;
+    }
+    return undef if !defined $code;
+    return $code + 0;
 }
 
 # reap_any_exited()
@@ -3217,7 +3230,9 @@ the registered child has exited and the native read succeeds; otherwise
 C<undef> when the id is invalid, the child is not registered or still
 running, the handle is unavailable, or the native read fails. A child
 whose real exit code is 259 is returned as 259; C<STILL_ACTIVE> is never
-reported as a completed code. This lookup does not block.
+reported as a completed code. This lookup does not block. If the native
+status read raises an exception, a warning identifies the pid and failure,
+then the helper returns C<undef> so the caller reports an unknown status.
 
 Example:
 
