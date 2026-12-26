@@ -334,9 +334,9 @@ sub indicator_collector_config_valid {
         return 0 if ref($jobs) ne 'ARRAY';
         for my $job ( @{$jobs} ) {
             return 0 if ref($job) ne 'HASH';
+            return 0 if !defined $job->{name} || $job->{name} eq '';
             next if !exists $job->{indicator};
             return 0 if ref( $job->{indicator} ) ne 'HASH';
-            return 0 if !defined $job->{name} || $job->{name} eq '';
         }
         return 1;
     };
@@ -1701,6 +1701,10 @@ sub _skill_config_hash {
         if ( !$decoded ) {
             my $error = $@ || 'unknown JSON decoding error';
             chomp $error;
+            if ( defined $args{only_key} ) {
+                warn "Unable to decode skill config $config_file during isolated $args{only_key} lookup: $error\n";
+                next;
+            }
             die "Unable to decode skill config $config_file: $error\n";
         }
         die "Skill config $config_file must be a JSON object\n"

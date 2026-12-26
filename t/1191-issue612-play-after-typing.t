@@ -299,6 +299,15 @@ const MARKER = 'typed-marker-612';
 
 async function scenario(name) {
   const out = { submits: [], fetches: [], beacons: [], navigations: [], alerts: [], texts: [], signals: [], errors: [], beforeunload: [], locked: 0 };
+  // Issue 634: each scenario gets its own answer queue. Staged
+  // answers are consumed in order; the queue defaults to yes when
+  // absent or spent so existing cells keep their standing flow.
+  const confirmAnswers = (spec.confirm_answers || []).slice();
+  const confirmStub = message => {
+    out.alerts.push(String(message));
+    out.signals.push({ text: String(message), kind: 'confirm', after: lastAnswered, seq: carrierSeq });
+    return confirmAnswers.length ? !!confirmAnswers.shift() : true;
+  };
   let lastAnswered = 0;   // carrier n last answered by the real app, so a signal can be judged after its carrier
   let pageDead = false;   // 627: a closed page sends nothing more, however a held carrier answers
   let now = 0, seq = 0, carrierSeq = 0;
@@ -400,8 +409,26 @@ async function scenario(name) {
       this.children.splice(i, 0, c); c.parentNode = this; return c; }
     remove() { if (this.parentNode) this.parentNode.children =
       this.parentNode.children.filter(child => child !== this); }
-    focus() { document.activeElement = this; }
-    blur() {}
+    // Scope 634 models only target-local focus order. It does not
+    // claim bubbling, body.focus(), or browser focus eligibility.
+    focus() {
+      if (this === document.body || document.activeElement === this) return;
+      const old = document.activeElement && document.activeElement !== document.body
+        ? document.activeElement : null;
+      if (old) {
+        dispatch(old, 'blur', { relatedTarget: this });
+        dispatch(old, 'focusout', { relatedTarget: this });
+      }
+      document.activeElement = this;
+      dispatch(this, 'focus', { relatedTarget: old });
+      dispatch(this, 'focusin', { relatedTarget: old });
+    }
+    blur() {
+      if (document.activeElement !== this) return;
+      document.activeElement = document.body;
+      dispatch(this, 'blur', { relatedTarget: null });
+      dispatch(this, 'focusout', { relatedTarget: null });
+    }
     contains(el) { return el === this || this._contains === el || this.children.includes(el); }
     setSelectionRange() {}
     // Descendants by class token, so a block the real script
@@ -1038,13 +1065,13 @@ async function scenario(name) {
     setInterval: setIntervalStub, clearInterval: clearTimeoutStub,
     location, document, navigator, fetch: fetchStub,
     alert: m => { out.alerts.push(String(m)); out.signals.push({ text: String(m), kind: 'alert', after: lastAnswered, seq: carrierSeq }); },
-    confirm: m => { out.alerts.push(String(m)); out.signals.push({ text: String(m), kind: 'confirm', after: lastAnswered, seq: carrierSeq }); return true; } };
+    confirm: confirmStub };
   const ctx = { document, window, location, console, fetch: fetchStub, FormData: FormDataStub,
     Blob: BlobStub, Headers: HeadersStub,
     setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub,
     setInterval: setIntervalStub, clearInterval: clearTimeoutStub,
     Date: VirtualDate612, performance: { now: () => now },
-    requestAnimationFrame: fn => setTimeoutStub(fn, 16), alert: window.alert, URL, URLSearchParams, navigator,
+    requestAnimationFrame: fn => setTimeoutStub(fn, 16), alert: window.alert, confirm: confirmStub, URL, URLSearchParams, navigator,
     AbortController: AbortControllerStub };
   window.window = window;
   vm.createContext(ctx);
@@ -17554,14 +17581,118 @@ rename and the root: the landing helper follows every 30x as a
 GET, so a 307 or 308 stood green here while a real browser
 re-posted the instruction, CODE and all, at the new address.
 
+=head1 HARNESS LIMITS
+
+=over 4
+
+=item No bubbling or capture
+
+C<dispatch> invokes listeners on the target only; it does not walk
+ancestors and does not implement capture. A green cell does not prove
+browser propagation. Bubbling was ruled out for this ticket
+because the requested change is limited to confirm() and the
+focus/blur order used by this driver.
+
+=item stopPropagation
+
+The event object has no propagation path for C<stopPropagation>
+to change. A green cell does not prove that stopping propagation
+works in a browser. This was ruled out for the same target-local
+scope; no listener in the pinned scenarios relies on it.
+
+=item blur and focusout
+
+The stub models target-local blur/focusout and focus/focusin order,
+with relatedTarget and post-action activeElement checkpoints. It
+does not model bubbling, focus eligibility, or C<body.focus()>.
+A green cell does not prove cross-browser event-time activeElement
+values during blur/focusout. A real-browser rig was ruled out
+because the ticket is tester-led against this existing VM harness,
+and browser behaviour would test a wider contract than the app
+scenario under review.
+
+=item alert and confirm
+
+Alert text is recorded and never blocks the VM. Confirm answers
+come from the scenario queue and default to yes when no answer is
+staged. A green cell does not prove native dialog timing, rendering,
+or user interaction. Alert blocking was ruled out because it would
+hang or require a browser UI; the ticket needs only confirm control
+flow and recorded text.
+
+=item Layout and painting
+
+There is no layout engine, painting, visibility, geometry, or focus
+ring. A green cell does not prove that an element is visible,
+painted, or reachable by a person using the page.
+
+=item Virtual clock
+
+Timers and C<Date> use the driver's virtual clock and explicit
+settling steps. A green cell does not prove real scheduling,
+background-tab throttling, or wall-clock ordering.
+
+=item 64KiB cumulative keepalive request-body budget
+
+The driver models the specification's cumulative 64KiB request-body
+budget shared by keepalive fetches still in flight and queued
+beacons. A green cell does not prove browser storage quotas or
+eviction, or every browser's keepalive policy.
+
+=item Replayed form submits
+
+Form submit effects are captured in the VM's arrays. A green cell
+does not prove a live browser submission, network request, or
+server response. The test deliberately replays these effects to
+make ordering deterministic.
+
+=item Navigation, bfcache, and beacon timing
+
+Navigation and unload-related effects are recorded by stubs. A
+green cell does not prove browser history, bfcache restoration, or
+beacon delivery timing.
+
+=item Default actions
+
+The model does not implement keyboard Tab traversal, disabled
+control behaviour, or native default actions. A green cell does
+not prove those interactions.
+
+=item t/03 and t/08 neighbours
+
+t/03 and t/08 remain neighbouring coverage references; this
+section does not claim they prove the harness limits above. A
+green cell here does not prove their separate behaviour.
+
+=item Fetch and beacon bridged live
+
+The integration path bridges fetch and beacon calls to the real
+server. A green live bridge cell proves the request reached and was
+answered by the real app for that scenario; it does not turn the
+replayed-submit cells into live browser submissions.
+
+=back
+
+The real-browser rig is not ruled in because this ticket pins the
+existing VM driver and its stated confirm()/focus-order boundary;
+browser behaviour rather than app behaviour would broaden that
+boundary. Add such a rig only if Michael rules it in as a separate
+scope.
+
+Issue 634 baseline run record: t/1191 at f312f20f45608a0737c61a48882d44f76e99ce71 (merged #612): prove -b t/1191-issue612-play-after-typing.t; 534 tests, 0 failed, 0 skipped; 2 TODO unexpectedly passed (466, 492).
+
+This baseline record applies to the merged #612 revision only. The
+focused t/1224 run is recorded separately in its own POD.
+
 =head1 RESIDUALS
 
 The tidy list, pointers rather than a second copy of the rounds
 above; test numbers in the older rounds are the numbers of their
-day. The file stands at 522 cells, 40 of them TODO, after the
-next gate above (503 at the hostile gate, 489 at the same-origin
-ruling); no cell was deleted, the node skip count moving with
-the client cells it covers. The older rounds in their numbers: the headline
+day. Counts below are historical snapshots, not current totals. The
+run record in HARNESS LIMITS is pinned to the merged #612 revision;
+it is not a result for later #634 branch contents. The focused
+t/1224 run is recorded separately in its own POD. The older rounds
+in their numbers: the headline
 250-255, the stopped navigation 385-392, security 396-425, the
 gate on the session and ack fix 426-432. 226 of that 432 round
 were node cells and about 262 skipped on Windows with the POSIX

@@ -257,7 +257,34 @@ eval { $config->indicator_collector_config_valid; 1 }
   or $skill_config_error = $@;
 like( $skill_config_error, qr/Unable to decode skill config/,
     'collector validation preserves a skill configuration decode failure' );
+my ( $skill_alias_config, $skill_alias_stdout, $skill_alias_stderr,
+    $skill_alias_result, $skill_alias_error );
+eval {
+    ( $skill_alias_stdout, $skill_alias_stderr, $skill_alias_result ) = capture {
+        $skill_alias_config = $config->_skill_config_hash(
+            'ws548', layers => [$skill_dir], only_key => 'path_aliases' );
+        return 1;
+    };
+    1;
+} or $skill_alias_error = $@;
+ok( !$skill_alias_error,
+    'malformed skill config does not abort an unrelated path-alias lookup' );
+is_deeply( $skill_alias_config, {},
+    'malformed skill config contributes no path aliases' );
+is( $skill_alias_stdout // '', '',
+    'isolated alias lookup does not write to stdout' );
+is( $skill_alias_result, 1,
+    'isolated alias lookup completes after the malformed skill is skipped' );
+like( $skill_alias_stderr // '', qr/Unable to decode skill config/,
+    'malformed skill config remains visible during an isolated alias lookup' );
 unlink $skill_config_path or die "cannot remove $skill_config_path: $!";
+$config->save_global( {
+    %{ $config->load_global },
+    collectors => [ $jobs[0], {}, $jobs[1] ],
+} );
+ok( !$config->indicator_collector_config_valid,
+    'a nameless collector is invalid even when its optional indicator is absent' );
+$config->save_global( { %{ $config->load_global }, collectors => \@jobs } );
 my %body = (
     exit0   => q{print "line exit0\n"; exit 0;},
     exit1   => q{print "line exit1\n"; exit 1;},
@@ -273,6 +300,10 @@ for my $name ( keys %body ) {
     write_file( $file, "#!$^X\nuse strict;\nuse warnings;\n\$| = 1;\n$body{$name}\n" );
     chmod 0755, $file;
 }
+my $missing_interpreter = File::Spec->catfile( $skill_dir, 'cli', 'missing-interpreter' );
+write_file( $missing_interpreter,
+    "#!/ws548-no-such-interpreter\nprint \"must not run\\n\";\n" );
+chmod 0755, $missing_interpreter;
 
 my $server = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 60 );
 my $started = eval { $server->start; 1 };
@@ -368,6 +399,17 @@ sub carries_set {
         my $p = $env->{payload};
         next if ref $p ne 'HASH' || ref $p->{hash} ne 'HASH';
         return 1 if join( ',', sort keys %{ $p->{hash} } ) eq $want;
+    }
+    return 0;
+}
+sub carries_order {
+    my ( $names, @raw ) = @_;
+    my $want = join ',', @{$names};
+    for my $env ( envelopes(@raw) ) {
+        my $p = $env->{payload};
+        next if ref $p ne 'HASH' || ref $p->{array} ne 'ARRAY';
+        my $order = join ',', map { $_->{prog} // '' } @{ $p->{array} };
+        return 1 if $order eq $want;
     }
     return 0;
 }
@@ -494,6 +536,23 @@ SKIP: {
           envelopes(@_);
     } );
     ok( scalar @snap, 'tab A receives the initial snapshot, alpha and beta standing' );
+    ok( carries_order( [qw(alpha beta)], @snap ),
+        'premise: the initial collector display order is alpha then beta' );
+    my @reordered_jobs;
+    for my $name (qw(alpha beta)) {
+        my %job = %{ $job_by{$name} };
+        my %indicator = %{ $job{indicator} || {} };
+        $indicator{priority} = $name eq 'alpha' ? 2 : 1;
+        $job{indicator} = \%indicator;
+        push @reordered_jobs, \%job;
+    }
+    $config->save_global( { %{ $config->load_global }, collectors => \@reordered_jobs } );
+    my @reordered = wait_frames( $a, 4,
+        sub { carries_order( [qw(beta alpha)], @_ ) } );
+    ok( carries_order( [qw(beta alpha)], @reordered ),
+        'collector priority reorder converges when row fields stay unchanged' )
+      or diag 'frames A saw: ' . join( ' | ', @reordered );
+    save_collectors(qw(alpha beta));
 
     my $alpha_status_file = File::Spec->catfile(
         $paths->indicator_dir('alpha'), 'status.json' );
@@ -1021,6 +1080,76 @@ SKIP: {
             { status_host => { config => $config, prompt => { indicators => $indicators } } } ),
         'a later visible collector keeps a corrupt earlier collector from authorising an empty projection' );
     write_file( $macmenu_status, $macmenu_original );
+    my $different_indicator_job = {
+        name => 'issue548-job-name', command => q{perl -e "print 1"}, cwd => 'home',
+        interval => 60,
+        indicator => { name => 'issue548-configured-indicator', icon => 'D' },
+    };
+    $config->save_global( { %{ $config->load_global }, collectors => [$different_indicator_job] } );
+    my $different_indicator_status = File::Spec->catfile(
+        $paths->indicator_dir('issue548-configured-indicator'), 'status.json' );
+    make_path( File::Spec->catdir( $paths->indicator_dir('issue548-configured-indicator') ) );
+    write_file( $different_indicator_status, "this is not json\n" );
+    my $different_indicator_error = Developer::Dashboard::WebSocket::_invalid_collector_status_record(
+        { config => $config, prompt => { indicators => $indicators } } );
+    like( $different_indicator_error // '', qr/malformed indicator status.*issue548-job-name/,
+        'status validation checks the configured indicator name when it differs from the job name' );
+    unlink $different_indicator_status
+      or die "cannot remove $different_indicator_status: $!";
+    {
+        package Local::Issue548RootPath;
+        # indicators_roots()
+        # Returns the ordered roots used by the status-record precedence pin.
+        # Input: no additional arguments.
+        # Output: list of test indicator root paths.
+        sub indicators_roots { return @{ $_[0]->{roots} } }
+    }
+    my $root_job = {
+        name => 'issue548-root-precedence', command => q{perl -e "print 1"}, cwd => 'home',
+        interval => 60,
+        indicator => { name => 'issue548-root-precedence', icon => 'P' },
+    };
+    $config->save_global( { %{ $config->load_global }, collectors => [$root_job] } );
+    my @status_roots = map { File::Spec->catdir( $skill_dir, 'roots', $_ ) }
+      qw(issue548-near issue548-home);
+    make_path(@status_roots);
+    my $root_store = bless {
+        paths => bless( { roots => \@status_roots }, 'Local::Issue548RootPath' ),
+    }, 'Developer::Dashboard::IndicatorStore';
+    my $near_status = File::Spec->catfile(
+        $status_roots[0], 'issue548-root-precedence', 'status.json' );
+    my $home_status = File::Spec->catfile(
+        $status_roots[1], 'issue548-root-precedence', 'status.json' );
+    make_path( File::Spec->catdir( $status_roots[0], 'issue548-root-precedence' ) );
+    make_path( File::Spec->catdir( $status_roots[1], 'issue548-root-precedence' ) );
+    write_file( $near_status, "{}\n" );
+    write_file( $home_status, "this is not json\n" );
+    my $shadowed_corruption = Developer::Dashboard::WebSocket::_invalid_collector_status_record(
+        { config => $config, prompt => { indicators => $root_store } } );
+    ok( !defined $shadowed_corruption,
+        'a corrupt lower-priority status copy does not invalidate a nearer valid record' );
+    write_file( $near_status, "this is not json\n" );
+    write_file( $home_status, "{}\n" );
+    my $winning_corruption = Developer::Dashboard::WebSocket::_invalid_collector_status_record(
+        { config => $config, prompt => { indicators => $root_store } } );
+    like( $winning_corruption // '', qr/malformed indicator status/,
+        'a malformed nearer status is rejected before a valid inherited copy' );
+    unlink $near_status or die "cannot remove $near_status: $!";
+    unlink $home_status or die "cannot remove $home_status: $!";
+    $config->save_global( { %{ $config->load_global }, collectors => [$macmenu_job] } );
+    $indicators->sync_collectors( $config->indicator_collectors );
+    write_file( $macmenu_status, "this is not json\n" );
+    my $macmenu_validation_error = Developer::Dashboard::WebSocket::_invalid_collector_status_record(
+        { config => $config, prompt => { indicators => $indicators } } );
+    if ( $^O eq 'darwin' ) {
+        ok( !defined $macmenu_validation_error,
+            'a running macmenu collector moved to the macOS menu is not page-status validated' );
+    }
+    else {
+        like( $macmenu_validation_error // '', qr/malformed indicator status/,
+            'a macmenu collector visible on this non-macOS platform is status validated' );
+    }
+    write_file( $macmenu_status, $macmenu_original );
     close $a;
 
     # C. Exit shapes on the real wire.
@@ -1097,6 +1226,18 @@ SKIP: {
               && ( $closing->{exit_code} // -1 ) == 7
               && exists $closing->{signal} && !defined $closing->{signal},
             'stderr7: failure closing names exit code 7 in text and fields' )
+          or diag "closing frame: $raw";
+    }
+    {
+        my ( $env, $closing, $raw ) = run_case('missing-interpreter');
+        ok( grep( { ( $_->{kind} // '' ) eq 'output'
+                  && ( $_->{payload} // '' ) =~ /exec|interpreter/i } @{$env} ),
+            'a non-Perl exec launch failure is visible in the output stream' );
+        ok( $closing
+              && $closing->{payload} =~ /failed with exit code 127/
+              && ( $closing->{exit_code} // -1 ) == 127
+              && exists $closing->{signal} && !defined $closing->{signal},
+            'a non-Perl exec launch failure closes with a non-zero status' )
           or diag "closing frame: $raw";
     }
     # Unreadable precedence, live: the t/1097 staging, the output
@@ -1266,6 +1407,56 @@ $server->stop if $started;
     cmp_ok( $reads, '>=', 2, 'the native exit read really ran on the retry' );
 }
 
+# Malformed collector configuration keeps the last valid managed projection,
+# while current unmanaged indicators continue to flow through status and chrome.
+$config->save_global( { %{ $config->load_global }, collectors => \@jobs } );
+my $status_host = bless {
+    config => $config,
+    prompt => { indicators => $indicators },
+}, 'Developer::Dashboard::Web::App';
+my $initial_status_unchanged = 0;
+my $initial_status = $status_host->_page_status_payload( \$initial_status_unchanged, 0 );
+ok( $initial_status && $initial_status->{hash}{alpha} && $initial_status->{hash}{beta},
+    'premise: valid collector inventory is captured before malformed configuration' );
+$indicators->set_indicator(
+    'issue548-unmanaged-live', icon => 'U', alias => 'fresh-unmanaged-value' );
+$config->save_global( { %{ $config->load_global }, collectors => [undef] } );
+my $malformed_status_unchanged = 0;
+my $malformed_status = $status_host->_page_status_payload( \$malformed_status_unchanged, 0 );
+ok( $malformed_status && $malformed_status->{hash}{alpha} && $malformed_status->{hash}{beta},
+    'malformed configuration retains the last valid managed collector rows' );
+is( $malformed_status->{hash}{'issue548-unmanaged-live'}{alias} // '',
+    'fresh-unmanaged-value',
+    'system status merges a freshly read unmanaged indicator during malformed config' )
+  or diag $JSON->encode( {
+    current => $indicators->get_indicator('issue548-unmanaged-live'),
+    inventory => [ $indicators->list_indicators ],
+    returned => $malformed_status,
+  } );
+like( $status_host->_prompt_summary, qr/fresh-unmanaged-value/,
+    'prompt summary renders a freshly read unmanaged indicator during malformed config' );
+unlink File::Spec->catfile( $paths->indicator_dir('issue548-unmanaged-live'), 'status.json' )
+  or die 'cannot remove the issue548 unmanaged indicator status file: ' . $!;
+$config->save_global( { %{ $config->load_global }, collectors => [] } );
+my $empty_projection_unchanged = 0;
+$status_host->_page_status_payload( \$empty_projection_unchanged, 0 );
+$indicators->set_indicator(
+    'issue548-unmanaged-empty-live', icon => 'E', alias => 'empty-live-unmanaged' );
+$indicators->set_indicator(
+    'issue548-stale-managed', icon => 'S', alias => 'stale-managed',
+    managed_by_collector => 1, collector_name => 'issue548-stale-managed' );
+$config->save_global( { %{ $config->load_global }, collectors => [undef] } );
+my $empty_fallback_unchanged = 0;
+my $empty_fallback = $status_host->_page_status_payload( \$empty_fallback_unchanged, 0 );
+ok( $empty_fallback && $empty_fallback->{hash}{'issue548-unmanaged-empty-live'},
+    'a valid empty managed projection still merges a fresh unmanaged indicator' );
+ok( !$empty_fallback->{hash}{'issue548-stale-managed'},
+    'malformed configuration does not resurrect a stale managed record after a valid empty projection' );
+for my $name (qw(issue548-unmanaged-empty-live issue548-stale-managed)) {
+    unlink File::Spec->catfile( $paths->indicator_dir($name), 'status.json' )
+      or die "cannot remove issue548 test indicator '$name': $!";
+}
+$config->save_global( { %{ $config->load_global }, collectors => \@jobs } );
 done_testing();
 
 __END__
@@ -1287,11 +1478,17 @@ even when the builder recovers with the rows unchanged. Successful
 empty projections when every configured collector is hidden must
 reach existing tabs and converge back when visibility returns. The
 malformed real-config declaration and missing managed inventory must
-not authorise an empty projection; malformed skill JSON must remain a
-configuration error; and malformed indicator records must remain visible
-payload failures without suppressing later recovery. Malformed config after
-a valid delete-all must retain the valid empty projection. Native macmenu visibility follows
-the platform-specific page payload. The subscription-path markers prove
+not authorise an empty projection; malformed skill JSON remains visible as
+a configuration error but is skipped during isolated alias lookup; malformed
+indicator records remain visible payload
+failures without suppressing later recovery. Malformed config after a valid
+delete-all retains that empty managed projection while fresh unmanaged
+indicators remain available to both the status response and prompt summary.
+Native macmenu visibility follows the platform-specific page payload.
+Configured indicator names and layered status-root precedence are pinned.
+Collector priority-only reordering must converge. A non-Perl command whose
+interpreter cannot launch reports visible failure with exit code 127.
+The subscription-path markers prove
 that an empty or throwing builder
 was reached by the subscription itself, and the transient-row race
 rejects attempts where tab A saw an intervening tick. A command closing envelope always carries

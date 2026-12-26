@@ -34,6 +34,7 @@
 #include <time.h>
 #include <errno.h>
 #include <fcntl.h>
+#include "Utf8Bounds.h"
 #include <unistd.h>
 #include <dirent.h>
 #ifndef _WIN32
@@ -438,25 +439,11 @@ static int val_str_eq(Val *a, Val *b) {
 /* so substr and length work on code points.                           */
 /* ------------------------------------------------------------------ */
 
-static size_t utf8_char_len(const unsigned char *s) {
-    if (*s < 0x80) return 1;
-    if ((*s & 0xE0) == 0xC0) return 2;
-    if ((*s & 0xF0) == 0xE0) return 3;
-    if ((*s & 0xF8) == 0xF0) return 4;
-    return 1;
-}
-
-static size_t utf8_count(const char *s) {
-    size_t n = 0;
-    const unsigned char *p = (const unsigned char *)s;
-    while (*p) { p += utf8_char_len(p); n++; }
-    return n;
-}
-
 /* First code point's bytes (Perl substr($s, 0, 1)). */
 static void utf8_first_char(const char *s, Buf *out) {
-    if (!s || !*s) return;
-    buf_putn(out, s, utf8_char_len((const unsigned char *)s));
+    char first[5];
+    size_t length = utf8_first_char_copy(s, first, sizeof first);
+    if (length) buf_putn(out, first, length);
 }
 
 /* ASCII case fold, matching lc/uc on the ASCII status vocabulary. */
@@ -2208,7 +2195,6 @@ static SkillEntry *installed_skill_entries(Paths *p, int *n_out) {
                 entries[idx].skill_root = xstrdup(root);
                 entries[idx].layers = NULL;
                 entries[idx].n_layers = 0;
-                entries[idx].skill_root = xstrdup(root);
                 if (disabled) {
                     /* masked: first layer disabled masks the skill */
                     entries[idx].n_layers = -1;

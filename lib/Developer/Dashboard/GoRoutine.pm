@@ -3243,6 +3243,29 @@ id of 0, or one above the Windows range, reaches the native layer,
 which reports C<invalid GoRoutine child process identifier>.
 Operating system errors are also reported as exceptions.
 
+=head2 child_exit_code
+
+Callable by its fully qualified name; this helper is not exported.
+Reads the exit code for a spawned child without waiting for it or
+collecting it. On Windows, the process handle retained by C<spawn>
+must still be registered, and the native exited check must confirm the
+child has terminated before its code is read. Call it before
+C<release_child> or another reap removes that handle.
+
+Takes: a positive child process id. Returns: the numeric exit code when
+the registered child has exited and the native read succeeds; otherwise
+C<undef> when the id is invalid, the child is not registered or still
+running, the handle is unavailable, or the native read fails. A child
+whose real exit code is 259 is returned as 259; C<STILL_ACTIVE> is never
+reported as a completed code. This lookup does not block.
+
+Example:
+
+  my $code = Developer::Dashboard::GoRoutine::child_exit_code($pid);
+  if (defined $code) {
+      print "child exited with $code\n";
+  }
+
 =head2 write_stdin
 
 Exported. Writes bytes to the stdin pipe of a child spawned with
