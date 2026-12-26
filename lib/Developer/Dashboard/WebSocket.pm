@@ -1711,8 +1711,6 @@ sub _accept_clients {
         $state->{clients}{$fd} = {
             sock        => $sock,
             fd          => $fd,
-            phase       => 'handshake',
-            accepted_at => _monotonic_now(),
             phase       => $phase,
             accepted_at => _monotonic_now(),
             in          => '',
