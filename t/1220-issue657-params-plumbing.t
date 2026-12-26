@@ -897,10 +897,7 @@ my $seed_bookmark = sub {
 {
     # The skill raw-url road merges instead of appending:
     # incoming over saved, body over query, sorted, fragment
-    # whole. A valid safe transient page token is classified and
-    # stripped by the redirect; opaque token values are refused.
-    my $safe_skill_token = Developer::Dashboard::Codec::encode_payload(
-        "TITLE: Safe redirect token 657\n:--------------------------------------------------------------------------------:\nHTML: safe redirect token\n" );
+    # whole - transient token values are stripped by the redirect.
     open my $fh, '>', File::Spec->catfile( $skill_dir, 'ext657' )
       or die "seed skill bookmark: $!";
     print {$fh} 'https://example.com/k657?b=book&shared=bookmark&token=target657'
@@ -910,8 +907,7 @@ my $seed_bookmark = sub {
     my ( $r, $e ) = $request->(
         path   => '/skill/skill657/ext657',
         method => 'POST',
-        query  => 'q=one&shared=query&token=' . uri_escape_utf8($safe_skill_token)
-          . '&atoken=at657&mode=render'
+        query  => 'q=one&shared=query&token=tok657&atoken=at657&mode=render'
           . '&c=' . uri_escape_utf8($cafe),
         body => 'b2=body&shared=body&instruction=HUGE657&dd_render=x657'
           . '&dd_play=x657&dd_autosave=x657&dd_autosave_token=as657&dd_ack_nonces=n657&dd_ordering=o657' );

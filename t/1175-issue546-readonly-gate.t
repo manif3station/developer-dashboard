@@ -559,14 +559,14 @@ _write_file( $raw_link_path, "https://example.test/saved-target?keep=yes\n", 064
 my $nav_dispatcher = Developer::Dashboard::SkillDispatcher->new( paths => $nav_paths );
 my $raw_token_response = $nav_dispatcher->_skill_page_response(
     skill_name => 'issue546-nav', route_id => 'raw-link', app => $nav_app,
-    query_params => { token => $code_payload }, body_params => {},
+    query_params => { token => $page_payload }, body_params => {},
 );
 my $raw_body_token_response = $nav_dispatcher->_skill_page_response(
     skill_name => 'issue546-nav', route_id => 'raw-link', app => $nav_app,
-    query_params => {}, body_params => { token => $code_payload },
+    query_params => {}, body_params => { token => $page_payload },
 );
 ok( $raw_token_response->[0] == 403 && $raw_body_token_response->[0] == 403,
-    'raw-URL skill redirects refuse caller CODE tokens from query and body' );
+    'raw-URL skill redirects refuse decoded CODE page tokens from query and body' );
 my $safe_raw_token_response = $nav_dispatcher->_skill_page_response(
     skill_name => 'issue546-nav', route_id => 'raw-link', app => $nav_app,
     query_params => { token => $safe_page_payload, keep => 'query-value' }, body_params => {},
@@ -577,15 +577,15 @@ ok( $safe_raw_token_response->[0] == 302
     'raw-URL skill redirects preserve safe page tokens and strip the transient token' )
   or diag 'status=' . $safe_raw_token_response->[0]
       . ' location=' . ( $safe_raw_token_response->[3]{Location} || '' );
-for my $opaque_token ( 'tok657', 'H4sIbroken' ) {
+for my $opaque_token ( 'tok657', 'secret657', 'H4sIbroken' ) {
     my $opaque_response = $nav_dispatcher->_skill_page_response(
         skill_name => 'issue546-nav', route_id => 'raw-link', app => $nav_app,
         query_params => { token => $opaque_token, keep => 'query-value' }, body_params => {},
     );
-    ok( $opaque_response->[0] == 403
-          && $opaque_response->[2] =~ /caller-supplied token code never executes/
-          && !defined $opaque_response->[3],
-        "raw-URL skill redirects refuse opaque or malformed token '$opaque_token'" )
+    ok( $opaque_response->[0] == 302
+          && $opaque_response->[3]{Location} =~ /keep=query-value/
+          && $opaque_response->[3]{Location} !~ /token=/,
+        "raw-URL skill redirects strip opaque or malformed token '$opaque_token'" )
       or diag 'status=' . $opaque_response->[0]
           . ' location=' . ( $opaque_response->[3]{Location} || '' );
 }

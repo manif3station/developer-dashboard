@@ -1580,7 +1580,9 @@ sub _skill_page_response {
     if ( $args{app} && ($page->{meta}{source_format} || '') eq 'raw-url' ) {
         # Issue 546: a raw-URL skill route removes transient parameters while
         # redirecting. Decode every non-empty caller token before stripping it;
-        # only a safe page token may pass, and malformed opaque values refuse.
+        # only a decoded page with executable CODE or template content refuses.
+        # Opaque and malformed values cannot supply a page and are stripped by
+        # the redirect query merge, so they never reach the target.
         for my $params ( $args{query_params} || {}, $args{body_params} || {} ) {
             my $caller_token = $params->{token};
             next if !defined $caller_token;
@@ -1588,15 +1590,14 @@ sub _skill_page_response {
             for my $value (@tokens) {
                 next if !defined $value || ref($value) || $value eq '';
                 my $decoded = eval { decode_payload($value) };
-                return Developer::Dashboard::Web::App::_transient_code_token_response()
-                  if !defined $decoded;
+                next if !defined $decoded;
                 my $token_page = eval { Developer::Dashboard::PageDocument->from_instruction($decoded) };
                 return Developer::Dashboard::Web::App::_transient_code_token_response()
-                  if !$token_page
-                  || @{ $token_page->{meta}{codes} || [] }
+                  if $token_page
+                  && ( @{ $token_page->{meta}{codes} || [] }
                   || ( defined $token_page->{layout}{body}
                     && !ref( $token_page->{layout}{body} )
-                    && index( $token_page->{layout}{body}, '[%' ) >= 0 );
+                    && index( $token_page->{layout}{body}, '[%' ) >= 0 ) );
             }
         }
         my $target = _merge_saved_url_query(
