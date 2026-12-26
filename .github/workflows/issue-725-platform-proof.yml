@@ -15,6 +15,10 @@ on:
       - ready_for_review
     paths:
       - '.github/workflows/issue-725-platform-proof.yml'
+      - 'lib/Developer/Dashboard/Auth.pm'
+      - 'lib/Developer/Dashboard/SessionStore.pm'
+      - 'lib/Developer/Dashboard/WebSocket.pm'
+      - 't/1180-issue573-session-revocation.t'
       - 'lib/Developer/Dashboard/Web/App.pm'
       - 't/1251-issue698-missing-page.t'
       - 't/1257-issue725-uneditable-entry.t'
@@ -25,6 +29,12 @@ permissions:
 
 jobs:
   issue-725:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' &&
+      (github.ref_name == 'test/issue725-corrupt-bookmark' || github.ref_name == 'codex/issue-725')) ||
+      (github.event_name == 'pull_request' &&
+      (contains(github.head_ref, 'issue725') || contains(github.head_ref, 'issue-725')))
     name: Issue 725 on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -82,3 +92,40 @@ jobs:
 
       - name: Run Issue 725 tests
         run: prove -j 10 -v -Ilib t/1257-issue725-uneditable-entry.t t/1251-issue698-missing-page.t
+
+  issue-573-nonloopback:
+    if: github.event_name == 'pull_request' && contains(github.head_ref, 'issue573-session-revocation')
+    name: Issue 573 non-loopback proof
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DD_REQUIRE_NON_LOOPBACK: '1'
+    steps:
+      - name: Check out the PR revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Perl
+        uses: shogo82148/actions-setup-perl@5ea674d4659deeadfc66a192e90a239404c012f2 # v1.44.6
+        with:
+          perl-version: '5.40'
+
+      - name: Use the OpenSSL libraries bundled with hosted Perl
+        run: |
+          test -n "$OPENSSL_PREFIX"
+          test -f "$OPENSSL_PREFIX/lib64/libssl.so.3"
+          test -f "$OPENSSL_PREFIX/lib64/libcrypto.so.3"
+          echo "LD_LIBRARY_PATH=$OPENSSL_PREFIX/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+
+      - name: Verify Perl SSL modules load
+        run: perl -MNet::SSLeay -MIO::Socket::SSL -e 'print "Perl SSL modules loaded\n"'
+
+      - name: Install project prerequisites
+        run: cpanm --installdeps --notest .
+
+      - name: Build native XS bundle for Issue 573 proof
+        run: |
+          perl Makefile.PL
+          make -j 10
+
+      - name: Prove session revocation with a real non-loopback peer
+        run: prove -b -j 10 -lv t/1180-issue573-session-revocation.t

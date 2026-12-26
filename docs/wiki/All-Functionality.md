@@ -70,15 +70,16 @@ repository; no single summed feature number is claimed.
 | Local admin | Loopback origin with a loopback host, or a listed alias, needs no password | [Access](Access) |
 | Helper logins | Explicit accounts for shared or forwarded access; login keeps the requested path and query | [Access](Access) |
 | Outsider default | On an authorised route, `401` with an empty body and no login form until a helper user exists; not every path - the favicon, logout, a login POST, cross-site, machine API, framework 404 and 405 and the SSL redirect can each answer otherwise, with the qualifications in HTTP-API | [Access](Access) |
-| Helper sessions | File-backed, bound to the remote address, expiring; logout ends that one session and deletes the named account record; removal revokes no issued session | [Access](Access) |
+| Helper sessions | File-backed, bound to the remote address, expiring, and judged against the account every request; logout ends that one session and keeps the account; rotation, removal and username reuse cut issued sessions, live WebSocket included | [Access](Access) |
+| Session revocation | `d2 auth revoke-sessions <username>` or `--all` (revoke is an accepted alias); `-- <username>` targets a literal reserved name; password unchanged, unknown or invalid user an error; incomplete `list-sessions` inventory fails and output shows username, expiry and an 8-character id prefix only | [Access](Access) |
 | Password storage | PBKDF2-HMAC-SHA256, 210,000 iterations, native OpenSSL where available, same format either way | [Features](Features) |
 | Cross-site checks | Origin or Referer on state-changing requests, and `Sec-Fetch-Site` on every method the check reaches, before trust tiers; where a Host stands a trusted local alias counts only on its effective port, so another localhost port is foreign - not one choke point over everything: the SSL redirect, the framework 404 and 405 and the served GET favicon precede or bypass it | [Access](Access) |
 | HTTPS | `serve --ssl` with a generated self-signed certificate, SAN profile from host and config, HTTP redirected, older certs rotated; POSIX backend teardown bounded - TERM, five seconds grace, KILL, five seconds confirming, verified group only, survivor warned by id | [Features](Features) |
 | API keys | `d2 api` list, add and remove groups; raw secret hashed, exact routes, child-layer tombstones, `-o json` | [Access](Access) |
 | Machine auth | `X-DD-API-Key` and `X-DD-API-Secret` on registered Ajax routes; wrong credentials get `403` JSON | [Namespacing](Namespacing) |
 | Transient URL policy | Token and atoken browser execution `403` unless `DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS` is on | [Namespacing](Namespacing) |
-| Logout | `/logout` deletes the helper session and account, expires the cookie, and redirects by tier, cross-site checks first | [HTTP-API](HTTP-API) |
-| Password rotation | `d2 auth add-user` again under the same username rewrites the record with a fresh salt; an issued session is not ended by it | [Access](Access) |
+| Logout | `/logout` deletes only the presented session and keeps the account, expires the cookie, and redirects by tier after checked deletion | [HTTP-API](HTTP-API) |
+| Password rotation | `d2 auth add-user` again under the same username rewrites each standing layered copy in place with a fresh salt and revokes its issued sessions | [Access](Access) |
 | Doctor | Audits runtime permissions, helper drift, shell bootstrap placement, certificate expiry, doctor hook results and, in the directories it can open, legacy Latin-1/CP1252 page names; `--fix` repairs managed content and bashrc bootstrap lines, and renames a rescuable legacy page to the UTF-8 spelling of its CP1252 reading in that same run, no audit required before it. No-clobber is not the whole gate: a collision after normalisation, a legacy directory component, a backslash in the relative path, a byte CP1252 does not define, a UTF-8 basename over 255 bytes, a target the page id rules reject and a refused hard link are each refused named, and a legacy spelling that will not unlink leaves both spellings standing. Listing never renames silently, and the check returns nothing where Perl reports Windows or macOS, a bare platform gate with no filesystem test | [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics) |
 | Security policy | Reporting, coordinated disclosure and supported releases | [Security](Security) |
 
@@ -185,7 +186,7 @@ repository; no single summed feature number is claimed.
 | WebSocket wire | Binary frames routed as text, ping and pong, fragmentation, a reserved opcode, any RSV bit, an unmasked frame and a non-zero 64-bit length high word each a silent drop with no close frame, as the frame cap is; six application outbound shapes, plus handshake 101, 400 and 403, pong and close; 4,194,304 byte cap on the declared frame and the reassembled message | [WebSocket](WebSocket) |
 | Liveness | A frame at least every 15 seconds on a quiet connection; stale after 45 | [WebSocket](WebSocket) |
 | Sharing and the idle rule | One producer per identity; no listener for 30 seconds terminates it and frees the identity | [WebSocket](WebSocket) |
-| Stream access gate | The web's helper session, with the loopback-peer exemption; the command and attach kinds gated on every bind, collector kinds only on an exact `0.0.0.0` bind, flagged | [WebSocket](WebSocket) |
+| Stream access gate | The web's helper session, with the loopback-peer exemption; every kind gated for a non-loopback peer on every bind, collector streams on a specific LAN address included, the peer deciding and never the bind host | [WebSocket](WebSocket) |
 
 ## Skills
 

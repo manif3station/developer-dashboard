@@ -111,7 +111,12 @@ hand-read classes above carry the same limit in smaller form: read from
 source, not mechanically counted, and no exact total where none is
 quoted. The counts are also a dated enumeration at the commit named: a
 later commit can add a message this page has not caught up with, as one
-did between the first count and this one.
+did between the first count and this one. The session-revocation
+texts below - the auth usage and unknown-action lines, the unknown
+user, could-not-be-judged and unable-to-revoke texts, and the third
+WebSocket refusal kind C<session_revoked> - stand beside that dated
+count, which was taken before them and is not bumped by hand;
+re-enumeration is issue 596.
 
 =head1 Exit codes
 
@@ -120,11 +125,15 @@ did between the first count and this one.
 =item C<0> - success, and a few things that are not
 
 The command did its work. Read the output as well as the code in three
-cases. C<d2 doctor> exits 0 whether or not the audit is clean: the report
-itself carries C<ok> 1 or 0 and the issue count. An unrecognised
-sub-action under some commands, for example under C<indicator>, C<config>,
-C<auth>, C<page> or C<action>, falls through and exits 0 with no output at
-all, so a silent 0 from a mistyped action is not proof anything happened.
+cases. C<d2 doctor> exits 0 whenever it produces its report, clean or
+not: the report itself carries C<ok> 1 or 0 and the issue count, and
+an audit that cannot run at all dies non-zero with no report. An
+unrecognised sub-action under some commands, for example under
+C<indicator>, C<config>, C<page> or C<action>, falls through and exits
+0 with no output at all, so a silent 0 from a mistyped action is not
+proof anything happened. C<auth> is the exception: an unknown or
+missing auth action, an extra argument, and a remove or revoke for a
+user no account stands under all die non-zero in words.
 And extra arguments are ignored by some commands rather than refused. The
 macOS system menu helper always exits 0 and prints nothing of its own, so
 a menu failure there is read from the heartbeat and instance records, not
@@ -622,8 +631,22 @@ Fix the command, action or arguments and run it again; C<d2 help> and the usage 
   - Usage: d2 api add --key <name> [--secret <raw>|--maybe-secret <raw>]
     [--route /ajax/... ]... [-o json|table]
   - Usage: d2 api rm --key <name> [--route /ajax/... ] [-o json|table]
+  - Unable to revoke every session; reachable sessions were attempted,
+    and nothing in the failures is certified cut. Failures: <value>
+  - Unknown auth action '<value>'. Usage: d2 auth
+    <add-user|list-users|remove-user|list-sessions|revoke-sessions>
+    [arguments]
   - Usage: d2 auth add-user <username> <password>
+  - Usage: d2 auth add-user <username> <password> (exactly two
+    arguments, no extra arguments)
+  - Usage: d2 auth list-sessions (no arguments)
+  - Usage: d2 auth list-users (no arguments)
   - Usage: d2 auth remove-user <username>
+  - Usage: d2 auth remove-user <username> (exactly one username, no
+    extra arguments)
+  - Usage: d2 auth revoke-sessions <username>|--all
+  - Usage: d2 auth revoke-sessions <username>|--all (exactly one
+    target, no extra arguments)
   - Usage: d2 collector <value> [name] [-o json|table] [--host <host>]
     [--port <port>] [--workers <count>] [--ssl|--no-ssl]
   - Usage: d2 collector inspect <name>
@@ -1314,7 +1337,20 @@ These are refusals, not faults to retry blindly: log in, use a helper account th
   - Password must be at least 8 characters long
   - Unable to read <value>: <system error>
   - Unable to read sessions root <value>: <system error>
+  - Unable to judge <value> <value> (<value>)
+  - Unable to judge the account record in <value> (<value>)
+  - Unable to open the users root <value> (<value>): the user listing
+    would be incomplete
+  - Unable to remove user <value>: the account record in <value> could
+    not be judged (<value>), so nothing was removed
+  - Unable to revoke sessions for <value>: <value>
+  - Unable to rotate every copy of <value>: <value>
+  - Unknown user <value>: no helper account stands to remove
+  - Unknown user <value>: no helper account stands to revoke sessions
+    for
   - Username contains unsupported characters
+  - a session record in <value> cannot be judged (<value>) and was
+    left standing
 
 =head2 Skills
 
@@ -1566,7 +1602,7 @@ Check the declared services, addons and modes against your compose files, and th
 
 =head2 WebSocket streams
 
-A refusal frame names the grammar, login or subscription problem and the connection usually stays open; a protocol error is a frame the server does not speak. Fix the subscription string or log in first. There are exactly two refusal kinds on the wire, C<subscription> and C<send>, beside the handshake refusal and the protocol error, and there are no WebSocket close codes: the close frame is sent empty, never 1000 to 1011, so a client that wants a reason reads the frames before the close.
+A refusal frame names the grammar, login or subscription problem and the connection usually stays open; a protocol error is a frame the server does not speak. Fix the subscription string or log in first. There are exactly three refusal kinds on the wire, C<subscription>, C<send> and C<session_revoked>, beside the handshake refusal and the protocol error. The first two leave the connection open. C<session_revoked> ends it: one best-effort envelope under an identity the connection held, naming a helper login that no longer stands - rotation, removal, logout of that session, an explicit revoke or expiry - then the server closes the connection and queues no output behind it, so an overflowing client may see only the close. There are no WebSocket close codes: the close frame is sent empty, never 1000 to 1011, so a client that wants a reason reads the frames before the close.
 
 A run ends with one of three closing lines, identified by the frame's kind and not by reading the output text: C<< Collector '<value>' stopped - stream ended >>, C<< Command '<value>' finished - stream ended >>, and C<< Command '<value>' finished - output could not be read, stream ended >>, the last being the one C<D2WS.runCommand> rejects as kind C<error> above.
 
@@ -1582,6 +1618,8 @@ Six things are dropped silently, with no message and no close code, because the 
   - Send refused: the input queue for '<value>' is full
   - Send refused: this connection does not hold a subscription to
     '<value>'
+  - Session revoked: the helper login is no longer valid - this
+    connection is closed
   - setup_seconds must be a non-negative number
   - Subscription refused: an attach takes no arguments - it names the id
     and claims none

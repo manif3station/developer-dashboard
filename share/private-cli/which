@@ -44,7 +44,10 @@ when C<--edit> is requested, without bloating the public switchboard.
 =head1 PURPOSE
 
 This staged helper exposes C<d2 which>, the command that explains what
-dashboard would execute for a given command token. It prints the resolved
+dashboard resolves for a given command token - the file that runs for a
+custom or skill command, the staged helper path judged no further for a
+canonical built-in, not proof it runs where dispatch would run shipped
+code or die loud. It prints the resolved
 command file first and then every hook file that would participate for the same
 runtime resolution path.
 
@@ -52,8 +55,8 @@ runtime resolution path.
 
 It exists because DD-OOP-LAYERS, staged built-in helpers, and nested skill
 dispatch can make command resolution non-obvious from the shell. A dedicated
-inspection helper gives users a direct way to confirm the exact file path and
-hook chain before they run a command.
+inspection helper gives users a direct way to see the resolved file path and
+hook chain before they run a command, the built-in caveat above standing.
 
 =head1 WHEN TO USE
 
@@ -71,7 +74,7 @@ the resolved executable path and then one C<HOOK> line per participating hook
 file in runtime execution order. When users add C<--edit>, the helper skips
 the printed inspection output and re-enters the public C<d2 open-file>
 command with the resolved command file path so the usual editor selection logic
-is reused.
+is reused; a built-in's is its staged path, judged no further.
 
 =head1 WHAT USES IT
 

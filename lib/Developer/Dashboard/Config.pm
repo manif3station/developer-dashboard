@@ -463,8 +463,9 @@ my $housekeeper = Developer::Dashboard::Housekeeper->new(
         project_roots   => [ grep { defined && -d } map { "$ENV{HOME}/$_" } qw(projects src work) ],
     ),
 );
-print Developer::Dashboard::JSON::json_encode( $housekeeper->run );
-0;
+my $report = $housekeeper->run;
+print Developer::Dashboard::JSON::json_encode($report);
+$report->{ok} ? 0 : 1;
 PERL
             cwd      => 'home',
             interval => 900,

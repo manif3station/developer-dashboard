@@ -297,7 +297,9 @@ Developer Dashboard
 hashes the raw secret with SHA-256, compares it to the stored digest, and
 executes the saved Ajax handler when they match.
 
-Missing or wrong credentials
+A standing helper session is judged first and the key headers are
+then not read at all; a refused session falls through to the key
+check. Missing or wrong credentials
 for a registered API route return C<403> with the JSON body
 C<{"status":"forbidden"}>.
 
@@ -491,6 +493,17 @@ F<cli/E<lt>commandE<gt>.cmd>, or F<cli/E<lt>commandE<gt>.bat>, and
 C<d2 E<lt>commandE<gt>> resolves the same logical command name to
 those files.
 
+A canonical built-in name is never an unknown subcommand. Once one matches,
+dispatch is terminal: the managed helper at its exact path, the shipped
+asset through the interpreter where the home can stage no helper or the
+staged helper or core is no regular file or no managed file - an unmarked
+operator file at either name never answers as the built-in; a non-empty
+unmarked file is not restaged over, while an empty unmarked regular file is
+replaceable by the managed helper - or a loud refusal in words - never a custom
+command of the same name, never an extension sibling beside an unrunnable
+helper, and never an unknown-command answer. Extension expansion belongs
+to custom commands alone.
+
 Concrete source-backed examples:
 
   d2 hi
@@ -525,8 +538,9 @@ command instead of only dumping generic help.
 
 =head1 Built-in command help and completion
 
-Every dashboard-managed built-in command and its public actions use one help
-catalogue. Request help with C<--help>, C<-h>, or a trailing C<help>, for
+Every dashboard-managed built-in command and its catalogued actions use one
+help catalogue; the one alias exception is C<d2 auth revoke>, accepted
+at the command seat alone, in no help or completion, its help forms errors. Request help with C<--help>, C<-h>, or a trailing C<help>, for
 example C<d2 api add --help>, C<d2 api add help>, or the global form
 C<d2 help docker development enable>. The leading positional words before
 the help token are read as an action path, so a flag after an ordinary
@@ -584,6 +598,14 @@ collectors, indicators, auth/session state lookups, runtime
 F<local/lib/perl5>, Docker Compose service folders, skills, and custom CLI
 hooks are inherited across the full chain instead of only a single
 project-or-home split.
+
+Existing means judged. A layer name storage cannot judge -
+cannot-tell is never absent - is not participating and is not
+absent either: ordinary discovery is tolerant and skips it, so
+its silence proves nothing about what stands there. The auth
+and session roots are strict instead, the F<.git> marker
+included: an unjudgeable name on that road is loud, never
+skipped into a clean answer. The one exception is C<d2 auth revoke-sessions --all>: strict first, then reachable roots beside that failure in words - a faulty config overlay excluded, never followed, and named while the healthy base accounts are still cut, an unjudgeable C<.git> outside the home ending the tolerant climb at no project, the home layer alone and never an outer one, the dropped layer unnamed - reachable copies only, non-zero. A named revoke, login and the session check stay strict. Only a name confirmed absent is no layer.
 
 Per-command hooks can live in C<cli/E<lt>commandE<gt>> or
 C<cli/E<lt>commandE<gt>.d> at each runtime layer, from home to the current

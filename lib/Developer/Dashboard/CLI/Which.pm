@@ -335,7 +335,14 @@ can show the resolved runnable file plus the participating hook files for a
 built-in command, layered custom command, or dotted skill command without
 loading the full runtime. When users pass C<--edit>, it re-enters the public
 C<d2 open-file> command with the resolved command file path instead of
-printing the inspection output.
+printing the inspection output. For a custom or skill command that
+file is the file that runs. For a canonical built-in, C<which> prints
+the staged helper path when the home layer can stage it, judged no
+further: where that name is unmarked or non-regular, command dispatch
+runs the shipped code through the interpreter or dies loud, while the
+printed path is not proof that file runs. If the home is unstageable,
+C<which> fails loudly without printing a path; ordinary command dispatch
+may still run the shipped helper through its interpreter.
 
 =head1 FUNCTIONS
 
@@ -356,7 +363,8 @@ not return when the exec succeeds.
 =head1 PURPOSE
 
 This module is the command runtime behind C<d2 which>. It resolves the
-actual runnable file that the switchboard or skill dispatcher will exec, then
+runnable file for a custom or skill command, and the staged helper
+path, judged no further and no proof it runs, for a canonical built-in, then
 lists the hook files that will run before that target so contributors can see
 the real execution chain.
 
@@ -387,7 +395,8 @@ F<E<lt>commandE<gt>.d/> hooks, because the switchboard runs the main gate once
 before it resolves the command. When users add C<--edit>, the
 module skips the printed inspection output and re-enters C<d2 open-file>
 with the resolved command file path so the existing editor-selection behavior
-is reused.
+is reused; for a built-in that is the staged path above, whatever dispatch
+would actually run.
 
 =head1 WHAT USES IT
 

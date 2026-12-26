@@ -30,6 +30,16 @@ them serves pages with no streams at all.
 
 ## Notes behind the table
 
+**A recorded state root is judged by spelling on Windows.** The housekeeper
+holds an aged root whose `runtime.json` records no absolute runtime root on
+every platform; on Windows fully absolute is a drive with a separator, or a
+UNC pair, and nothing else, so a root-relative or drive-relative name is
+held whole, never judged against the collector drive or directory. The
+executable-bit repair of a stripped managed helper is likewise off Windows
+only, where a shebang needs the bit; read-only session resolution ensures
+nothing on any platform, which on Windows also keeps the recheck out of an
+icacls read.
+
 **The menu is macOS only, and that is a product ruling, not a gap to work
 around.** On Windows, Ubuntu and every other platform there is no supported
 system menu for collectors, and the guides do not describe setting one up.

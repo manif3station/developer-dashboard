@@ -1045,6 +1045,26 @@ sub _request_trust_tier {
     );
 }
 
+# _validated_session(%args)
+# The one session judgement both authorize seats share (issue 573): the
+# record the cookie names must stand unexpired and remote-matched, and the
+# account as it stands now must still hold the epoch copied into it at
+# issue (Auth::session_stands). Rotation, removal, username reuse, an
+# explicit revoke and a legacy epoch-less record therefore refuse on the
+# ordinary routes and the registered Ajax route alike, and a refused Ajax
+# session falls through to the API key check, whose path is unchanged.
+# Input: normalized request headers and remote address.
+# Output: session hash reference or undef.
+sub _validated_session {
+    my ( $self, %args ) = @_;
+    my $headers = $args{headers} || {};
+    my $session = $self->{sessions}->from_cookie( $headers->{cookie},
+        remote_addr => $args{remote_addr} );
+    return if !$session;
+    return if !$self->{auth}->session_stands($session);
+    return $session;
+}
+
 # authorize_request(%args)
 # Authenticates one browser request and seeds the per-request context.
 # Input: normalized request path, headers, and remote address.
@@ -1073,7 +1093,7 @@ sub authorize_request {
 
     if ( $tier ne 'admin' ) {
         if ( $self->_api_route_registered( $args{path} ) ) {
-            $session = $self->{sessions}->from_cookie( $headers->{cookie}, remote_addr => $args{remote_addr} );
+            $session = $self->_validated_session(%args);
             if ( !$session ) {
                 $api_context = $self->_authorize_api_request(%args);
                 return $self->_api_forbidden_response if !$api_context;
@@ -1082,7 +1102,7 @@ sub authorize_request {
         else {
             return $self->_helper_access_disabled_response
               if !$self->{auth}->helper_users_enabled;
-            $session = $self->{sessions}->from_cookie( $headers->{cookie}, remote_addr => $args{remote_addr} );
+            $session = $self->_validated_session(%args);
             if ( !$session ) {
                 return [
                     401,
@@ -1470,10 +1490,21 @@ sub _handle_login {
         ];
     }
 
+    if ( !defined $user->{session_epoch} || ref $user->{session_epoch} || $user->{session_epoch} eq '' ) {
+        # Issue 573: a legacy account mints its epoch on successful login;
+        # when that write failed there is no epoch to bind, and the login is
+        # refused in words rather than issuing a session born invalid.
+        return [
+            500,
+            'text/plain; charset=utf-8',
+            "Login refused: unable to store the session epoch for this account\n",
+        ];
+    }
     my $session = $self->{sessions}->create(
-        username    => $user->{username},
-        role        => $user->{role},
-        remote_addr => $args{remote_addr},
+        username      => $user->{username},
+        role          => $user->{role},
+        remote_addr   => $args{remote_addr},
+        session_epoch => $user->{session_epoch},
     );
 
     return [
@@ -1527,18 +1558,36 @@ sub logout_response {
     # DD-605: the Dancer2 route for GET /logout calls this method directly
     # via _run_backend, bypassing handle() and its CSRF fetch-metadata check
     # entirely - the same architectural exposure POST /login has, which
-    # login_response() already compensates for with this exact guard. For a
-    # helper session, a foreign-origin GET here doesn't just log the victim
-    # out, it permanently deletes their account (Auth->remove_user below).
+    # login_response() already compensates for with this exact guard.
     my $csrf_response = $self->_csrf_rejection_response(%args);
     return $csrf_response if $csrf_response;
     my $headers = $args{headers} || {};
+    # Issue 573: logout ends the presented session only. The account is
+    # kept, the user's other sessions stand until expiry or revoke, and no
+    # standing account is required - a revoked, legacy or gone-account
+    # session can still end its own record, so this seat deliberately does
+    # not run the account check. A deletion storage refuses is answered by
+    # name, never the clean redirect beside a live session.
     my $session = $self->{sessions}->from_cookie( $headers->{cookie}, remote_addr => $args{remote_addr} );
-    if ($session) {
-        if ( ( $session->{role} || '' ) eq 'helper' && ( $session->{username} || '' ) ne '' ) {
-            $self->{auth}->remove_user( $session->{username} );
+    {
+        # No readable session is not always no session: a record that
+        # stands but cannot be opened fails closed in from_cookie, and
+        # logout must still end it by the presented id, or answer the
+        # refused deletion by name - never the clean redirect beside a
+        # session that works again once storage recovers.
+        my $deleted = eval {
+            $session
+              ? $self->{sessions}->delete( $session->{session_id} )
+              : $self->{sessions}->delete_unreadable_presented( $headers->{cookie}, remote_addr => $args{remote_addr} );
+            1;
+        };
+        if ( !$deleted ) {
+            return [
+                500,
+                'text/plain; charset=utf-8',
+                "Logout failed: unable to delete the presented session record\n",
+            ];
         }
-        $self->{sessions}->delete( $session->{session_id} );
     }
     return [
         302,
@@ -8986,7 +9035,10 @@ request-local path-identity, runtime-layer, installed-skill, web-settings,
 merged-config, and Template Toolkit service scopes. Nested page/nav rendering
 can reuse one Template Toolkit service for the same ordered include roots
 during that request; runtime-layer directory snapshots and path identities are
-discarded on return. The preferred host-address candidate list is retained on
+discarded on return. That snapshot never serves the auth seat:
+auth and session roots are re-judged strict on their own road, so
+an unjudgeable name is loud or no session there, never a cached
+absence. The preferred host-address candidate list is retained on
 the worker for five seconds and is refreshed after expiry.
 
 Input: constructor dependencies for C<new>; normalized path, query, method,
@@ -9098,10 +9150,16 @@ C<login_response> executes the helper login submission. The adapter calls it
 without authorisation, since a login cannot require a session, so the cross-site
 rejection runs here directly: a foreign page must not be able to log a victim
 into an attacker-chosen helper account. C<logout_response> carries the same
-guard, its route being reachable by a plain GET, and it does more than expire
-the session: when the session's role is helper and it names a user, that helper
-account is removed before the session is deleted, so the same account is not
-there to log in again. C<authorized_login_redirect_response> answers a request
+guard, its route being reachable by a plain GET, and ends the presented
+session only: it deletes that one session record - by the presented id
+where the record stands but cannot be read, a live record bound to
+another address excepted - and expires the cookie, answering 500 by name
+where storage refuses the deletion rather than a clean redirect beside a
+live session. The helper account is kept and the user's other sessions
+stand until expiry or revoke, and no standing account is required, so a
+revoked, legacy or gone-account session can still end its own record and
+the same account can log in again. The redirect is to the dashboard home
+route for the loopback-admin tier and to C</login> otherwise. C<authorized_login_redirect_response> answers a request
 that reaches C</login> already authorised, with nothing left to log in to, by
 redirecting it to the dashboard home route rather than dead-ending the
 loopback-admin tier on a 404. Its arguments are unused; the target is fixed.

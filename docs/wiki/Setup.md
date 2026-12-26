@@ -1,5 +1,4 @@
 <!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
-<!-- partial pass at master 7ef67dbab30035a5a73d90f3f4f1f64bd7666dae: the `d2 doctor` legacy page name bullet only; the page stamp above stands, because the rest of this page was not re-verified in that pass. -->
 # Setup
 
 Setup in depth, in the order it actually happens. Each step says what it
@@ -220,19 +219,9 @@ What it configures: the runtime the browser, prompt and CLI share.
   file alias creates only the target's parent directories, never the
   file itself, so the file is safe to open for writing but a missing
   file is still missing for reading.
-- `d2 doctor` audits runtime permissions and staged helper drift, and
-  names the saved pages it finds, in the directories it can open, still
-  carrying a legacy Latin-1 or CP1252 file name - a directory it cannot
-  open is passed over in silence. `--fix` repairs managed content and,
-  with no audit required before it, renames a rescuable such page to
-  UTF-8 in that same run. No-clobber is not the whole gate: a collision
-  after normalisation, a legacy directory component, a backslash in the
-  relative path, a byte CP1252 does not define, a UTF-8 basename over
-  255 bytes, a target the page id rules reject and a refused hard link
-  are each refused named, and a legacy spelling that will not unlink
-  leaves both spellings standing. The check returns nothing where Perl
-  reports Windows or macOS - a bare platform gate, no filesystem test
-  behind it. Worth one run here, before anything is shared.
+- `d2 doctor` audits runtime permissions and staged helper drift;
+  `--fix` repairs managed content. Worth one run here, before anything is
+  shared.
 - `d2 serve` starts the web interface with the configured collector loops:
   `127.0.0.1:7890` on a fresh runtime, and the saved host, port, workers and
   SSL wherever an earlier serve saved them, because every serve saves the
@@ -302,6 +291,9 @@ around every command.
   and `.d2/` participates, the deepest takes writes, and pages, nav,
   config, collectors, indicators, auth state, Docker folders, skills and
   hooks inherit across the chain. A child keeps only its own delta.
+  A layer name storage cannot judge is skipped by ordinary discovery,
+  never absent, and loud on the auth and session roads, strict everywhere except `revoke-sessions --all`, which attempts the reachable roots beside the failure in words - fix the name
+  rather than reading its silence as absence.
 - Hooks: `hooks/` in a layer is the main gate, run before any command is
   resolved, deepest first, and its `[[STOP]]` refuses the invocation.
   `cli/<command>.d/` hooks run sorted, home to deepest, with `RESULT` and
@@ -361,10 +353,12 @@ before the dashboard is shared, forwarded or bound wider.
 - `d2 auth add-user <username> <password>` creates the first helper login,
   and until one exists outsiders get `401` with no login page at all.
   Passwords are at least 8 characters. `d2 auth remove-user` removes the
-  account record only, blocking new password logins; it does not revoke
-  sessions already issued. Logging out ends that one session and deletes
-  the account record named by it, not any other session. See the session
-  revocation limit in [Access](Access) before sharing a dashboard.
+  account and cuts its issued sessions on their next request, as rotation
+  and username reuse do; `d2 auth revoke-sessions <username>` or `--all`
+  cuts sessions with the password unchanged, and `d2 auth list-sessions`
+  lists them by an 8-character id prefix only. Logging out ends that one
+  session and keeps the account. See session revocation in
+  [Access](Access) before sharing a dashboard.
 - `d2 serve --ssl` generates the self-signed certificate under the home
   layer's `certs/` (the long or short home name, as above), by running the
   `openssl` binary found on `PATH` - no manifest names the command package,
@@ -379,14 +373,25 @@ before the dashboard is shared, forwarded or bound wider.
   deepest writable `config/api.json`. The raw secret is stored only as a
   SHA-256 digest, so record it where the caller can read it.
 - The stream server follows the same shape: the helper session gates
-  command subscriptions on every bind and every subscription under a
-  0.0.0.0 bind, with the loopback-peer exemption. See
+  every subscription from a non-loopback peer on every bind, collector
+  streams on a specific LAN address included, with the loopback-peer
+  exemption - the peer decides, never the bind host. See
   [WebSocket](WebSocket).
 
 Rotating a helper password is `d2 auth add-user` again under the same
-username, which rewrites the record with a fresh salt; no issued session is
-ended by rotation or by removing the user, and there is no in-product
-command that revokes every session. Putting the dashboard behind another proxy, and trusting the
+username, which rewrites every layered copy that stands in place with a
+fresh salt, creating no shadow copy where none stood, and revokes its
+issued sessions; removing the user cuts them too, lowest-precedence copy
+first and stopping at the first refusal, so a failed removal may leave
+the governing copy standing untouched, and
+`d2 auth revoke-sessions --all` alone is best effort, discovery included: a faulty config overlay is excluded, never followed, and named in the loud non-zero failure while the healthy base accounts are still cut, and an unjudgeable `.git` outside the home ends the tolerant climb - no project, the home layer alone, never an outer project, the dropped accounts unnamed: reachable copies are then attempted, an untakeable home-end account lock a collected loud failure beside which each reachable copy is attempted under its own layer lock, a skipped copy named, never a false cut, nothing in the failures certified cut, accounts behind an unjudgeable layer uncut until storage recovers and it runs again; a named revoke, login and the session check stay strict, and still exits non-zero naming the discovery failure and any account or copy it reached and could not cut, standing users root it could not open, or failed enumeration - accounts in a dropped project layer are not named, because nothing enumerated them. One .accounts.lock at the home-end visible root normally serialises add, rotation, removal, named revoke and the login writes in the same chain, readers never taking it, so a mid-rotation check can see the effective copy new and a deeper one old transiently; where that lock open is refused, or the home auth directory never stood and cannot be made - a read-only home - and every copy can be judged with none standing in the refused layer, add, rotation and removal degrade to each standing layer's own lock held together, a layered or unjudgeable account still failing loud whole and a named revoke and the login writes strict as always, degraded writers serialised against each other and the bulk fallback but not against a holder of the home lock itself; chains whose last root differs are not serialised, and the bulk per-copy fallback is not serialised against a standing home lock elsewhere; only successful rotations fully under the home lock do not interleave, and a partial failure or crash between renames can still split a layered account. Add, removal and login beside an unjudgeable home fail closed whole - accounts behind
+an unjudgeable layer stay uncut until storage recovers and it runs again.
+Revocation, password rotation and removal act over every copy in the
+visible chain only - the layers this process discovered; another chain,
+under a different home, layer set or installation this process cannot
+see, keeps its old password and its old sessions standing until the
+command is run in that chain itself. An unknown
+user is an error, never silent success. Putting the dashboard behind another proxy, and trusting the
 generated self-signed certificate in an operating system trust store, are not
 supported paths the product configures: trust is decided from the request
 origin and Host header, so a proxy in front changes what the dashboard sees,

@@ -712,7 +712,15 @@ would do before letting it. That is the install; your own project
 update stays the command below. The housekeeping and audit commands
 negate in the same shape as the serve switches: C<d2 housekeeper
 --dry-run> reports the stale state, temporary files, log rotation and
-expired sessions it would clear without clearing them, and
+expired sessions it judges it would clear without clearing them, though
+it still ensures the state base and roots and F<runtime.json>, the
+sessions root and the log lock, refusals are only met on a real run and
+the preview is no promise - cannot-tell is
+never stale there: an aged state root nobody can attribute, or whose
+recorded layer storage cannot judge, is held whole and named under C<held>,
+an expired session with another copy standing deeper is left governing and
+uncounted, and a fault in any one stage is named under C<faults> by stage
+with C<ok> false while the later stages still run - and
 C<--no-dry-run> is the real sweep where a wrapper said otherwise,
 while C<d2 doctor --no-fix> audits and reports only, repairing nothing
 even where C<--fix> stood earlier on the line.
@@ -737,7 +745,8 @@ F<cli/dd/> and preserves user-owned saved pages.
 When C<d2 init> refreshes a dashboard-managed helper, it compares the
 existing content against the shipped content by
 MD5 inside Perl first. If the content already matches, init skips the copy
-instead of rewriting the file unnecessarily.
+instead of rewriting the file unnecessarily, and restores the executable
+bit where a managed helper has been stripped of it.
 
 When bookmark C<HTML:> or shared C<nav/*.tt> fragments hit any Template
 Toolkit failure - syntax, a missing include, a method or eval that died
@@ -753,13 +762,42 @@ F<cli/> and in child-layer
 F<./.developer-dashboard/cli/> roots, and init must not overwrite or delete
 those user-space files while refreshing the home-only dd namespace.
 
-The public C<d2> entrypoint also stays thin for all built-in commands. It only stages and execs helper assets from F<share/private-cli/>: dedicated
+The public C<d2> entrypoint also stays thin for all built-in commands. In
+normal dispatch it execs the managed helper staged under
+F<~/.developer-dashboard/cli/dd/> - not F<share/private-cli/> itself -
+and asset resolution looks past the distribution share to managed
+home bootstrap candidates, a home candidate counting only where
+managed. Beside a home runtime that can stage no helper or a staged helper or core
+that is no regular file or no managed file - a non-empty unmarked operator file at
+either name never answers as the built-in and stands untouched; an
+empty unmarked file, and a dangling or looped name, are restaged
+over instead - it runs the shipped asset through its
+own interpreter instead, where a shipped asset stands,
+so on an intact install a looped, file-shaped or otherwise unstageable home bricks no unrelated
+command while auth still fails loud over it; where no shipped asset
+stands the command dies loud naming the helper, an unmanaged staged
+file never that asset; a canonical built-in is
+terminal either way, its exact path only, never a project shadow or an
+extension sibling: dedicated
 helper bodies for C<d2 jq>, C<d2 yq>, C<d2 of>,
 C<d2 open-file>, C<d2 workspace>, C<d2 path>,
 C<d2 paths>, C<d2 file>, C<d2 files>, and
 C<d2 ps1>, plus thin wrappers for the
 remaining built-ins that hand off to the shared private
-C<_dashboard-core> runtime.
+C<_dashboard-core> runtime. The supervised seats judge the core the
+same way: the web listener, the collector supervisor, loop and
+worker spawn the staged core only where staging judges it managed -
+a comment mentioning the internal command earns an unmarked operator
+file nothing - and otherwise the shipped core, or a loud refusal
+naming the core, the operator file untouched. Two fallbacks stand
+narrower: an absent staged name, and a managed core not advertising
+itself, keep the staged-path fallback where no shipped core advertises
+either, and a spawn failure there is a spawn failure, never a judged
+refusal. The SSL backend and
+system menu worker builders judge the core beside whatever
+C<DEVELOPER_DASHBOARD_RUNNING_HELPER> names through one shared judge
+the same way: an inherited variable is input, never proof of
+provenance, so it earns an unmarked standing core nothing.
 
 The web stack loads when a server is built, not when a command
 starts. The C<Developer::Dashboard::Web::App> and
@@ -790,10 +828,25 @@ works after a C<cpanm> install and not just from a source checkout.
 
 The system-status provider page, generated when asked for and served like any saved page.
 
-Those helper-backed built-ins
-also rewrite their live process title to C<developer-dashboard ...>, so
+The built-ins that hand off to the shared C<_dashboard-core> also
+rewrite their live process title there to C<developer-dashboard ...>, so
 process listings stay aligned with the public command names instead of
-exposing the staged helper path.
+exposing the staged helper path - with two exemptions. C<serve> and
+C<restart> keep their exec command line and environment at that entry,
+because assigning the title overwrites the argv and environment area and
+would destroy the runtime-root marker the launcher set and the stop
+judgements read; the raw C<_dashboard-core> serve line is already a shape
+every matcher accepts. A title a serving process takes later is a
+separate seat: where the runtime manager builds the web server, that
+process runs as C<d2 web: host:port>. The dedicated helper bodies set no
+title of their own. For every other shared-core command the title is the
+whole remaining command line, not the command name alone:
+C<developer-dashboard>, the command and every argument still standing,
+joined with spaces. Current as-built limit, flagged for ruling and not a
+promise: a secret passed as an argument to a shared-core command
+therefore stands in that process title while the core runs, so
+C<d2 auth add-user E<lt>usernameE<gt> E<lt>passwordE<gt>> carries the
+password in the process listing.
 
 When C<d2> re-execs a Perl-backed helper or hook, it also forces the
 same active dashboard F<lib/> root into that child Perl process. That keeps

@@ -600,7 +600,17 @@ transcripts by their configured lines or window, and sweeps expired helper
 sessions, and it reports what it scanned and what it removed. `--dry-run`
 reports exactly what a real run would scan, remove and rotate, and changes
 nothing - read that first where the state tree holds something you are unsure
-about. The web log is not rotated by it, or by anything else in the product:
+about. An aged state root nobody can attribute - no runtime metadata, a
+corrupt or unreadable record, one recording no runtime root, or one recording
+no absolute runtime root - a bare name, blank space, a number or a relative
+path, never judged against the collector directory - is never
+deleted unconditionally: it is held whole and named in the report under
+`held`, path and reason, as is a root whose recorded layer storage cannot
+judge. On Windows a root-relative or drive-relative recorded root is held
+too, never judged against the collector drive. No stage loses the report:
+a fault in any one leaves the removals done named, the fault named beside
+them, and `ok` false. Only a layer confirmed absent is stale, so judging an orphan the
+report names is yours. The web log is not rotated by it, or by anything else in the product:
 collector transcripts have a retention policy, the web log simply grows, and
 trimming it is yours.
 

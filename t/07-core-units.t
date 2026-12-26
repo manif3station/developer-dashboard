@@ -4473,13 +4473,40 @@ ok( !defined $runner->stop_loop('missing-loop'), 'stop_loop returns undef when n
 my $timeout_marker = File::Spec->catfile( $home, 'timeout-started-794' );
 unlink $timeout_marker;
 my $timeout_job = {
-    name       => 'timeout.collector',
-    command    => $perl_shell . q{ -e 'open my $f, q(>), $ARGV[0] or die $!; print $f q(started794); close $f or die $!; sleep 60' "} . _shell_path($timeout_marker) . '"',
+    name => 'timeout.collector',
+    # Bare perl, as the env job below spells it, never $^X: this
+    # is a shell command, and on Windows $^X is a backslash path.
+    # Where a POSIX shell takes the run (issue 494) those
+    # backslashes are escapes, the name that reaches the shell
+    # exists nowhere, and the shell exits 127 at once - a command
+    # that never ran, judged as a timeout that never fired
+    # (build 1173, 127 not 124). The pin is the runner's bound,
+    # not the interpreter's path.
+    # A flushed marker before the sleep, and a bound with room
+    # for a loaded box to start a shell and a perl inside it:
+    # 200ms from spawn judged a timeout over a command that may
+    # never have run at all, shell startup under load greening
+    # it whole. The marker is closed before the sleep, so the
+    # kill cannot lose it, and thirty seconds of sleep against a
+    # three second bound leaves the elapsed time load-bearing.
+    # chr(62) is the write mode spelled so no shell in the chain
+    # can read it as a redirection.
+    command    => q{perl -e 'open my $f, chr(62), $ENV{DD573_TIMEOUT_MARKER} or die $!; print $f qq(started794\n); close $f or die $!; sleep 60'},
     cwd        => 'home',
+    env        => { DD573_TIMEOUT_MARKER => $timeout_marker },
     timeout_ms => 5000,
 };
+my $timeout_start  = Time::HiRes::time();
 my $timeout_result = $runner->run_once($timeout_job);
-ok( -f $timeout_marker, 'the timed out perl genuinely started (marker written before sleep)' );
+my $timeout_elapsed = Time::HiRes::time() - $timeout_start;
+my $timeout_ran = do {
+    open my $fh, '<:raw', $timeout_marker or undef;
+    $fh ? do { local $/; my $text = scalar <$fh>; close $fh; $text } : undef;
+};
+ok( defined $timeout_ran && $timeout_ran =~ /\Astarted794\r?\n\z/ && $timeout_elapsed < 20,
+    'premise: the timed out command really ran - its marker was flushed before the sleep, and the bound cut it short' )
+  or diag( 'marker ' . ( defined $timeout_ran ? "[$timeout_ran]" : 'absent' )
+      . " elapsed $timeout_elapsed exit $timeout_result->{exit_code}" );
 is( $timeout_result->{exit_code}, 124, 'collector runner enforces timeouts' );
 ok( $timeout_result->{timed_out}, 'collector runner marks timed out jobs' );
 
@@ -5827,7 +5854,11 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
         make_path($helper_root);
         my $staged_helper = File::Spec->catfile( $helper_root, '_dashboard-core' );
         open my $helper_fh, '>', $staged_helper or die "Unable to write $staged_helper: $!";
-        print {$helper_fh} "collector-loop-foreground\ncollector-worker-foreground\n";
+        # Issue 573: the staged core stands only where staging judges it
+        # managed, so this fixture carries the ownership marker in its
+        # literal shipped spelling. An unmarked file at this name, however
+        # its text reads, is judged in its own block below.
+        print {$helper_fh} "# developer-dashboard-managed-helper: _dashboard-core\ncollector-loop-foreground\ncollector-worker-foreground\n";
         close $helper_fh or die "Unable to close $staged_helper: $!";
 
         no warnings 'redefine';
@@ -5891,7 +5922,7 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
         make_path($helper_root);
         my $staged_helper = File::Spec->catfile( $helper_root, '_dashboard-core' );
         open my $staged_fh, '>', $staged_helper or die "Unable to write $staged_helper: $!";
-        print {$staged_fh} "collector-worker-foreground\n";
+        print {$staged_fh} "# developer-dashboard-managed-helper: _dashboard-core\ncollector-worker-foreground\n";
         close $staged_fh or die "Unable to close $staged_helper: $!";
 
         my $shipped_root = tempdir( CLEANUP => 1 );
@@ -5915,7 +5946,7 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
         make_path($helper_root);
         my $staged_helper = File::Spec->catfile( $helper_root, '_dashboard-core' );
         open my $staged_fh, '>', $staged_helper or die "Unable to write $staged_helper: $!";
-        print {$staged_fh} "collector-worker-foreground\n";
+        print {$staged_fh} "# developer-dashboard-managed-helper: _dashboard-core\ncollector-worker-foreground\n";
         close $staged_fh or die "Unable to close $staged_helper: $!";
 
         my $shipped_root = tempdir( CLEANUP => 1 );
@@ -5931,6 +5962,54 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
             $runner->_dashboard_core_helper_path('collector-loop-foreground'),
             $staged_helper,
             '_dashboard_core_helper_path falls back to the staged helper path when neither staged nor shipped helpers expose the requested collector command',
+        );
+    }
+
+    {
+        # Issue 573, the other half of the same contract: an unmarked
+        # operator file at the core name earns nothing from its text.
+        # Where the shipped core advertises the command it stands in
+        # the unmarked file's place; where no shipped core does, the
+        # resolver dies loud naming the core instead of handing a
+        # spawn somebody else's file, and that file stands untouched.
+        my $helper_root = File::Spec->catdir( $paths->home_runtime_root, 'cli', 'dd' );
+        make_path($helper_root);
+        my $staged_helper = File::Spec->catfile( $helper_root, '_dashboard-core' );
+        my $operator_body = "# the operator own file\ncollector-loop-foreground\n";
+        open my $staged_fh, '>', $staged_helper or die "Unable to write $staged_helper: $!";
+        print {$staged_fh} $operator_body;
+        close $staged_fh or die "Unable to close $staged_helper: $!";
+
+        my $shipped_root = tempdir( CLEANUP => 1 );
+        my $shipped_helper = File::Spec->catfile( $shipped_root, '_dashboard-core' );
+        open my $shipped_fh, '>', $shipped_helper or die "Unable to write $shipped_helper: $!";
+        print {$shipped_fh} "collector-loop-foreground\n";
+        close $shipped_fh or die "Unable to close $shipped_helper: $!";
+
+        no warnings 'redefine';
+        local *Developer::Dashboard::CollectorRunner::is_windows = sub { return 1 };
+        local *Developer::Dashboard::InternalCLI::_helper_asset_path = sub { return $shipped_helper };
+        is(
+            $runner->_dashboard_core_helper_path('collector-loop-foreground'),
+            $shipped_helper,
+            '_dashboard_core_helper_path never prefers an unmarked staged core, however its text reads - the shipped helper stands in its place',
+        );
+
+        open my $lacking_fh, '>', $shipped_helper or die "Unable to rewrite $shipped_helper: $!";
+        print {$lacking_fh} "other-command\n";
+        close $lacking_fh or die "Unable to close $shipped_helper: $!";
+        dies_like(
+            sub { $runner->_dashboard_core_helper_path('collector-loop-foreground') },
+            qr/Unable to run the internal command 'collector-loop-foreground'.*no managed core file/s,
+            '_dashboard_core_helper_path dies loud naming the core where an unmarked staged core stands and no shipped core exposes the requested collector command',
+        );
+        open my $after_fh, '<', $staged_helper or die "Unable to read $staged_helper: $!";
+        my $after_body = do { local $/; <$after_fh> };
+        close $after_fh or die "Unable to close $staged_helper: $!";
+        is(
+            $after_body,
+            $operator_body,
+            'the unmarked operator file at the core name stands untouched through both refusals',
         );
     }
 
@@ -6543,10 +6622,21 @@ dies_like(
     );
 
     my $invalid_rotation_housekeeper = Developer::Dashboard::Housekeeper->new( paths => $invalid_rotation_paths );
-    dies_like(
-        sub { $invalid_rotation_housekeeper->run( min_age_seconds => 0 ) },
+    # Issue 573: a stated retention nobody can honour is that job's
+    # fault in the report, never a death losing the whole run - the
+    # cleanup that needs no rotation stands, ok false, the value
+    # fault named in words exactly as explicitly as the death named
+    # it. The real-CLI contract is t/1180 cell 62.
+    my $invalid_rotation_result = eval { $invalid_rotation_housekeeper->run( min_age_seconds => 0 ) };
+    my $invalid_rotation_crash = $@ || '';
+    ok(
+        ref $invalid_rotation_result eq 'HASH' && !$invalid_rotation_result->{ok},
+        'housekeeper loses no whole run to an invalid collector rotation retention value - the report stands at ok false',
+    ) or diag("crash [$invalid_rotation_crash]");
+    like(
+        join( ' ', map { $_->{fault} || '' } @{ ( $invalid_rotation_result || {} )->{faults} || [] } ),
         qr/collector rotation weeks for broken\.rotator must be a non-negative integer/,
-        'housekeeper rejects invalid collector rotation retention values explicitly',
+        'housekeeper names invalid collector rotation retention values explicitly in the report',
     );
 }
 
@@ -6556,7 +6646,8 @@ dies_like(
     my $branch_keeper = Developer::Dashboard::Housekeeper->new( paths => $branch_paths );
     my $state_base = $branch_paths->state_base_root;
     my $active_root = File::Spec->catdir( $branch_home, '.developer-dashboard' );
-    my $stale_dir = File::Spec->catdir( $state_base, 'stale-invalid-json' );
+    my $invalid_dir = File::Spec->catdir( $state_base, 'held-invalid-json' );
+    my $absent_dir = File::Spec->catdir( $state_base, 'stale-absent-runtime' );
     # Issue 479, PR 582 review: a state root's directory name
     # IS its runtime key (the 32-hex hash of its runtime root),
     # so the scanned root is staged in that shape and its
@@ -6569,12 +6660,22 @@ dies_like(
     my $live_dir = File::Spec->catdir( $state_base, $live_key );
     my $existing_runtime_root = File::Spec->catdir( $branch_home, 'existing-runtime', '.developer-dashboard' );
     my $preserved_dir = File::Spec->catdir( $state_base, 'preserved-runtime' );
-    make_path( $active_root, $stale_dir, File::Spec->catdir( $live_dir, 'collectors' ), $existing_runtime_root, $preserved_dir );
+    make_path( $active_root, $invalid_dir, $absent_dir, File::Spec->catdir( $live_dir, 'collectors' ), $existing_runtime_root, $preserved_dir );
 
-    my $stale_meta = File::Spec->catfile( $stale_dir, 'runtime.json' );
-    open my $stale_meta_fh, '>', $stale_meta or die "Unable to write $stale_meta: $!";
-    print {$stale_meta_fh} "{ not-json }\n";
-    close $stale_meta_fh or die "Unable to close $stale_meta: $!";
+    my $invalid_meta = File::Spec->catfile( $invalid_dir, 'runtime.json' );
+    open my $invalid_meta_fh, '>', $invalid_meta or die "Unable to write $invalid_meta: $!";
+    print {$invalid_meta_fh} "{ not-json }\n";
+    close $invalid_meta_fh or die "Unable to close $invalid_meta: $!";
+
+    my $absent_meta = File::Spec->catfile( $absent_dir, 'runtime.json' );
+    open my $absent_meta_fh, '>', $absent_meta or die "Unable to write $absent_meta: $!";
+    print {$absent_meta_fh} json_encode(
+        {
+            runtime_root => File::Spec->catdir( $branch_home, 'gone-runtime', '.developer-dashboard' ),
+            app_name     => $branch_paths->app_name,
+        }
+    );
+    close $absent_meta_fh or die "Unable to close $absent_meta: $!";
 
     my $preserved_meta = File::Spec->catfile( $preserved_dir, 'runtime.json' );
     open my $preserved_meta_fh, '>', $preserved_meta or die "Unable to write $preserved_meta: $!";
@@ -6591,7 +6692,7 @@ dies_like(
     print {$pid_fh} "$$\n";
     close $pid_fh or die "Unable to close $pidfile: $!";
 
-    for my $aged_path ( $stale_dir, $stale_meta, $live_dir, File::Spec->catdir( $live_dir, 'collectors' ), $pidfile, $preserved_dir, $preserved_meta ) {
+    for my $aged_path ( $invalid_dir, $invalid_meta, $absent_dir, $absent_meta, $live_dir, File::Spec->catdir( $live_dir, 'collectors' ), $pidfile, $preserved_dir, $preserved_meta ) {
         utime time - 7200, time - 7200, $aged_path or die "Unable to age $aged_path: $!";
     }
 
@@ -6605,6 +6706,7 @@ dies_like(
     # neither be needed nor accepted here (the hermetic block
     # below carries that negative control).
     my @removed;
+    my $held = [];
     {
         no warnings 'redefine';
         local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub {
@@ -6618,13 +6720,23 @@ dies_like(
         @removed = $branch_keeper->_cleanup_state_roots(
             min_age_seconds => 60,
             scanned         => { state_roots => 0, ajax_temp_files => 0 },
+            held            => $held,
         );
-        ok( !-d $stale_dir, 'cleanup_state_roots removes stale state roots with invalid metadata payloads' );
+        ok( -d $invalid_dir, 'cleanup_state_roots holds aged state roots with invalid metadata payloads whole (issue 573)' );
+        ok(
+            ( grep { $_->{kind} eq 'state-root' && $_->{path} eq $invalid_dir && ( $_->{reason} // '' ) =~ /[A-Za-z]/ } @{$held} ),
+            'cleanup_state_roots names the invalid-metadata root it held, with a reason in words',
+        );
+        ok(
+            !( grep { $_->{path} eq $invalid_dir } @removed ),
+            'cleanup_state_roots never reports an invalid-metadata root as removed',
+        );
+        ok( !-d $absent_dir, 'cleanup_state_roots still removes aged state roots whose recorded runtime root is confirmed absent' );
         ok( -d $live_dir, 'cleanup_state_roots keeps state roots whose collector pidfile points at a live process' );
         ok( -d $preserved_dir, 'cleanup_state_roots keeps old state roots whose runtime metadata still points at an existing runtime root' );
         ok(
-            grep( { $_->{path} eq $stale_dir } @removed ),
-            'cleanup_state_roots reports stale invalid-metadata roots as removed',
+            ( grep { $_->{path} eq $absent_dir } @removed ),
+            'cleanup_state_roots reports confirmed-absent roots as removed',
         );
         ok( !$branch_keeper->_state_root_is_stale( $preserved_dir, 60 ), '_state_root_is_stale keeps roots whose runtime metadata still resolves to a live runtime root' );
         ok( $branch_keeper->_state_root_has_live_collectors($live_dir), '_state_root_has_live_collectors returns true for live collector pidfiles' );
@@ -6637,7 +6749,10 @@ dies_like(
     print {$blank_runtime_meta_fh} json_encode( { runtime_root => '' } );
     close $blank_runtime_meta_fh or die "Unable to close $blank_runtime_meta: $!";
     utime time - 7200, time - 7200, $blank_runtime_meta_dir, $blank_runtime_meta or die "Unable to age $blank_runtime_meta_dir metadata";
-    ok( $branch_keeper->_state_root_is_stale( $blank_runtime_meta_dir, 60 ), '_state_root_is_stale treats empty runtime_root metadata as stale' );
+    ok( !$branch_keeper->_state_root_is_stale( $blank_runtime_meta_dir, 60 ), '_state_root_is_stale never treats empty runtime_root metadata as stale (issue 573)' );
+    my ( $blank_verdict, $blank_reason ) = $branch_keeper->_state_root_verdict( $blank_runtime_meta_dir, 60 );
+    is( $blank_verdict, 'held', '_state_root_verdict holds a root whose metadata records no runtime root' );
+    ok( ( $blank_reason // '' ) =~ /[A-Za-z]/, '_state_root_verdict gives the held rootless root a reason in words' );
 
     my $missing_runtime_meta_dir = File::Spec->catdir( $state_base, 'missing-runtime-root' );
     make_path($missing_runtime_meta_dir);
@@ -6646,7 +6761,7 @@ dies_like(
     print {$missing_runtime_meta_fh} json_encode( { runtime_root => File::Spec->catdir( $branch_home, 'missing-runtime', '.developer-dashboard' ) } );
     close $missing_runtime_meta_fh or die "Unable to close $missing_runtime_meta: $!";
     utime time - 7200, time - 7200, $missing_runtime_meta_dir, $missing_runtime_meta or die "Unable to age $missing_runtime_meta_dir metadata";
-    ok( $branch_keeper->_state_root_is_stale( $missing_runtime_meta_dir, 60 ), '_state_root_is_stale treats missing runtime_root metadata targets as stale' );
+    ok( $branch_keeper->_state_root_is_stale( $missing_runtime_meta_dir, 60 ), '_state_root_is_stale treats a recorded absolute runtime root confirmed absent as stale' );
 
     my $array_meta_dir = File::Spec->catdir( $state_base, 'array-metadata' );
     make_path($array_meta_dir);
@@ -6655,6 +6770,9 @@ dies_like(
     print {$array_meta_fh} "[]\n";
     close $array_meta_fh or die "Unable to close $array_meta_file: $!";
     ok( !$branch_keeper->_read_state_metadata($array_meta_dir), '_read_state_metadata rejects non-hash JSON payloads' );
+    utime time - 7200, time - 7200, $array_meta_dir, $array_meta_file or die "Unable to age $array_meta_dir metadata";
+    my ($array_verdict) = $branch_keeper->_state_root_verdict( $array_meta_dir, 60 );
+    is( $array_verdict, 'held', '_state_root_verdict holds an aged root whose metadata is not a record (issue 573)' );
 
     my $young_dir = File::Spec->catdir( $state_base, 'young-state-root' );
     make_path($young_dir);
@@ -6776,6 +6894,126 @@ dies_like(
         );
     }
     chdir $scope_cwd or die "Unable to chdir back to $scope_cwd: $!";
+}
+
+{
+    # Issue 573, live precedence at cleanup: the live roots above
+    # carry no metadata, so under the held rule they would stand
+    # on disk whether or not their loop was ever judged live -
+    # kept there proves nothing about the verdict's order. This
+    # pair makes the loop load-bearing. Both roots are aged,
+    # both are named for a 32-hex runtime key, both record the
+    # same absolute runtime root confirmed absent, and both
+    # carry a housekeeper pidfile naming this live process; the
+    # one difference is that the process identifies itself as
+    # the first root's own loop and proves nothing for the twin.
+    # The metadata alone is stale, so the twin is removed; the
+    # root whose own loop lives is kept outright, neither held
+    # nor removed, which only the live judgement standing
+    # before the metadata judgement can deliver.
+    my $precedence_cwd = getcwd();
+    my $precedence_neutral = tempdir(CLEANUP => 1);
+    chdir $precedence_neutral or die "Unable to chdir to $precedence_neutral: $!";
+    local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = tempdir(CLEANUP => 1);
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+    my $precedence_home   = tempdir(CLEANUP => 1);
+    local $ENV{HOME} = $precedence_home;
+    my $precedence_paths  = Developer::Dashboard::PathRegistry->new( home => $precedence_home );
+    my $precedence_keeper = Developer::Dashboard::Housekeeper->new( paths => $precedence_paths );
+    my $precedence_base   = $precedence_paths->state_base_root;
+    my $precedence_live_key = '5730c011ec7045730c011ec7045730ab';
+    my $precedence_twin_key = '5730deadc011ec705730deadc011ec70';
+    my $precedence_live_dir = File::Spec->catdir( $precedence_base, $precedence_live_key );
+    my $precedence_twin_dir = File::Spec->catdir( $precedence_base, $precedence_twin_key );
+    my $precedence_gone = File::Spec->catdir( $precedence_home, 'gone-runtime', '.developer-dashboard' );
+
+    for my $dir ( $precedence_live_dir, $precedence_twin_dir ) {
+        make_path( File::Spec->catdir( $dir, 'collectors' ) );
+        my $metadata = File::Spec->catfile( $dir, 'runtime.json' );
+        open my $metadata_fh, '>', $metadata or die "Unable to write $metadata: $!";
+        print {$metadata_fh} json_encode(
+            {
+                runtime_root => $precedence_gone,
+                app_name     => $precedence_paths->app_name,
+            }
+        );
+        close $metadata_fh or die "Unable to close $metadata: $!";
+        my $pidfile = File::Spec->catfile( $dir, 'collectors', 'housekeeper.pid' );
+        open my $pid_fh, '>', $pidfile or die "Unable to write $pidfile: $!";
+        print {$pid_fh} "$$\n";
+        close $pid_fh or die "Unable to close $pidfile: $!";
+        utime time - 7200, time - 7200, $dir, File::Spec->catdir( $dir, 'collectors' ), $metadata, $pidfile
+          or die "Unable to age $dir: $!";
+    }
+
+    ok(
+        $precedence_live_key =~ /\A[0-9a-f]{32}\z/ && $precedence_twin_key =~ /\A[0-9a-f]{32}\z/,
+        'issue 573 live precedence: both roots are staged in the 32-hex shape a state root key carries'
+    );
+    ok( !-e $precedence_gone && File::Spec->file_name_is_absolute($precedence_gone),
+        'issue 573 live precedence: the recorded runtime root is absolute and confirmed absent' );
+    is(
+        ( $precedence_keeper->_read_state_metadata($precedence_live_dir) || {} )->{runtime_root},
+        $precedence_gone,
+        'issue 573 live precedence: the live root metadata really records the absent runtime root'
+    );
+    is(
+        ( $precedence_keeper->_read_state_metadata($precedence_twin_dir) || {} )->{runtime_root},
+        $precedence_gone,
+        'issue 573 live precedence: the twin metadata records that same absent runtime root'
+    );
+    ok(
+        $precedence_keeper->_path_is_old_enough( $precedence_live_dir, 60 )
+          && $precedence_keeper->_path_is_old_enough( $precedence_twin_dir, 60 ),
+        'issue 573 live precedence: both roots are old enough for cleanup to judge'
+    );
+
+    {
+        no warnings 'redefine';
+        # A real loop's scoped environ at the reader seam, as
+        # above: this process is the live root's own housekeeper
+        # loop, naming that root's key and directory, so the
+        # same pidfile number in the twin identifies a different
+        # runtime and is no proof there.
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub {
+            my ( undef, $asked, $key ) = @_;
+            return undef if $asked != $$;
+            return 'housekeeper'        if $key eq 'DEVELOPER_DASHBOARD_LOOP_NAME';
+            return $precedence_live_key if $key eq 'DEVELOPER_DASHBOARD_LOOP_RUNTIME';
+            return $precedence_live_dir if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+            return undef;
+        };
+        ok( $precedence_keeper->_state_root_has_live_collectors($precedence_live_dir),
+            'issue 573 live precedence: the live root own loop is proven live in that root scope' );
+        ok( !$precedence_keeper->_state_root_has_live_collectors($precedence_twin_dir),
+            'issue 573 live precedence: the twin carries no live proof, its pidfile naming another runtime loop' );
+        my ($precedence_live_verdict) = $precedence_keeper->_state_root_verdict( $precedence_live_dir, 60 );
+        is( $precedence_live_verdict, 'kept',
+            'issue 573 live precedence: confirmed-absent metadata under a living own loop is kept, never held or stale' );
+        my ($precedence_twin_verdict) = $precedence_keeper->_state_root_verdict( $precedence_twin_dir, 60 );
+        is( $precedence_twin_verdict, 'stale',
+            'issue 573 live precedence: that same metadata without the live proof is stale' );
+
+        my $precedence_held = [];
+        my @precedence_removed = $precedence_keeper->_cleanup_state_roots(
+            min_age_seconds => 60,
+            scanned         => { state_roots => 0 },
+            held            => $precedence_held,
+        );
+        ok( -d $precedence_live_dir,
+            'issue 573 live precedence: cleanup keeps the aged root whose recorded runtime is gone while its own loop lives' );
+        ok( !( grep { $_->{path} eq $precedence_live_dir } @{$precedence_held} ),
+            'issue 573 live precedence: the live root is not held' );
+        ok( !( grep { $_->{path} eq $precedence_live_dir } @precedence_removed ),
+            'issue 573 live precedence: the live root is not reported removed' );
+        ok( !-d $precedence_twin_dir,
+            'issue 573 live precedence: cleanup removes the twin without live proof' );
+        ok( ( grep { $_->{kind} eq 'state-root' && $_->{path} eq $precedence_twin_dir } @precedence_removed ),
+            'issue 573 live precedence: the twin removal is reported' );
+        ok( !( grep { $_->{path} eq $precedence_twin_dir } @{$precedence_held} ),
+            'issue 573 live precedence: the twin is removed outright, never held' );
+    }
+    chdir $precedence_cwd or die "Unable to chdir back to $precedence_cwd: $!";
 }
 
 {

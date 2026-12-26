@@ -35,8 +35,10 @@ sub new {
 # Removes stale dashboard temp state and dashboard-owned temp files.
 # Input: optional min_age_seconds integer, optional now_epoch integer for
 # deterministic testing, and optional dry_run boolean (DD-613) - when true,
-# reports exactly what a real run would scan/remove/rotate without touching
-# any file, directory, collector log, or session record on disk.
+# reports the judgement of what a real run would scan/hold/remove/rotate,
+# removing and rotating nothing; it still ensures the state base and
+# roots and runtime.json, the sessions root and the log lock, refusals
+# are only met on a real run, and the preview is no promise.
 # Output: hash reference summary with scan counts and removed item details.
 sub run {
     my ( $self, %args ) = @_;
@@ -54,41 +56,159 @@ sub run {
         expired_sessions  => 0,
     };
 
-    push @{$removed}, $self->_cleanup_state_roots( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run );
-    push @{$removed}, $self->_cleanup_temp_files( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run );
-    push @{$removed}, $self->_rotate_collector_logs( scanned => $scanned, now_epoch => $args{now_epoch}, dry_run => $dry_run );
-    $scanned->{expired_sessions} = $self->_sweep_expired_sessions( dry_run => $dry_run );
+    my $held = [];
+    my @faults;
+    # Issue 573: a config nobody can load loses no whole run. The
+    # preflight loaded the merged config unguarded before any stage,
+    # so one unparseable config.json - a file only the collector-log
+    # stage needs - died with no state root, no temp file and no
+    # expired session collected and no report to say so. The load is
+    # judged alone now, whatever it dies of: unparseable JSON, an
+    # unsupported collector mode, a bad multiple value, storage
+    # refusing the read. The fault stands in the report under
+    # config, ok false, the collector-log stage alone does not run,
+    # and every cleanup that needs no config - state roots, temp
+    # files, the expired-session sweep - is done and named as usual.
+    # Never silent whole loss, never silent success over a config
+    # nobody could read.
+    my $jobs = eval { $self->_config->collectors || [] };
+    if ( !defined $jobs ) {
+        my $fault = $@ || "the merged config could not be loaded, without a reason\n";
+        _rethrow_collector_timeout($fault);
+        $fault =~ s/\s+\z//;
+        push @faults, { kind => 'config', fault => "the merged config could not be loaded, so no collector log was rotated: $fault" };
+    }
+    else {
+        # Issue 573: a rotation nobody can honour loses no whole
+        # run, whatever shape the fault takes. An unsupported key
+        # is no stated retention at all; a supported key stating a
+        # value nobody can honour - weeks "soon" - and a rotation
+        # that is no hash at all are the same seat: that job's
+        # fault in the report, in words exactly as explicitly as
+        # the old death named it, never a death before every stage
+        # losing the state roots, the temp files, the expired
+        # sessions and the report. That job's log alone is not
+        # rotated, ok is false, and the cleanup that needs no
+        # rotation is done and named as usual.
+        my @honourable;
+        for my $job ( @{$jobs} ) {
+            if ( ref($job) ne 'HASH' || !$job->{name} ) { push @honourable, $job; next; }
+            my $name = $job->{name};
+            my ($bad_shape) = grep { exists $job->{$_} && ref( $job->{$_} ) ne 'HASH' } qw(rotation rotations);
+            if ($bad_shape) {
+                push @faults, { kind => 'collector-logs',
+                    fault => "collector $bad_shape for $name must be a hash of retention values, so no log was rotated for $name" };
+                next;
+            }
+            my $rotation = $self->_collector_rotation($job);
+            if ( !keys %{$rotation} ) { push @honourable, $job; next; }
+            my $judged = eval { $self->_collector_store->_normalize_rotation( $name, $rotation ); 1 };
+            if ($judged) { push @honourable, $job; next; }
+            my $fault = $@ || "the collector rotation for $name could not be judged, without a reason\n";
+            _rethrow_collector_timeout($fault);
+            $fault =~ s/\s+\z//;
+            push @faults, { kind => 'collector-logs', fault => "$fault, so no log was rotated for $name" };
+        }
+        $jobs = \@honourable;
+    }
+    # Issue 573: no stage loses the report. Each stage records its
+    # removals into the report as they happen and is guarded alone, so
+    # a refusal in any one - a temp unlink storage refuses after a
+    # real state removal, a rotation fault - leaves the cleanup done
+    # named, the fault named beside it, ok false, and the later stages
+    # still run. Never cleaned and lost, never silent success.
+    my @stages = (
+        [ 'state-roots', sub { $self->_cleanup_state_roots( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run, held => $held, removed_sink => $removed ) } ],
+        [ 'temp-files', sub { $self->_cleanup_temp_files( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run, removed_sink => $removed ) } ],
+        ( defined $jobs ? [ 'collector-logs', sub { $self->_rotate_collector_logs( jobs => $jobs, scanned => $scanned, now_epoch => $args{now_epoch}, dry_run => $dry_run, removed_sink => $removed ) } ] : () ),
+    );
+    for my $stage (@stages) {
+        my $done = eval { $stage->[1]->(); 1 };
+        next if $done;
+        my $fault = $@ || "the $stage->[0] stage failed without a reason\n";
+        _rethrow_collector_timeout($fault);
+        $fault =~ s/\s+\z//;
+        push @faults, { kind => $stage->[0], fault => $fault };
+    }
+    # Issue 573: the expired-session sweep asks the strict session roots,
+    # so beside a layer storage cannot judge it dies loud - after the
+    # removals above have really happened. Unguarded, the whole report
+    # died with it and the operator was told cleanup failed over a tree
+    # already cleaned, with nothing anywhere saying what went. The sweep
+    # resolves every root before it unlinks anything, so a death here
+    # means no session was touched: the cleanup that can be done stands
+    # in the report, the fault is named in it in words, ok is false, and
+    # no session is counted as collected. Never cleaned and lost, and
+    # never silent success over a layer nobody could judge. A standing
+    # session name that is no regular file, a fifo above all, or one
+    # storage cannot judge is the sweep's own fault beside its work,
+    # never an open that hangs the run and never a silent skip: the
+    # record is left standing and named where no record stands behind
+    # the name, the expired sessions beside it are collected and
+    # counted as collected, and ok is false.
+    my @session_faults;
+    my $swept = eval { $self->_sweep_expired_sessions( dry_run => $dry_run, faults => \@session_faults ) };
+    push @faults, map { { kind => 'expired-sessions', fault => $_ } } @session_faults;
+    if ( defined $swept ) {
+        $scanned->{expired_sessions} = $swept;
+    }
+    else {
+        my $fault = $@ || "the expired-session sweep failed without a reason\n";
+        _rethrow_collector_timeout($fault);
+        $fault =~ s/\s+\z//;
+        push @faults, {
+            kind  => 'expired-sessions',
+            fault => $fault,
+        };
+    }
 
     return {
-        ok               => 1,
+        ok               => @faults ? 0 : 1,
         happened_at      => _now_iso8601( tz => "utc" ),
         min_age_seconds  => $min_age_seconds + 0,
         dry_run          => $dry_run,
         scanned          => $scanned,
         removed          => $removed,
         removed_count    => scalar @{$removed},
+        ( @{$held} ? ( held => $held ) : () ),
+        ( @faults ? ( faults => \@faults ) : () ),
     };
+}
+
+# _rethrow_collector_timeout($fault)
+# Lets the CollectorRunner timeout sentinel escape local report-building evals.
+# Input: captured exception text.
+# Output: no value; rethrows the timeout sentinel and returns for other faults.
+sub _rethrow_collector_timeout {
+    my ($fault) = @_;
+    die $fault if defined $fault && $fault =~ /\A__COLLECTOR_TIMEOUT__\s*\z/;
+    return;
 }
 
 # _sweep_expired_sessions(%args)
 # Removes expired helper-session records through the session store so stale
 # session files cannot accumulate unbounded between logins.
-# Input: optional dry_run boolean.
+# Input: optional dry_run boolean, and an optional faults array reference
+# the sweep's unjudgeable-record faults are pushed into in words.
 # Output: count of expired session files removed (or that would be removed).
 sub _sweep_expired_sessions {
     my ( $self, %args ) = @_;
     my $sessions = Developer::Dashboard::SessionStore->new( paths => $self->{paths} );
-    return $sessions->sweep_expired( dry_run => $args{dry_run} );
+    return $sessions->sweep_expired( dry_run => $args{dry_run}, faults => $args{faults} );
 }
 
 # _rotate_collector_logs(%args)
 # Applies configured collector log retention rules through the collector storage layer.
-# Input: scanned hash reference, optional now_epoch integer, and optional dry_run boolean.
+# Input: scanned hash reference, optional now_epoch integer, optional dry_run
+# boolean, and optional jobs array reference - the collectors the caller
+# already loaded and judged, so a run never loads the merged config twice;
+# absent, the config is loaded here as it always was.
 # Output: list of collector-log rotation summary hash references.
 sub _rotate_collector_logs {
     my ( $self, %args ) = @_;
     my @rotated;
-    for my $job ( @{ $self->_config->collectors || [] } ) {
+    my $jobs = exists $args{jobs} ? $args{jobs} : $self->_config->collectors;
+    for my $job ( @{ $jobs || [] } ) {
         next if ref($job) ne 'HASH';
         my $name = $job->{name} || next;
         my $rotation = $self->_collector_rotation($job);
@@ -100,14 +220,16 @@ sub _rotate_collector_logs {
             now_epoch => $args{now_epoch},
             dry_run   => $args{dry_run},
         );
-        push @rotated, $result if $result;
+        if ($result) { push @rotated, $result; push @{ $args{removed_sink} }, $result if $args{removed_sink}; }
     }
     return @rotated;
 }
 
 # _cleanup_state_roots(%args)
 # Removes stale hashed runtime state roots from the shared temp state tree.
-# Input: min_age_seconds integer, scanned hash reference, and optional dry_run boolean.
+# Input: min_age_seconds integer, scanned hash reference, optional dry_run
+# boolean, and optional held array reference - an aged root storage cannot
+# attribute or judge is pushed there, path and reason, instead of removed.
 # Output: list of removed (or would-be-removed) item hash references.
 sub _cleanup_state_roots {
     my ( $self, %args ) = @_;
@@ -126,8 +248,16 @@ sub _cleanup_state_roots {
         next if !-d $dir;
         $args{scanned}{state_roots}++;
         next if $active_roots{$dir};
-        next if !$self->_state_root_is_stale( $dir, $args{min_age_seconds} );
-        push @removed, $self->_remove_tree( $dir, 'state-root', dry_run => $args{dry_run} );
+        my ( $verdict, $reason ) = $self->_state_root_verdict( $dir, $args{min_age_seconds} );
+        if ( $verdict eq 'held' ) {
+            push @{ $args{held} }, { kind => 'state-root', path => $dir, reason => $reason }
+              if $args{held};
+            next;
+        }
+        next if $verdict ne 'stale';
+        my $item = $self->_remove_tree( $dir, 'state-root', dry_run => $args{dry_run} );
+        push @removed, $item;
+        push @{ $args{removed_sink} }, $item if $args{removed_sink};
     }
     closedir $dh;
     return @removed;
@@ -152,10 +282,9 @@ sub _cleanup_temp_files {
             my $label = $kind eq 'ajax-temp-file' ? 'Ajax temp file' : 'runtime result temp file';
             die "Unable to remove stale $label $path: $!";
         }
-        push @removed, {
-            kind => $kind,
-            path => $path,
-        };
+        my $item = { kind => $kind, path => $path };
+        push @removed, $item;
+        push @{ $args{removed_sink} }, $item if $args{removed_sink};
     }
     return @removed;
 }
@@ -214,23 +343,84 @@ sub _collector_rotation {
     return \%rotation;
 }
 
+# _state_root_verdict($dir, $min_age_seconds)
+# Judges one hashed runtime state root for cleanup.
+# Input: state root directory path and minimum-age integer.
+# Output: 'stale' when the root should be removed, 'held' plus a reason in
+# words when an aged root cannot be attributed or judged and must stand
+# whole, or 'kept' for a root cleanup simply leaves alone.
+sub _state_root_verdict {
+    my ( $self, $dir, $min_age_seconds ) = @_;
+    return 'kept' if !$self->_path_is_old_enough( $dir, $min_age_seconds );
+    return 'kept' if $self->_state_root_has_live_collectors($dir);
+
+    # Issue 573: no metadata is cannot-tell, never stale. An aged root
+    # with no runtime.json, a corrupt one, or one recording no runtime
+    # root was stale unconditionally, sessions included, even where the
+    # real layer was looped, dangling or a dead mount - nobody could say
+    # whose state it was, and the answer taken was deletion, ok true.
+    # Each such root is held whole and named in the report so the
+    # operator can judge the orphan; held silently for ever is no answer
+    # either.
+    my $metadata = eval { $self->_read_state_metadata($dir) };
+    if ( !$metadata ) {
+        return ( 'held', 'its runtime metadata stands but cannot be read, so nobody can say whose state it is' )
+          if $@;
+        my $file = File::Spec->catfile( $dir, 'runtime.json' );
+        return ( 'held', 'its runtime metadata is corrupt or not a record, so nobody can say whose state it is' )
+          if -f $file;
+        return ( 'held', 'its runtime metadata name stands but cannot be judged, so nobody can say whose state it is' )
+          if lstat $file;
+        return ( 'held', 'no runtime metadata stands, so nobody can say whose state it is' );
+    }
+    my $runtime_root = $metadata->{runtime_root};
+    return ( 'held', 'its runtime metadata records no runtime root, so nobody can say whose state it is' )
+      if !defined $runtime_root || ref $runtime_root || $runtime_root eq '';
+
+    # Issue 573: a recorded root that is no absolute path is
+    # cannot-tell too. The writer records an absolute layer path,
+    # only, so a bare name, blank space, a number or a relative
+    # path is metadata it could never have written. Judging such
+    # a name resolves it against whatever directory the collector
+    # happens to stand in: absent there read as a layer confirmed
+    # absent and deleted the whole aged root, sessions included,
+    # while the same root judged from another directory could
+    # stand. Held whole and named, exactly as the rootless ones;
+    # no file test is ever made of a non-absolute recorded root.
+    # On Windows the predicate answers in grades: a root-relative
+    # name (one leading separator, no drive) and a drive-relative
+    # one can read absolute while resolving against the collector
+    # drive or directory - cell 47 transposed. Spelling alone
+    # judges there: fully absolute is a drive with a separator, or
+    # a UNC pair, nothing else.
+    my $fully_absolute = $^O eq 'MSWin32'
+      ? $runtime_root =~ m{\A(?:[A-Za-z]:[\\/]|[\\/]{2})}
+      : File::Spec->file_name_is_absolute($runtime_root);
+    return ( 'held', 'its runtime metadata records no absolute runtime root, so nobody can say whose state it is' )
+      if !$fully_absolute;
+    # Issue 573: cannot-tell is never stale. Tolerant discovery
+    # skips a layer it cannot judge, so that layer's aged state
+    # root is no active root, and one file test of the recorded
+    # runtime root answers not-a-directory for a loop, a dangling
+    # name and a dead mount alike - the whole root, sessions
+    # included, went as routine cleanup in the same report whose
+    # strict sweep named the layer unjudgeable. A root whose layer
+    # storage cannot judge is held whole, and named like the
+    # unattributable ones; only confirmed absence, or a standing
+    # name judged perfectly well as no directory, is stale.
+    return ( 'held', 'the layer its runtime metadata records cannot be judged by storage' )
+      if $self->{paths}->path_unjudgeable($runtime_root);
+    return -d $runtime_root ? 'kept' : 'stale';
+}
+
 # _state_root_is_stale($dir, $min_age_seconds)
 # Checks whether one hashed runtime state root is old enough and no longer needed.
 # Input: state root directory path and minimum-age integer.
 # Output: boolean true when the state root should be removed.
 sub _state_root_is_stale {
     my ( $self, $dir, $min_age_seconds ) = @_;
-    return 0 if !$self->_path_is_old_enough( $dir, $min_age_seconds );
-    return 0 if $self->_state_root_has_live_collectors($dir);
-
-    my $metadata = $self->_read_state_metadata($dir);
-    if ($metadata) {
-        my $runtime_root = $metadata->{runtime_root} || '';
-        return 1 if $runtime_root eq '' || !-d $runtime_root;
-        return 0;
-    }
-
-    return 1;
+    my ($verdict) = $self->_state_root_verdict( $dir, $min_age_seconds );
+    return $verdict eq 'stale' ? 1 : 0;
 }
 
 # _state_root_has_live_collectors($dir)
@@ -430,8 +620,9 @@ from the temp path is deliberately not used, because the built-in C<glob> splits
 on whitespace and honours backslash escapes, so a temp path shaped like a
 typical Windows one both hid the real temp files and produced relative patterns
 that resolved against the process working directory. A temp directory that is
-absent yields an empty scan; one that exists and cannot be read raises an error
-rather than reporting an empty scan.
+absent yields an empty scan; one that exists and cannot be read is named in
+the report as a C<temp-files> fault with C<ok> false, never reported as an
+empty scan, and the later stages still run.
 
 =head1 METHODS
 
@@ -454,9 +645,20 @@ rotation, and a true dry_run reports what a real run would scan, remove and
 rotate without removing a cleanup target, rotating log contents or deleting
 a session record. That is the whole guarantee: the lookups on the way can
 still create state directories and runtime records, and log rotation opens
-its lock file before the dry-run check, so a dry run is not disk-silent. Returns a hash
-reference: ok, happened_at, the age and dry-run flag used, scanned counts by
-kind, the removed items and their count.
+its lock file before the dry-run check, so a dry run is not disk-silent.
+Returns a hash reference: C<ok>, C<happened_at>, C<min_age_seconds> and
+C<dry_run> as used, C<scanned> counts by kind - C<state_roots>,
+C<ajax_temp_files>, C<result_temp_files>, C<collector_logs> and
+C<expired_sessions> - the C<removed> items and their C<removed_count>.
+Two further keys stand only where they have something to name. C<held>
+names each aged state root storage could not attribute or judge, held
+whole instead of removed, by kind, path and reason, so the operator can
+judge the orphan; a held root alone leaves C<ok> true. C<faults> names
+each stage that faulted - C<config>, C<state-roots>, C<temp-files>,
+C<collector-logs> or C<expired-sessions> - beside its fault in words,
+the later stages still run and the removals already done still named,
+and C<ok> is false exactly where C<faults> stands. No stage fault loses
+the report, and none is reported as silent success.
 
 =for comment FULL-POD-DOC START
 
@@ -492,7 +694,69 @@ C<minutes>/C<minute>, C<hours>/C<hour>, C<days>/C<day>, C<weeks>/C<week>, and
 C<months>/C<month> retention values for housekeeper-managed transcript
 rotation. Pass C<< dry_run => 1 >> to C<run> to get the same summary shape
 back - the same items reported as scanned/removed/rotated - without anything
-actually being removed, rotated, or unlinked on disk.
+actually being removed, rotated, or unlinked on disk; it still ensures
+the state base and roots and F<runtime.json>, the sessions root and the
+log lock, refusals are only met on a real run, and the preview is a
+judgement, not a promise. The expired-session
+sweep asks the strict session roots (issue 573): beside a layer storage
+cannot judge it touches no session and the report still stands, naming the
+removals that were done and the fault in C<faults>, with C<ok> false, rather
+than dying whole after the cleanup or reporting silent success; every other
+stage is guarded the same way, its removals recorded as they happen, so no
+stage fault - a refused temp unlink, a rotation fault - loses the report.
+Each fault stands in C<faults> under its stage name - C<config>,
+C<state-roots>, C<temp-files>, C<collector-logs> or C<expired-sessions> -
+C<ok> is false where any stage faulted, the later stages still run, and
+C<held> and C<faults> stand in the report only where they have something to
+name. A merged config nobody can load loses no whole run either: one
+unparseable F<config.json>, an unsupported collector mode or any other load
+fault stands in the report under C<config> at C<ok> false, the collector-log
+stage alone does not run, and the cleanup that needs no config - state roots,
+temp files, the expired-session sweep - is done and named as usual, never
+silent whole loss and never silent success, at the real C<d2 housekeeper>
+command included: the shared core defers its startup merged-config alias
+loads for that command and the exact bulk revoke alone, neither
+needing an alias set, so this
+guarded load is the one that runs; config loading is tolerant nowhere
+else and every other shared-core command still dies loud at startup over
+a config nobody can load, the collector run of the housekeeper included;
+help, version, a dedicated helper such as C<d2 jq> and a custom command
+never load it. A standing session name that is no regular file, a fifo
+above all, or one storage cannot judge hangs and loses nothing either:
+judged before any open, left standing, named in the report where no
+record stands behind the name, the expired sessions beside it collected
+and counted, C<ok> false and the command non-zero; the name stands in
+the fault only where no copy stands or cannot be judged in any deeper
+root either, so a fifo shadowing a live deeper session prints the
+whole bearer token nowhere, and a refused expired-session unlink is a
+fault in words at C<ok> false, the record standing, its whole id
+nowhere, and a corrupt or unreadable regular session record is never
+silent success either: a fault in words at C<ok> false, unnamed, the
+record standing - cleanup deletes nothing it cannot judge - the
+expired sessions beside it collected. A rotation nobody can honour
+loses no whole run, whatever its shape: an unsupported key, a
+supported key stating an invalid value, or a rotation that is no hash
+at all is that job's fault under C<collector-logs> at C<ok> false, in
+words exactly as explicitly as a death would name it, that job's log
+alone not rotated, the cleanup that needs no rotation done and named. An expired
+session copy in the write-target root is left governing, and not counted in
+a dry run, where another copy stands in a deeper root - a corrupt one
+included - or storage cannot judge it: routine cleanup neither serves the
+deeper copy again nor reaches into an inherited store, and a sole expired
+session is collected exactly as before.
+On Windows a recorded root is fully absolute by spelling alone, a drive
+with a separator or a UNC pair: a root-relative or drive-relative name is
+held, never judged against the collector drive. An aged state
+root whose recorded layer storage cannot judge is likewise held whole, sessions
+standing, never removed as stale: only confirmed absence, or a standing name
+judged as no directory, is stale. No metadata is cannot-tell too: an aged root
+with no F<runtime.json>, a corrupt or unreadable one, one recording no
+runtime root, or one recording no absolute runtime root - a bare name, blank
+space, a number or a relative path, none of which the writer can have
+written, and never judged against the collector directory - is held whole,
+never deleted unconditionally, and every held root
+stands in the report under C<held>, path and reason, so the operator can judge
+the orphan - held silently for ever is no answer either.
 
 =head1 WHAT USES IT
 

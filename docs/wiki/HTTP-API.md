@@ -58,8 +58,8 @@ shims, `/(js|css|others)/<tail>`, `/app/<id>/source`, `/app/<id>/edit` and
 `/app/<id>` (an action-shaped tail included, as a page), and gets the
 framework 404 for `/`, `/login`, every `/ajax` shape, `/skill/...`,
 `/action` and custom paths. Current defect, not a contract: `HEAD /logout`
-deletes the session and helper account exactly as GET does, and a HEAD page
-render runs its CODE; do not use HEAD as a safe probe here.
+ends the presented session exactly as GET does, and a HEAD page render runs
+its CODE; do not use HEAD as a safe probe here.
 
 PUT, DELETE, PATCH, OPTIONS and QUERY have no built-in routes and get the
 framework 404, unless a skill `lib/Dashboard.pm` registers that method; a
@@ -281,8 +281,8 @@ above apart.
 | GET, POST, HEAD | `/js/<tail>`, `/css/<tail>`, `/others/<tail>` | One branch. An existing skill asset under the longest skill prefix beats the runtime tree; otherwise runtime public roots, then dashboards public roots, then the home root. Any `..` in the name, `a..b` included, is 400. A double-encoded jQuery or websocket name lands here, not on the exact branch above, which compares the path as it stands; this branch unescapes the tail and the bundled handler is then chosen for it, so the bundled handlers are reachable by both spellings and neither branch is dead. |
 | GET, HEAD | `/favicon.ico` | Outside the authorisation and cross-site gates. A `others/favicon.ico` in the runtime, dashboards or home roots overrides the bundled icon; an unreadable override falls back to the bundled one. |
 | GET | `/login` | The dispatcher branch, GET only as served, the direct declaration below taking every POST. Authorised, a 302 to `/`. Unauthenticated, the 401 login form, an empty 401 where helper access is disabled, or 403 for a foreign browser context. |
-| POST | `/login` | The helper login submission, cross-site checks first. POST validates the submitted credentials whatever session stands: bad or empty credentials answer 401, success sets the session cookie and 302s to the sanitised `redirect_to`. There are two seats. The server-built login form target treats its decoded-once path as data: each segment is percent-encoded on the way out, separators literal, so a hash or question mark inside an id is no fragment or query. A `redirect_to` submitted at POST goes straight to the sanitiser, where a raw `?` or `#` is syntax that begins the query or fragment. The sanitiser splits the target first and decodes the path only, judging path, query and fragment apart - an encoded slash or backslash at the authority seat, an encoded control in the path, or an encoded spelling of `/login` falls home, while an encoded control spelled in the query or fragment, such as `/x?%00` or `/x#%00`, stands as that ASCII percent spelling and is not decoded into a control character. Encoded data deeper in the path stands exactly as spelled, never double-encoded. The query and fragment are not untouched byte for byte end to end: the sanitiser percent-encodes any query or fragment byte outside printable ASCII (0x21 to 0x7e), while printable ASCII, including an existing percent spelling, stands, and what leaves is valid header ASCII. Residuals: the HTTPS redirect rebuilds its target its own way, and an external bookmark redirect can still carry a non-ASCII saved target. |
-| GET, HEAD | `/logout` | Deletes that one session and, for a helper account, the account record, expires the cookie, and 302s to `/` for loopback admin or `/login` otherwise. Deletion results are not checked, so the redirect does not confirm both records are gone. A cross-site or same-site fetch label is refused unless the browser source names this dashboard or a trusted alias on the Host header's effective port where a Host stands (no Host keeps the alias name alone), the port rule in [Access](Access); Origin wins over Referer where both stand. There is no separate Origin check on a request carrying no fetch metadata. HEAD does the same work: a current defect, above. |
+| POST | `/login` | The helper login submission, cross-site checks first. POST validates credentials against the effective account record and fails closed if the governing layer or record cannot be judged; a wrong password remains a generic 401 and never reaches epoch backfill. The account file name is the identity: an inner username cannot mint a session for another helper. A refused backfill write is a named 500 only while that exact account record still stands; if it changed or vanished during derivation, the result is a generic 401 with no session. Otherwise success sets the session cookie and 302s to the sanitised `redirect_to`. The server-built login form target treats its decoded-once path as data: each segment is percent-encoded on the way out, separators literal, so a hash or question mark inside an id is no fragment or query. A submitted `redirect_to` goes straight to the sanitiser, where a raw `?` or `#` begins the query or fragment. The sanitiser judges path, query and fragment apart; encoded authority separators, path controls, and encoded `/login` spellings fall home. Encoded data deeper in the path stays as spelled. Query and fragment bytes outside printable ASCII are percent-encoded so the result is valid header ASCII. Residuals: the HTTPS redirect rebuilds its target its own way, and an external bookmark redirect can still carry a non-ASCII saved target. An incident landing after final judgement cuts the new session on its first request. |
+| GET, HEAD | `/logout` | Deletes only the presented session and keeps the account; other sessions stand until expiry, explicit `d2 auth revoke-sessions`, or account rotation, removal or username reuse. It expires the cookie and redirects to `/` for loopback admin or `/login` otherwise. A deletion refusal is a named 500, never a clean redirect beside a live session. Cross-site checks run first: a cross-site or same-site fetch label is refused unless the browser source names this dashboard or a trusted alias on the Host header's effective port where a Host stands (no Host keeps the alias name alone); Origin wins over Referer where both stand. There is no separate Origin check without fetch metadata. The `SameSite=Strict` cookie blocks cross-site attachment in supporting browsers, but a same-site request without `Sec-Fetch-Site` is outside that protection. HEAD also ends the presented session; a current defect is noted above. |
 | GET, POST, HEAD | `/marked.min.js` | A shim, not marked: `window.marked` only where none stands, `parse` returning its input, or an empty string for a falsy input. |
 | GET, POST, HEAD | `/tiff.min.js` | A shim: `window.Tiff` only where none stands, a function that does nothing. |
 | GET, POST, HEAD | `/loading.webp` | 200, `image/webp`, empty body. Not a spinner image. |
@@ -411,13 +411,21 @@ local name on another port passes here, and an absent or empty Host
 passes the Host check.
 Origin wins over Referer where both stand, so a foreign Referer beside a
 same-site Origin refuses nothing; Referer is read only where no Origin
-stands. The
-cookie is captured at the handshake and checked per subscription, not
-re-checked for send or unsubscribe. Current as-built limit, flagged for
-ruling: collector kinds are session-gated only on an exact `0.0.0.0` bind, so
-a specific non-loopback bind leaves them ungated, while the command kind
-and, separately named in the gate, the attach kind are gated on every
-bind and a loopback peer needs no session. Frames, refusals
+stands. The cookie is captured at the handshake. It is checked at
+every gated subscription from a non-exempt peer, which binds the
+connection to that login; a session-bound connection is then rechecked
+about once a second by the sweep and again synchronously before every
+send, so input after a revocation never reaches the command and the
+connection ends when the login no longer stands. Unsubscribe alone is
+never rechecked: leaving creates nothing and stays possible on an
+expired session, though the sweep may close a session-bound connection
+first. A loopback-exempt connection, and one no subscription has
+admitted yet, is never swept. Every kind is session-gated for a
+non-loopback peer on every bind, collector and all-collectors on a
+specific LAN address included, and a loopback peer needs no session:
+the peer decides, never the bind host - 127.0.0.0/8, `::1`, and an
+IPv4-mapped address as the IPv4 address it is, an address that could
+not be obtained not loopback. Frames, refusals
 and the idle rule are in [WebSocket](WebSocket). Load `/js/websocket.js`
 rather than hand-rolling a socket; its `send` boolean says only that the
 socket was open locally, and is true even where the server then refuses.

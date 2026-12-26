@@ -20,13 +20,15 @@ the long name wins where they set the same thing and is the write target at
 that depth, while what stands only in `.d2/` remains active. Layers run
 from the home directory down the ancestors of the current directory, and the
 deepest participating layer is the active runtime root and the writable one.
-An explicit chain can also arrive from a parent process.
+An explicit chain can also arrive from a parent process. A name is
+not always a layer: one storage cannot judge is skipped by tolerant
+ordinary discovery, never absent, and loud on the auth and session roads, bulk revoke alone attempting the reachable roots, a faulty config overlay excluded, never followed, and named while the healthy base accounts are still cut, and an unjudgeable `.git` outside the home ending the tolerant climb at no project, never an outer one, the dropped layer unnamed; where the home name cannot be staged into, a canonical built-in runs shipped through the interpreter instead, or dies naming the helper where no shipped asset stands, an unmanaged staged file never its own asset.
 
 | Place | What it is | Page |
 | --- | --- | --- |
 | `~/.developer-dashboard/` | The home runtime layer, always present in the chain. Home is `HOME`, then `USERPROFILE`, then `HOMEDRIVE` plus `HOMEPATH` | [First-Run](First-Run) |
 | `~/.d2/` | A home layer in its own right, read before `~/.developer-dashboard/` where both exist, and the home write target where only that name exists. A newly enabled Docker marker is written under `~/.developer-dashboard` when it exists or neither name exists, otherwise `~/.d2` | [Docker](Docker) |
-| `<project>/.developer-dashboard/` | A project layer. Its config, pages, commands, hooks and skills shadow the same names from higher layers | [Namespacing](Namespacing) |
+| `<project>/.developer-dashboard/` | A project layer. Its config, pages, custom commands, hooks and skills shadow the same names from higher layers; a canonical built-in is terminal and never shadowed | [Namespacing](Namespacing) |
 | Plain ancestor directories | Their `.env` and `.env.pl` files load in the same interleaved pass, each directory's plain files before the runtime roots under it | [EnvFiles](EnvFiles) |
 | `~/perl5/` | The user Perl tree the installer and shared skill `cpanfile` installs use, with `~/perl5/lib/perl5` on child library paths | [Installation](Installation) |
 | `~/node_modules/` | Where a skill `package.json` install merges its packages, after staging in a private workspace | [Skills](Skills) |
@@ -46,7 +48,8 @@ such as macOS `/var/...` and `/private/var/...` are one location, not two.
 | `config/docker/<service>/development.compose.yml` | Layered after the base only while a `develop.yml` marker exists in any matching folder | [Docker](Docker) |
 | `config/docker/<service>/develop.yml` | The development marker, toggled by `d2 docker development enable` and `disable` | [Docker](Docker) |
 | `config/docker/<service>/disabled.yml` | The disabled marker. Any matching layer carrying it skips the service | [Docker](Docker) |
-| `config/auth/users/<name>.json` | Helper user records, file-backed, written by the program | [Access](Access) |
+| `config/auth/users/<name>.json` | Helper user records in every layer, <name> the account identity, nearest governing, written by the program | [Access](Access) |
+| `config/auth/.accounts.lock` | The one account lock, normally at the home-end visible root, serialising add, rotation, removal, named revoke and the login writes, readers never; stable, holding no record. Where the home-end lock cannot be taken, bulk revoke locks each reachable copy in its own layer, and where that lock open is refused, or the home auth directory never stood and cannot be made, with no copy in the refused layer an add, rotation or removal degrades to each standing layer's own lock, a layered account still failing loud whole, so the name can stand in a reachable layer too | [Access](Access) |
 | `config/postman/` | The neutral default Postman collection directory, created when the folder accessor is asked for it | [Namespacing](Namespacing) |
 | `dashboards/` | Saved pages, below. `DEVELOPER_DASHBOARD_BOOKMARKS` can move it | [Pages](Pages) |
 | `cli/` | User commands and their hooks, below | [Namespacing](Namespacing) |
@@ -152,11 +155,11 @@ shared temp tree, `/tmp/<user>/developer-dashboard/state/<key>/` in the
 documented Unix shape, where the key is a 32-hex identity of the runtime root.
 `DEVELOPER_DASHBOARD_STATE_ROOT` can move the base. State directories are
 created owner-only, and the housekeeper removes stale hashed roots and old
-Ajax and result temporary files.
+Ajax and result temporary files. Cannot-tell is never stale: an aged root nobody can attribute from its `runtime.json`, or whose recorded layer storage cannot judge, is held whole and named under `held` in the report, sessions standing.
 
 | Path | What lives there | Page |
 | --- | --- | --- |
-| `<state>/runtime.json` | The runtime-root identity metadata, rewritten for the state root it names, so a stale root can be told from a live one | [Runtime](Runtime) |
+| `<state>/runtime.json` | The runtime-root identity metadata, rewritten for the state root it names, so a live root, a stale one and one nobody can attribute can be told apart - and the last is held, never deleted | [Runtime](Runtime) |
 | `<state>/web.json` | Persisted web service state. Shutdown and duplicate detection do not trust it alone; processes are validated by environment marker or title | [Runtime](Runtime) |
 | `<state>/web.pid` | The web service pid file | [Runtime](Runtime) |
 | `<state>/collector-supervisor.json` and `collector-supervisor.pid` | The watchdog supervisor record and pid | [Collectors](Collectors) |
@@ -169,7 +172,7 @@ Ajax and result temporary files.
 | `<state>/write-sequence` | The standing write-sequence counter for this state root, one bare number. Never reset and never edited by hand: a counter that cannot be read, or does not hold a number, issues no number and is preserved - a collector capture then fails with that error, while an indicator record write still lands, carrying its previous sequence and domain where one stood and no new number where none did | [Collectors](Collectors) |
 | `<state>/write-sequence.lock` | The stable lock file carrying the exclusive flock while a number is issued; itself never replaced. A per-writer `write-sequence.<pid>.<time>.<n>.pending` temporary stands only for the moment of the atomic rename over the counter | [Collectors](Collectors) |
 | `<state>/indicators/<name>/status.json` | One indicator record, the shared state prompt, menu and browser chrome read | [Prompt](Prompt) |
-| `<state>/sessions/<name>.json` | Helper sessions, file-backed, bound to the originating remote address, expiring automatically | [Access](Access) |
+| `<state>/sessions/<name>.json` | Helper sessions, file-backed, bound to the originating remote address, expiring, and judged against the account as it stands now | [Access](Access) |
 | `<state>/ask/` | Per-workspace `d2 ask` transcripts, secured to owner-only permissions | [CLI-Reference](CLI-Reference) |
 | Temporary Ajax and result files | Over-long Ajax parameters, query strings and hook payloads spill to temporary files, and the housekeeper removes the older ones left behind | [Collectors](Collectors) |
 
@@ -234,7 +237,7 @@ errors stand in the Errors guide.
 
 | Path | What lives there | Page |
 | --- | --- | --- |
-| `bin/d2` | The real installed command, thin by design: it stages and execs helper assets | [CLI-Reference](CLI-Reference) |
+| `bin/d2` | The real installed command, thin by design: a canonical built-in terminal at its exact path - managed staged, shipped through the interpreter, or loud, never shadow or sibling; only an unclaimed name layered custom or skill | [CLI-Reference](CLI-Reference) |
 | `share/private-cli/` | The shipped helper scripts, dedicated bodies for a few built-ins and thin wrappers for the rest | [Runtime](Runtime) |
 | `app.psgi` | The PSGI entrypoint that wires the web-facing services only, with no collector runner or runtime manager | [Embedding](Embedding) |
 | `lib/Developer/Dashboard/` | The modules, guides and skill documentation | [Perl-Modules](Perl-Modules) |

@@ -28,6 +28,12 @@ my $dashboard_lib = File::Spec->catdir( $Bin, '..', 'lib' );
 require Developer::Dashboard::PathIdentity;
 my $switchboard_cwd = eval { Developer::Dashboard::PathIdentity::current_working_directory() };
 my $switchboard_paths;
+# Issue 573: shipped helper assets _builtin_helper_command handed out
+# because no helper can be staged, keyed by path, so the exec seat runs
+# exactly those through the interpreter and nothing else skips the
+# runnable test.
+my %shipped_helper_assets;
+my $builtin_exact_dispatch = 0;
 
 my $cmd = shift @ARGV // '';
 
@@ -115,7 +121,7 @@ if ( $cmd eq 'version' ) {
 
 if ( my @helper_command = _builtin_helper_command($cmd) ) {
     my ( $helper_path, @helper_argv ) = @helper_command;
-    _exec_switchboard_command( $helper_path, @helper_argv, @ARGV );
+    _exec_builtin_command( $cmd, $helper_path, @helper_argv, @ARGV );
 }
 
 if ( my $custom_path = _custom_command_path($cmd) ) {
@@ -131,7 +137,7 @@ if ( my ( $skill_name, $skill_command ) = _skill_dotted_command_parts($cmd) ) {
     # `core skills _exec <skill> <command>` on Windows and keeps the
     # direct-helper call unchanged on Unix (where the argv is empty).
     my ( $helper_path, @helper_argv ) = _builtin_helper_command('skills');
-    _exec_switchboard_command( $helper_path, @helper_argv, '_exec', $skill_name, $skill_command, @ARGV );
+    _exec_builtin_command( 'skills', $helper_path, @helper_argv, '_exec', $skill_name, $skill_command, @ARGV );
 }
 
 my $bare_skill_name = _skill_bare_init_command_name($cmd);
@@ -147,7 +153,7 @@ if ( defined $bare_skill_name && $bare_skill_name ne '' ) {
     # `core skills _exec <skill> __init__` on Windows and keeps the
     # direct-helper call unchanged on Unix (where the argv is empty).
     my ( $helper_path, @helper_argv ) = _builtin_helper_command('skills');
-    _exec_switchboard_command( $helper_path, @helper_argv, '_exec', $skill_name, '__init__', @ARGV );
+    _exec_builtin_command( 'skills', $helper_path, @helper_argv, '_exec', $skill_name, '__init__', @ARGV );
 }
 
 if ( $cmd ne '' ) {
@@ -505,10 +511,60 @@ sub _builtin_helper_command {
     return () if $helper eq '';
     require Developer::Dashboard::Platform;
     my $paths = _switchboard_paths();
+    # Issue 573: a home that can stage no helper - storage cannot judge
+    # it, looped or dangling, or it stands judged perfectly well as a
+    # regular file usable as no layer - bricked every built-in command,
+    # d2 encode included, in the ensure, before any command logic. The
+    # shipped helper is the managed helper's own source, so it runs
+    # directly instead: an unrelated command answers as it did when
+    # healthy, and a command that does read the home - auth above all,
+    # whose roots are strict - still fails closed and loud inside the
+    # core over exactly the same home. A healthy or genuinely absent
+    # home stages exactly as before. The asset is named here as shipped,
+    # because only the core asset carries an executable bit: handed out
+    # bare, a non-core built-in was refused by the runnable test at the
+    # exec seat and the switchboard fell through, answering d2 jq as an
+    # unknown command or running a project cli shadow in its place
+    # precisely while the home could not be judged. Named, it runs
+    # through this interpreter - never a chmod copy into a home that
+    # cannot take one, so a read-only installed share works as it is -
+    # and a shipped asset that is not there at all dies loud here rather
+    # than falling through to any custom command of the same name.
+    if ( $paths->home_runtime_unstageable ) {
+        my $uses_core = Developer::Dashboard::InternalCLI::_helper_uses_dashboard_core($helper);
+        my $asset     = Developer::Dashboard::InternalCLI::_helper_asset_path( $uses_core ? '_dashboard-core' : $helper );
+        die "Unable to run built-in d2 command '$helper': the home runtime can stage no helper and the shipped helper "
+          . ( defined $asset && $asset ne '' ? $asset : '(unnamed)' ) . " is not there\n"
+          if !defined $asset || $asset eq '' || !-f $asset;
+        $shipped_helper_assets{$asset} = 1;
+        return $uses_core ? ( $asset, $helper ) : ($asset);
+    }
     if ( Developer::Dashboard::Platform::is_windows() && Developer::Dashboard::InternalCLI::_helper_uses_dashboard_core($helper) ) {
-        Developer::Dashboard::InternalCLI::ensure_dashboard_core(
+        # Issue 573: bypassing the wrapper must not mean never staging
+        # it. This seat ensured the core alone, so in a fresh home the
+        # wrapper name - cli/dd/auth above all - was written by nobody,
+        # and anything naming the staged helper found nothing standing
+        # there. A name that does not stand to lstat is staged whole,
+        # core included; a standing name keeps the bypass exactly as it
+        # was, unmarked, directory or dangling byte for byte, with no
+        # wrapper read on the hot path.
+        my $wrapper = Developer::Dashboard::InternalCLI::helper_path(
             paths => $paths,
+            name  => $helper,
         );
+        if ( lstat $wrapper ) {
+            Developer::Dashboard::InternalCLI::ensure_dashboard_core(
+                paths => $paths,
+            );
+        }
+        else {
+            Developer::Dashboard::InternalCLI::ensure_helper(
+                paths => $paths,
+                name  => $helper,
+            );
+        }
+        my @shipped = _shipped_core_command( $helper, $paths );
+        return @shipped if @shipped;
         return (
             Developer::Dashboard::InternalCLI::dashboard_core_path(
                 paths => $paths,
@@ -520,12 +576,85 @@ sub _builtin_helper_command {
         paths => $paths,
         name  => $helper,
     );
+    my @shipped = _shipped_unmanaged_helper_command( $helper, $paths );
+    return @shipped if @shipped;
+    @shipped = _shipped_core_command( $helper, $paths );
+    return @shipped if @shipped;
     return (
         Developer::Dashboard::InternalCLI::helper_path(
             paths => $paths,
             name  => $helper,
         )
     );
+}
+
+
+# _shipped_unmanaged_helper_command($helper, $paths)
+# Issue 573: the helper's own name is judged, not the core alone.
+# Staging preserves a user-owned unmarked file at the helper name,
+# quite rightly, and returning it unjudged let somebody else's code
+# answer d2 auth silently at whatever exit it chose, the managed
+# core standing untouched beside it - managed or shipped only,
+# false at the first name typed. Managed is judged exactly as
+# staging and the core seat judge it, the ownership marker or a
+# recognised pre-marker shape, read only. Where the staged helper
+# is no managed file - an unmarked executable, an unrunnable
+# operator file, a fifo or directory standing at its name - the
+# shipped code runs through this interpreter instead: the shipped
+# core under the helper's name for a core helper, which is all its
+# wrapper ever does, the shipped helper asset itself for the rest,
+# never a copy or a chmod into the home, so a read-only installed
+# share works as it is and the operator file and the staged core
+# stand byte for byte. A shipped asset that is not there dies loud
+# naming the helper, never an unknown command and never a custom
+# command of the same name: the canonical name stays terminal and
+# its exact path only. A Windows core helper never reaches here -
+# that seat bypasses the wrapper whole - and custom commands are
+# judged nowhere in this.
+# Input: helper name and path registry.
+# Output: shipped command list, or empty when the staged helper stands managed.
+sub _shipped_unmanaged_helper_command {
+    my ( $helper, $paths ) = @_;
+    my $staged = Developer::Dashboard::InternalCLI::helper_path(
+        paths => $paths,
+        name  => $helper,
+    );
+    return () if Developer::Dashboard::InternalCLI::_staged_helper_is_managed( $staged, $helper );
+    my $uses_core = Developer::Dashboard::InternalCLI::_helper_uses_dashboard_core($helper);
+    my $asset     = Developer::Dashboard::InternalCLI::_helper_asset_path( $uses_core ? '_dashboard-core' : $helper );
+    die "Unable to run built-in d2 command '$helper': the staged helper $staged is no managed helper file and the shipped helper is not there\n"
+      if !defined $asset || $asset eq '' || !-f $asset;
+    $shipped_helper_assets{$asset} = 1;
+    return $uses_core ? ( $asset, $helper ) : ($asset);
+}
+
+# _shipped_core_command($helper, $paths)
+# Issue 573: the core a core helper delegates to is judged too.
+# Staging preserves a standing non-file silently, so a fifo,
+# directory or dangling core hung or broke every core command, the
+# revocation command included, with no bound. A regular file test
+# was still not the whole judgement: staging preserves a user-owned
+# unmarked file at the core name, quite rightly, and execing it let
+# an operator file nobody staged answer d2 auth itself, silently, at
+# whatever exit it chose. A built-in is managed or shipped code
+# only, managed judged as staging judges it - the ownership marker
+# or a recognised pre-marker shape. Where the staged core is no
+# regular file, or no managed file, the shipped core runs through
+# this interpreter instead - never a copy or a restage over the
+# standing name, the operator file byte for byte as it stood - or
+# dies loud naming the core.
+# Input: helper name and path registry.
+# Output: shipped core command list, or empty when the staged core stands.
+sub _shipped_core_command {
+    my ( $helper, $paths ) = @_;
+    return () if !Developer::Dashboard::InternalCLI::_helper_uses_dashboard_core($helper);
+    my $core = Developer::Dashboard::InternalCLI::dashboard_core_path( paths => $paths );
+    return () if Developer::Dashboard::InternalCLI::_staged_helper_is_managed( $core, '_dashboard-core' );
+    my $asset = Developer::Dashboard::InternalCLI::_helper_asset_path('_dashboard-core');
+    die "Unable to run built-in d2 command '$helper': the staged core $core is no managed core file and the shipped core is not there\n"
+      if !defined $asset || $asset eq '' || !-f $asset;
+    $shipped_helper_assets{$asset} = 1;
+    return ( $asset, $helper );
 }
 
 # _skill_dotted_command_parts($cmd)
@@ -566,6 +695,31 @@ sub _skill_bare_init_command_name {
     return if !$skill_path;
     return if !Developer::Dashboard::Platform::resolve_runnable_file( File::Spec->catfile( $skill_path, 'cli', '__init__' ) );
     return $cmd;
+}
+
+# _exec_builtin_command($name, $path, @argv)
+# Execs one canonical built-in, terminally (issue 573). Once a
+# canonical built-in matches, no outcome reaches a custom command or
+# an unknown answer: a managed helper stripped of its executable bit
+# is repaired at staging, an unmanaged helper or core runs the shipped
+# code instead, and anything the exec seat still cannot run
+# - a repair storage refused above all -
+# dies loud in words here, rather than the switchboard ignoring the
+# refusal and running a project shadow in the built-in's place, or
+# answering the command typed as unknown. Custom commands keep the
+# fall-through seat; only the built-in dispatch is terminal.
+# Input: command name, resolved helper path, and the argv list.
+# Output: never returns on success; dies when the helper cannot run.
+sub _exec_builtin_command {
+    my ( $name, $path, @argv ) = @_;
+    # A managed helper is a file by construction, so a directory
+    # standing at its name is no helper at all: its runner, if one
+    # stands, is somebody else's code and never runs as the built-in.
+    $builtin_exact_dispatch = 1;
+    _exec_switchboard_command( $path, @argv ) if !defined $path || !-d $path;
+    die "Unable to run built-in d2 command '$name': its managed helper "
+      . ( defined $path && $path ne '' ? $path : '(unnamed)' )
+      . " cannot be run\n";
 }
 
 sub _exec_switchboard_command {
@@ -627,7 +781,35 @@ sub _exec_switchboard_command {
             die "Unable to exec $run: $!";
         }
     }
-    if ( my $command_path = Developer::Dashboard::Platform::resolve_runnable_file($path) ) {
+    # Issue 573: a shipped helper asset named by _builtin_helper_command
+    # runs through this interpreter, executable bit or not - the assets
+    # are Perl, the installed share may be read-only, and the runnable
+    # test below is for staged and custom commands, whose bits mean
+    # something. Nothing else skips it: the name is recorded only where
+    # the switchboard itself resolved the built-in, so no project shadow
+    # can borrow the seat.
+    if ( $shipped_helper_assets{$path} ) {
+        my @command = (
+            $^X,
+            ( defined $dashboard_lib && -d $dashboard_lib ? ( '-I', $dashboard_lib ) : () ),
+            $path,
+        );
+        if (Developer::Dashboard::Platform::is_windows()) {
+            system @command, @argv;
+            my $status = $?;
+            my $exit_code = $status > 255 ? $status >> 8 : $status;
+            exit $exit_code;
+        }
+        exec { $command[0] } @command, @argv;
+        die "Unable to exec $path: $!";
+    }
+    my $command_path = Developer::Dashboard::Platform::resolve_runnable_file($path);
+    # Issue 573: a built-in is its exact path only. An extension
+    # sibling beside an unrunnable helper name is somebody else's
+    # code and never runs in the built-in's place; custom commands
+    # keep their extension expansion.
+    $command_path = undef if $builtin_exact_dispatch && defined $command_path && $command_path ne $path;
+    if ($command_path) {
         my @command = Developer::Dashboard::Platform::command_argv_for_path($command_path);
         if (Developer::Dashboard::Platform::is_windows()) {
             system @command, @argv;
@@ -864,6 +1046,41 @@ The real built-in command implementations live outside this entrypoint, either
 in private staged helper scripts under F<share/private-cli/> or in reusable
 Perl modules loaded by those helpers.
 
+A canonical built-in is terminal: once one matches, it runs or fails loud
+in words, and no outcome reaches a custom command of the same name or an
+unknown-command answer. A managed helper stripped of its executable bit
+is repaired at staging off Windows, where the bit means something; beside a
+selected home runtime that can stage no helper - storage cannot judge it, it
+stands as no directory, or nothing can stand under it - the shipped asset
+runs through this interpreter, executable bit or not, never a chmod copy
+into that home, so a read-only installed share works as it is, an unrelated
+command is not bricked at staging, and a command that does read the home,
+auth strict - named revoke, login, session check, add and removal fail closed over exactly the same home, while C<revoke-sessions --all> alone attempts the reachable copies - a faulty config overlay excluded, never followed, and named while the healthy base accounts are still cut, an unjudgeable C<.git> outside the home ending the tolerant climb at no project, never an outer one, the dropped layer unnamed - each under its own layer lock where the home-end lock cannot be taken, non-zero, nothing behind the broken home certified cut. A shipped asset that is not there at all dies loud naming the helper, an unmanaged staged helper never that asset,
+rather than falling through to a custom command of the same name, and a
+directory standing at a managed helper name is no helper: its runner never
+runs as the built-in.
+A built-in is its exact path only - no extension sibling beside an
+unrunnable helper name ever runs in its place - and where the staged
+core a helper delegates to is no regular file, a fifo, directory or
+dangling name, the shipped core runs through this interpreter rather
+than hanging the command. No user-owned core answers as the built-in
+either: a non-empty unmarked regular file at the staged core name, preserved by
+staging, is never execed and never restaged over - managed is judged
+by the ownership marker or a recognised pre-marker shape, the shipped
+core runs through this interpreter or the command dies loud naming the
+core, and the non-empty operator file stands byte for byte; an empty
+unmarked file, and a dangling or looped name, are restaged over. The helper's own name
+is judged the same way, not the core alone: an unmarked executable, an
+unrunnable operator file, a fifo or a directory at the staged helper
+name never answers as the built-in, the managed core standing beside
+it or not - the shipped code runs through this interpreter, the shipped
+core under the helper's name for a core helper and the shipped helper
+asset itself for the rest, never a copy or a chmod into the home, or the
+command dies loud naming the helper, and a non-empty operator file and the
+staged core stand byte for byte, the empty and dangling or looped
+exceptions above the same at the helper name. A custom command of
+no built-in name keeps its extension expansion.
+
 Built-in help requests are resolved through the shared CLI help catalog after
 the established main and per-command hook gates have run, but before a helper
 body is dispatched. Root commands and catalogue actions accept
@@ -900,11 +1117,18 @@ C<d2 upgrade> returns the installer's code, or 128 plus the signal
 when the installer is killed by one.
 
 Shapes that surprise script writers, named rather than hidden. An
-unknown action after C<config>, C<indicator>, C<auth>, C<page>,
-C<collector> or C<action> is a silent no-op exiting 0. Reports exit
-0 even when they have bad news: C<d2 doctor> lists its issues in the
-JSON (a hook failure is C<ok> 0 with C<issue_count> 0 and the failure
-under C<hook_failures>), an unknown collector status, job, output or
+unknown action after C<config>, C<indicator>, C<page>, C<collector>
+or C<action> is a silent no-op exiting 0. C<auth> is the exception:
+an unknown or missing auth action dies non-zero in words, naming the
+action and the usage, so a mistyped revoke never reads as done.
+Reports exit 0 even when they have bad news: C<d2 doctor> exits 0
+whenever it produces its report, clean or not, so read C<ok> and
+C<issue_count>, never the code (a hook failure alone is C<ok> 0 with
+C<issue_count> 0, C<hook_failures> the count and the failures
+themselves under C<hooks>; an audit that cannot run at all dies
+non-zero with no report, and the housekeeper is the opposite shape,
+its report always standing and a fault in it exiting 1), an unknown
+collector status, job, output or
 inspect is an empty or blank record, and an empty web log is empty
 output. An empty collector log is not empty output: C<d2 collector
 log demo>, for a known collector with no entries, prints C<No log
@@ -912,8 +1136,11 @@ entries are available yet for collector 'demo'.> and exits 0.
 C<d2 collector run> exits 0 whatever the collector itself exited
 with, because the run record is the result. Idempotent and
 not-found operations stay 0: stopping a service that is not running,
-removing an API key, path alias, file alias or helper user that does
-not exist, enabling or disabling a Docker service that does not
+removing an API key, path alias or file alias that does not exist
+(a helper user is not in that list: C<d2 auth remove-user> on a name
+no account stands under dies non-zero, and a copy storage cannot
+judge stops the removal whole, nothing removed), enabling or
+disabling a Docker service that does not
 exist (a marker is written anyway), C<d2 path cdr> with no match,
 C<d2 path project-root> outside a project, and a C<d2 decode> token
 that fails to inflate, which prints nothing and cannot be told from
@@ -1214,20 +1441,22 @@ C<LAST_RESULT> are hook channels it clears and rewrites.
 
 Ignored arguments, by mechanism rather than a list called complete.
 An unknown or missing action after collector, indicator, config,
-auth, page or action is a silent no-op exiting 0; bare C<d2 docker>,
+page or action is a silent no-op exiting 0, auth excepted as above;
+bare C<d2 docker>,
 C<d2 docker 0> and an empty docker word print the core usage and exit
 0; C<d2 serve> dispatches C<logs> and C<workers> only when they stand
 first, and any other word is ignored and it serves. Most actions take
 their named arguments and never check what remains, so leftovers are
 ignored by init, encode, decode, doctor, housekeeper, version, shell
-after the shell word, config, auth, indicator, most collector and
+after the shell word, config, indicator, most collector and
 page actions, action run, path resolve, add, del, rm and
 project-root, file resolve, add and del, skills list, uninstall,
 enable, disable and usage, serve workers, workspace after the name,
 and ps1, where the first positional ends option parsing. The forms
 that die on leftovers are the exception: collector list, log, stop
 and restart, log, stop, restart, docker list, paths, path list,
-files, file list, api, which and upgrade. C<d2 path complete-cdr>
+files, file list, api, which, upgrade, and every auth action,
+which refuses an extra argument loudly before acting. C<d2 path complete-cdr>
 with no index defaults to 0. C<d2 cpan> parses no options and then
 validates each word, so dash-leading names, hyphens and version pins
 die invalid module name. C<d2 log all> is the default log scope
