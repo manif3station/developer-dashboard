@@ -1824,7 +1824,7 @@ elsif ( $cmd eq 'system-menu-foreground' ) {
                 return;
             }
             if ( $next_wire->{icon} ne $current_wire->{icon} ) {
-                if ( my $root = $menu->item('D2') ) {
+                if ( my $root = $menu->item( $next_wire->{name} ) ) {
                     $root->icon( $next_wire->{icon} );
                 }
             }
