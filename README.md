@@ -727,6 +727,14 @@ such as `layered-tool`, single-level skill commands such as
 `example-skill.somecmd`, and multi-level nested skill commands such as
 `nest.level1.level2.here`.
 
+Command names are string identities, so `0` is valid when a runnable command
+exists at that name. A skill command at `cli/0` can be invoked as
+`d2 example-skill.0`; a top-level custom command at `cli/0` can be invoked as
+`d2 0`. Hooks in `cli/0.d` run before their matching command, including on the
+WebSocket command road. `d2 which 0` and `d2 which example-skill.0` report the
+resolved file and hook paths. Empty or missing command names remain invalid,
+and custom command lookup rejects path traversal outside its CLI root.
+
 If you add `--edit`, `d2 which` skips the
 inspection output and re-enters `d2 open-file` with the resolved
 command file path so the normal editor-selection behaviour is reused.

@@ -36,7 +36,8 @@ sub run_which_command {
         'edit!' => \$edit,
     );
 
-    my $target = shift @argv || die _usage();
+    my $target = shift @argv;
+    die _usage() if !defined $target || $target eq '';
     die _usage() if @argv;
 
     my $paths = build_paths();
@@ -73,7 +74,7 @@ sub _usage {
 sub _locate_target {
     my (%args) = @_;
     my $paths  = $args{paths}  || die "Missing paths registry\n";
-    my $target = $args{target} || '';
+    my $target = defined $args{target} ? $args{target} : '';
     return { command => '', hooks => [] } if $target eq '';
 
     my $located = _locate_skill_target( paths => $paths, target => $target )
@@ -94,7 +95,7 @@ sub _locate_target {
 sub _builtin_target {
     my (%args) = @_;
     my $paths  = $args{paths}  || die "Missing paths registry\n";
-    my $target = $args{target} || '';
+    my $target = defined $args{target} ? $args{target} : '';
     my $helper = Developer::Dashboard::InternalCLI::canonical_helper_name($target);
     return if $helper eq '';
     Developer::Dashboard::InternalCLI::ensure_helpers( paths => $paths );
@@ -111,7 +112,7 @@ sub _builtin_target {
 sub _custom_target {
     my (%args) = @_;
     my $paths  = $args{paths}  || die "Missing paths registry\n";
-    my $target = $args{target} || '';
+    my $target = defined $args{target} ? $args{target} : '';
     my $command = _custom_command_path( paths => $paths, command => $target ) || '';
     return if $command eq '';
     return {
@@ -152,8 +153,10 @@ sub _locate_skill_target {
 sub _command_hook_files {
     my (%args) = @_;
     my $paths   = $args{paths}   || die "Missing paths registry\n";
-    my $command = $args{command} || '';
+    my $command = defined $args{command} ? $args{command} : '';
     return () if $command eq '';
+    my @segments = Developer::Dashboard::PathRegistry::validated_path_segments($command);
+    return () if @segments != 1 || $segments[0] ne $command;
 
     my @hooks;
     for my $root ( $paths->cli_layers ) {
@@ -215,8 +218,10 @@ sub _runnable_hook_entries {
 sub _custom_command_path {
     my (%args) = @_;
     my $paths   = $args{paths}   || die "Missing paths registry\n";
-    my $command = $args{command} || '';
+    my $command = defined $args{command} ? $args{command} : '';
     return '' if $command eq '';
+    my @segments = Developer::Dashboard::PathRegistry::validated_path_segments($command);
+    return '' if @segments != 1 || $segments[0] ne $command;
 
     for my $root ( reverse $paths->cli_layers ) {
         my $path = File::Spec->catfile( $root, $command );
