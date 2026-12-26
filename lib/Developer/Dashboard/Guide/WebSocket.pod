@@ -123,6 +123,28 @@ returns to be counted: no deadline interrupts it, it counts
 toward none of the three, and no further attempt is made
 while it stands, however long that is.
 
+=head1 Session Revocation
+
+A connection admitted through the helper-session gate is session-bound. The
+server checks that session about once a second and again before each command
+send. Password rotation, account removal, logout, explicit revocation,
+expiry, or a record the server cannot safely judge ends the session-bound
+connection; other users and loopback-exempt connections are unaffected.
+
+The server removes a revoked connection from its producers immediately and
+queues one C<session_revoked> refusal envelope under an identity the
+connection held. The envelope is best effort. The first flush may write only
+part of it or no bytes, so the server keeps the remainder in a bounded drain
+and retries on later flushes. A peer that does not read is closed at the
+drain deadline, inside the ten-second revocation bound. If output overflow
+has already latched a priority close, or the client is already in another
+draining phase, the existing close frame and its priority are preserved; a
+second refusal is not appended after that close. Revocation shortens the
+drain deadline to the earlier existing deadline or remaining ten-second
+budget, capped by a shorter liveness setting. An expired budget closes the
+transport immediately. No producer output or command input is accepted after
+the revocation is detected.
+
 =head1 Subscribing
 
 A page opens a WebSocket connection to the stream server and,

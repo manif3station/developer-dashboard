@@ -1,5 +1,15 @@
 Unreleased
 
+  - Session revocation now updates the standing account records across runtime
+    layers and refuses stale or unreadable state rather than certifying an
+    incomplete cut. WebSocket sessions admitted through the helper gate are
+    rechecked before sends and by the session sweep; revoked clients detach
+    from producers and close through a bounded drain. A session already
+    draining keeps its queued close and priority while its deadline is
+    shortened to the remaining revocation bound. The `d2 auth` commands list
+    users and sessions without exposing credential material and revoke one
+    user's sessions or all reachable sessions.
+
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product
     card shadow. User-authored header, navigation, and other content are not

@@ -233,6 +233,15 @@ At the drain cap, ordinary peer closes cannot displace pending server eviction
 or overflow closes, and an output-loss close keeps its 4002 classification.
 Invalid UTF-8 after an overflow latch also keeps 4002; invalid text without a
 prior output loss still closes with 1007.
+A connection admitted through the helper-session gate is checked about once
+per second and before every command send. Rotation, removal, logout, explicit
+revocation or expiry removes it from producers and starts a bounded drain;
+the `session_revoked` refusal is best effort, while the connection closes
+inside the ten-second bound. An already-draining connection keeps its queued
+close frame and priority; revocation shortens its deadline to the earlier of
+the existing deadline and the remaining bound, capped by a shorter liveness
+setting. An expired budget closes immediately. No later command input or
+producer output is accepted.
 At a mixed drain cap, the oldest ordinary drain is selected first; only
 server-owned eviction and overflow closes can claim priority, never a peer
 close that echoes those status codes. Input for a command remains locally
@@ -1039,14 +1048,34 @@ Create a helper login user:
 
   d2 auth add-user <username> <password>
 
+Inspect helper accounts and their standing browser sessions:
+
+  d2 auth list-users
+  d2 auth list-sessions
+
+Revoke sessions while retaining the helper account:
+
+  d2 auth revoke-sessions <username>
+  d2 auth revoke-sessions --all
+
+The session listing shows only an eight-character session-id prefix. The
+account listing omits password salts and hashes. Bulk revocation attempts
+every account it can reach and exits with a named failure if any account
+could not be judged or updated; restore the affected storage and rerun the
+revoke in the same layer context. To revoke a username literally named
+C<help>, use C<d2 auth revoke-sessions -- help>.
+
 Remove a helper login user:
 
   d2 auth remove-user helper
 
-Helper sessions show a Logout link in the page chrome. Logging out removes both
-the helper session and that helper account. Helper page views also show the
-helper username in the top-right chrome instead of the local system account.
-Exact-loopback admin requests do not show a Logout link.
+Helper sessions show a Logout link in the page chrome. Logging out ends only
+the presented session and keeps the helper account. Rotating the helper
+password or removing the account invalidates its issued sessions. Other
+sessions for the same account remain valid after one session logs out. Helper
+page views also show the helper username in the top-right chrome instead of
+the local system account. Exact-loopback admin requests do not show a Logout
+link.
 
 =head1 RENDERED PAGE PRINTING
 

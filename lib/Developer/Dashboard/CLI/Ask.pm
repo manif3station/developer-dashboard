@@ -1583,9 +1583,11 @@ after 12 hours
 
 =item *
 
-helper page views show a Logout link in the top chrome, display the helper
-username in the top-right user marker, and logging out removes both the
-helper session and that helper account
+helper page views show a Logout link in the top chrome and display the helper
+username in the top-right user marker. Logging out ends only the presented
+session and keeps the helper account. Other sessions for the same account
+remain valid after one session logs out. Rotating the helper password or
+removing the account invalidates its issued sessions.
 
 =item *
 

@@ -147,58 +147,49 @@ username: the account record is rewritten in place with a fresh salt and
 hash, so the old password stops working at once. There is no separate
 change-password command.
 
-B<Session revocation limit - read this before sharing a dashboard.>
-Neither rotation nor C<d2 auth remove-user> revokes a session already
-issued. Removal deletes the account record, so it blocks new password
-logins, but session checks read the session record, its expiry and the
-remote address it was issued to, not the account record. An unexpired
-session can therefore keep working after its account is rotated or
-removed, for the rest of its lifetime - twelve hours from issue. On
-ordinary routes that lasts while at least one helper account exists, and
-removing the last helper closes those routes, but it is not a revocation:
-the session record survives, so adding a helper again before it expires
-can make it usable again. An exact saved Ajax path registered for machine
-API access is not even closed that far: a valid session is accepted there
-with no helper-account check at all, so an unexpired session, from the
-address it was issued to, can still invoke a registered handler after the
-last helper has been removed, with no API key presented. What that reaches
-depends on the handler installed. Logging out through the Logout link,
-C</logout>, asks storage to delete only the one session presented and the
-account record named by that session; any other session for the same
-username stays valid, and the deletion results are not checked, so the
-redirect that follows does not confirm that either record is gone where
-storage refused a removal. There is no in-product command that lists
-sessions or revokes them all, and no supported procedure here for deleting
-session records by hand, so do not present account removal as cutting a
-helper off. Where access must stop at once, stop the web service - that
-also ends its WebSocket companion connections - and keep it stopped or
-unreachable until the issued sessions have expired. Taking the dashboard
-off the network is not equivalent where the isolation leaves a connection
-intact: a WebSocket session is checked where a gated subscription is
-admitted and not rechecked for output delivery, or for a send frame naming
-a subscription the connection already holds, so restoring reachability to
-a connection that survived can restore both with no new session check,
-even after the session has expired.
+B<Session revocation and account reuse.>
+Each issued session is checked against the account as it stands when the
+session is used. Rotating a helper password with C<d2 auth add-user> under
+the same username changes its credential epoch, so earlier sessions stop
+working. C<d2 auth remove-user> removes the account and invalidates its
+sessions. Adding a helper with the same username later does not restore an
+old session. The ordinary routes, registered Ajax handlers and gated
+WebSocket subscriptions use the same account and epoch check; a registered
+Ajax handler is not invoked by a stale session.
 
-The same limit makes reusing a username unsafe while older sessions may
-still stand. A session is not bound to the particular account record it
-was issued against, so an older session for that username logging out
-after a replacement account is issued deletes the replacement record.
-Reissuing again restores password login but still invalidates nothing.
-Expiry is checked where a logout request is validated and not again before
-the deletion runs, so a request already past validation is not rechecked:
-timing a reuse to the expiry moment does not by itself prove that no such
-request is still in flight. Issue a replacement under a new username. Where
-the old name must be reused, reuse it only once every session issued under
-it has expired and a confirmed stop of the web service has ended any
-request validated under it, before the service is started again.
+Use C<d2 auth list-sessions> to inspect standing sessions. Each result shows
+the username, expiry and only the first eight characters of its session id;
+the full bearer token is never listed. Use
+C<d2 auth revoke-sessions E<lt>usernameE<gt>> to revoke one account's
+sessions while keeping that account, or C<d2 auth revoke-sessions --all> to
+revoke sessions for every reachable account. Bulk revocation tries every
+account it can judge and reports a non-zero error if storage could not be
+judged or updated; restore the affected storage and rerun the command in
+the same layer context.
+
+Logging out through the Logout link, C</logout>, ends only the session
+presented by that request and keeps the helper account. Other sessions for
+the same username remain valid. A refused session deletion is reported as
+an error rather than a successful logout. C<d2 auth list-users> prints only
+usernames and roles: no password salt or hash is included in auth command
+output.
+
+A non-loopback WebSocket connection admitted with a helper session is
+rechecked before each send and by a sweep about once a second. Rotation,
+account removal, logout, explicit revocation or expiry ends the connection
+within the tested ten-second bound, so it cannot keep receiving output or
+send input after revocation. The server queues a named revocation refusal
+and starts a bounded close drain; delivery of the refusal is best effort
+for a peer under backpressure, while closing the connection is certain. A
+connection already draining keeps its queued close and priority; revocation
+shortens its deadline to the earlier existing deadline or remaining bound,
+capped by a shorter liveness setting, and an expired budget closes it
+immediately.
 
 C<d2 auth list-users> takes no arguments and prints the stored helper
 records as JSON, sorted by username, so it is how you see who has a
-helper login at all. The records print as stored - username and role,
-but the salt and the password hash with them - so treat that output as
-credential material: read it on the machine, and do not paste it into
-a ticket, a chat or a log.
+helper login at all. The output contains no salt or password hash; do not
+paste session bearer tokens into a ticket, a chat or a log.
 
 The two cross-site checks above sit at one choke point that runs before trust
 tier classification, because the loopback-admin tier authorises on the remote

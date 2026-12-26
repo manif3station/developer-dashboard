@@ -533,7 +533,13 @@ reused. See
 
 A helper session is file-backed, bound to the originating remote address,
 and expires automatically; logging out removes both the session and that
-helper account. A workspace session is the tmux session `d2 workspace`
+helper account. Operators can inspect standing sessions with
+`d2 auth list-sessions` and revoke them without removing the account with
+`d2 auth revoke-sessions <username>` or `d2 auth revoke-sessions --all`.
+The listing exposes only an eight-character id prefix. If revocation reports
+an unreadable account or storage root, restore that storage and rerun the
+command in the same layer context; recovery alone does not change the stored
+session epoch. A workspace session is the tmux session `d2 workspace`
 starts, with indicators in a two-line bottom status block. See
 [Access](Access), [Manual](Manual) and [Features](Features).
 
