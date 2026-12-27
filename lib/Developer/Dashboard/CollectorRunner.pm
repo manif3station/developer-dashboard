@@ -6,7 +6,6 @@ use warnings;
 our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
-use Fcntl qw(LOCK_EX);
 use Developer::Dashboard::PathIdentity qw(current_working_directory);
 use File::Spec;
 use File::Temp qw(tempfile);
@@ -51,6 +50,7 @@ use Developer::Dashboard::ProcessSupervision qw(
     _bounded_system
     _stop_deadline_spent
     _charged_sleep
+    _lock_file_until_stop_deadline
     _refuse_unknown_stop_scan
     _rethrow_unknown_stop_scan
 );
@@ -2662,7 +2662,7 @@ sub _process_creation_epoch_posix {
     # Issue 618: a creation time the bound ended is
     # unknown, never the failed creation bound that reads
     # a live recorded worker as a bystander.
-    _refuse_unknown_stop_scan( $exit_code, 'collector process creation time', $stderr, 0, $lstart );
+    _refuse_unknown_stop_scan( $exit_code, 'collector process creation time', $stderr, 0, $lstart, 1, $pid );
     return if defined $exit_code && $exit_code != 0;
     return if !defined $lstart;
     $lstart =~ s/\s+/ /g;
@@ -3060,12 +3060,17 @@ sub stop_loop {
               if !$workers_stopped;
         }
     }
-    $self->{collectors}->mark_stopped($name);
     if ( $pid && !$same_namespace ) {
-        $self->_cleanup_loop_files( $name, $cleanup_snapshot, $workers_stopped );
+        my $cleaned = $self->_cleanup_loop_files( $name, $cleanup_snapshot, $workers_stopped );
+        die "Collector '$name' state-file cleanup was not confirmed; record retained\n"
+          if !$cleaned;
+        $self->{collectors}->mark_stopped($name);
         return $pid;
     }
-    $self->_cleanup_loop_files( $name, $cleanup_snapshot, $workers_stopped );
+    my $cleaned = $self->_cleanup_loop_files( $name, $cleanup_snapshot, $workers_stopped );
+    die "Collector '$name' state-file cleanup was not confirmed; record retained\n"
+      if !$cleaned;
+    $self->{collectors}->mark_stopped($name);
 
     # Nobody found returns what the pidfile recorded (a zero
     # or torn entry, or undef where no pidfile stood): the
@@ -3757,7 +3762,7 @@ sub _read_process_title {
         _bounded_system 'ps', '-o', 'args=', '-p', $pid;
         return $? >> 8;
     };
-    _refuse_unknown_stop_scan( $exit_code, 'collector process title', $stderr, undef, $title );
+    _refuse_unknown_stop_scan( $exit_code, 'collector process title', $stderr, undef, $title, 1, $pid );
     return if defined $exit_code && $exit_code != 0;
     $title =~ s/\s+$// if defined $title;
     return $title;
@@ -4108,7 +4113,10 @@ sub _with_loop_publication_lock {
     my $lockfile = File::Spec->catfile(
         $self->{paths}->collectors_root, ".${name}.publication.lock" );
     open my $lock, '>>', $lockfile or die "Unable to open collector publication lock $lockfile: $!";
-    flock( $lock, LOCK_EX ) or die "Unable to lock collector publication lock $lockfile: $!";
+    if ( !_lock_file_until_stop_deadline( $lock, $lockfile, 'collector publication' ) ) {
+        close $lock or die "Unable to close expired collector publication lock $lockfile: $!";
+        return 0;
+    }
     local $LOOP_PUBLICATION_LOCK_DEPTH{$name} = 1;
     my $wantarray = wantarray;
     my ( @result, $result );

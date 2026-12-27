@@ -9,10 +9,12 @@ is active. Empty process-tree results are unknown on both the initial census
 and the admission of records published during escalation. Before cleanup
 consumes a saved record, it holds the publisher's stable sibling lock and
 reloads the current generation, sticky unjudged mark, and retained child pairs
-before deciding the record is clear. Lock contention or uncertain state keeps
-the record and cannot extend the stop. Newly merged retained pairs are
-published while the lock remains held. Escape cleanup follows the same lock
-and recheck rule.
+before deciding the record is clear. A fresh process listing judges those
+reloaded pairs. Lock contention or uncertain state keeps the record and cannot
+extend the stop. Newly merged retained pairs are published while the lock
+remains held. A signal escape re-entering interrupted cleanup keeps the record
+without reacquiring its active lock. Escape cleanup follows the same lock and
+recheck rule.
 When a bounded POSIX command times out, the command's process-group leader is
 kept unreaped through the final group signal. This keeps the original group id
 reserved while surviving descendants are stopped and avoids signalling an
@@ -27,6 +29,14 @@ Manual collectors are excluded from the automatic restart list even if a
 structured stop result reports them as stopped. Windows listener discovery
 accepts only its specific no-match response as an empty result; other query
 errors and unavailable per-process title tools remain explicit failures.
+Per-pid `ps` title and creation-time queries accept the silent missing-pid
+result as an absent process and continue to refuse timeouts and real errors.
+Web-state and collector publication locks use nonblocking waits capped by the
+shared stop deadline and retain state when the deadline expires. Post-KILL
+confirmation uses that deadline too. Collector cleanup failures remain in the
+unclean stop result. Internal restart returns detailed stop
+results without recording idle collectors as user-stopped, and explicitly
+reports surviving supervisors and automatic restarts withheld by them.
 
 The focused regression test is `t/1203-issue618-stop-bounds.t`:
 

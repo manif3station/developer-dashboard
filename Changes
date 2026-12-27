@@ -11,15 +11,25 @@ Unreleased
   - Empty process-tree results remain unknown for records published during
     escalation. Ajax record consumption reloads the current generation, sticky
     census mark, and retained pairs under the publisher's sibling lock before
-    unlinking, including escape cleanup. Retained records publish newly merged
-    pairs while that lock is still held.
+    unlinking, including escape cleanup. A fresh process census judges the
+    reloaded pairs, retained records publish newly merged pairs under the same
+    lock, and a re-entered signal escape never reacquires an active record lock.
 
   - Keep bounded POSIX command cleanup scoped to the original process group
     until its final KILL has been sent, and return collectors left standing by
     an all-scope restart instead of omitting them from the result. Automatic
     restart selection excludes manual collectors, and Windows listener and
     per-process title scans distinguish a specific no-match from an unknown
-    failure.
+    failure. Per-pid ps title and creation-time reads also accept procps-ng's
+    silent missing-pid result while refusing genuine failures.
+
+  - Web-state and collector publication locks now poll nonblocking against the
+    shared stop deadline and retain state when lock acquisition expires.
+    Unconfirmed collector-file cleanup remains an unclean stop result, and
+    post-KILL confirmation uses the same deadline. Internal restart collects
+    detailed stop results without recording idle collectors as user-stopped;
+    a surviving supervisor and collectors whose restart it prevents remain
+    explicit in the result.
 
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product

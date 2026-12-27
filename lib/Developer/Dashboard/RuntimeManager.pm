@@ -49,6 +49,7 @@ use Developer::Dashboard::ProcessSupervision qw(
     _bounded_system
     _stop_deadline_spent
     _charged_sleep
+    _lock_file_until_stop_deadline
     _refuse_unknown_stop_scan
     _rethrow_unknown_stop_scan
 );
@@ -3396,6 +3397,7 @@ sub _wait_for_web_kill_confirmation {
     };
     my $deadline = $self->_runtime_monotonic_now + 5;
     while ( $standing->() ) {
+        last if _stop_deadline_spent();
         my $remaining = $deadline - $self->_runtime_monotonic_now;
         last if $remaining <= 0;
         my $interval = $self->_runtime_poll_interval;
@@ -3408,7 +3410,9 @@ sub _wait_for_web_kill_confirmation {
     if (@remaining) {
         $self->{_stop_kill_confirmation_failed} = 1;
         warn "d2 stop: process pid(s) " . join( ',', @remaining )
-          . " remained after the five-second KILL confirmation bound; left standing\n";
+          . ( _stop_deadline_spent()
+              ? " remained when the shared stop deadline expired after KILL; left standing\n"
+              : " remained after the five-second KILL confirmation bound; left standing\n" );
         return 0;
     }
     return 1;
@@ -5623,6 +5627,13 @@ sub _read_ajax_spawn_records {
 sub _write_ajax_spawn_record {
     my ( $self, $rec, $sibling_lock_held ) = @_;
     my $path = $rec->{file} or return 0;
+    my $active_locks = $self->{_ajax_spawn_record_lock_active};
+    if ( ref($active_locks) ne 'HASH' ) {
+        $active_locks = {};
+        $self->{_ajax_spawn_record_lock_active} = $active_locks;
+    }
+    return 0 if $active_locks->{$path} && !$sibling_lock_held;
+    local $active_locks->{$path} = 1;
     $rec = { %$rec };
     delete $rec->{startticks}
       if defined $rec->{startticks} && $rec->{startticks} !~ /\A[1-9]\d*\z/;
@@ -5766,6 +5777,13 @@ sub _consume_ajax_spawn_record_if_clear {
     return 0 if ref($rec) ne 'HASH' || ref($clear) ne 'CODE';
     my $path = $rec->{file};
     return 0 if !defined $path || $path eq '';
+    my $active_locks = $self->{_ajax_spawn_record_lock_active};
+    if ( ref($active_locks) ne 'HASH' ) {
+        $active_locks = {};
+        $self->{_ajax_spawn_record_lock_active} = $active_locks;
+    }
+    return 0 if $active_locks->{$path};
+    local $active_locks->{$path} = 1;
 
     my $lock_path = "$path.lock";
     open my $lock_fh, '>>', $lock_path or do {
@@ -6189,6 +6207,22 @@ sub _ajax_record_anything_standing {
     return @$retained ? 1 : 0;
 }
 
+# _ajax_record_clear_on_fresh_census($rec)
+# Judges the current record and its retained pairs against a
+# process listing taken after the caller has reloaded that
+# record under its sibling lock. An older listing cannot show
+# a pair another cash-out published after that listing.
+# Input: current record hash reference.
+# Output: true only when a fresh, non-empty listing proves no
+# recorded worker, tree root, target or retained pair stands.
+sub _ajax_record_clear_on_fresh_census {
+    my ( $self, $rec ) = @_;
+    return 0 if ref($rec) ne 'HASH';
+    my $rows = $self->_proc_tree_rows;
+    return 0 if !defined $rows || ref($rows) ne 'ARRAY' || !@{$rows};
+    return $self->_ajax_record_anything_standing( $rows, $rec ) ? 0 : 1;
+}
+
 # _signal_ajax_record($rows, $rec, $targets, $sig, $own_group)
 # Signals one record's reach in one listing: the signal goes
 # to the worker's whole process group, and individually to
@@ -6479,6 +6513,13 @@ sub _admit_ajax_records_published_since {
 # Output: true value.
 sub _terminate_recorded_ajax_trees {
     my ($self) = @_;
+    my $active_locks = $self->{_ajax_spawn_record_lock_active};
+    if ( ref($active_locks) eq 'HASH' && keys %$active_locks ) {
+        my @paths = sort keys %$active_locks;
+        warn "d2 stop: recorded ajax cash-out re-entered while its record lock is active; records retained: "
+          . join( ', ', @paths ) . "\n";
+        return 0;
+    }
     if ( is_windows() ) {
         # Issue 479: the Windows recorded road. Each record
         # is validated on its CreationDate ticks before TERM
@@ -6860,7 +6901,7 @@ sub _terminate_recorded_ajax_trees {
                     $rec,
                     sub {
                         my ($current) = @_;
-                        return !$self->_ajax_record_anything_standing( $rows, $current );
+                        return $self->_ajax_record_clear_on_fresh_census($current);
                     }
                 );
                 if ( !$consumed ) {
@@ -7080,7 +7121,7 @@ sub _terminate_recorded_ajax_trees {
                 $rec,
                 sub {
                     my ($current) = @_;
-                    return !$self->_ajax_record_anything_standing( $rows, $current );
+                    return $self->_ajax_record_clear_on_fresh_census($current);
                 }
             );
             if ( !$consumed ) {
@@ -7508,7 +7549,8 @@ sub serve_all {
 # stop_collectors(%args)
 # Stops selected managed collector loops, retaining an unproven live
 # collector as a structured left-standing result for command callers.
-# Input: optional progress callback, names array reference, and structured flag.
+# Input: optional progress callback, names array reference, structured result
+# flag, and record_user_stop flag controlling idle configured collectors.
 # Output: structured collector result hashes when requested; otherwise names.
 sub stop_collectors {
     my ( $self, %args ) = @_;
@@ -7518,16 +7560,23 @@ sub stop_collectors {
 
 # _stop_collectors_work(%args)
 # stop_collectors' work itself, under the ceiling its entry
-# set or inherited. Input and output: stop_collectors'.
+# set or inherited. Input and output: stop_collectors'. The internal
+# record_user_stop flag is distinct from structured result formatting.
 sub _stop_collectors_work {
     my ( $self, %args ) = @_;
     my $progress = $args{progress};
     my %wanted = map { $_ => 1 } @{ $args{names} || [] };
-    my @targets = $self->_collector_stop_targets( \%wanted, $args{structured} ? 1 : 0 );
+    my $record_user_stop = exists $args{record_user_stop}
+      ? ( $args{record_user_stop} ? 1 : 0 )
+      : ( $args{structured} ? 1 : 0 );
+    my @targets = $self->_collector_stop_targets( \%wanted, $record_user_stop );
     my @names = map { $_->{name} } @targets;
     my ( $supervisor_pid, $supervisor_error );
     if (%wanted) {
-        $self->_remove_collector_supervisor_targets( \@names );
+        my $supervisor_result = $self->_remove_collector_supervisor_targets( \@names );
+        $supervisor_pid = $supervisor_result->{pid}
+          if ref($supervisor_result) eq 'HASH'
+          && ( $supervisor_result->{status} // '' ) eq 'left standing';
     }
     else {
         my $supervisor_result;
@@ -7575,7 +7624,7 @@ sub _stop_collectors_work {
         my $is_standing = sub {
             my ($error) = @_;
             return defined $error
-              && $error =~ /\ACollector '\Q$name\E' (?:did not stop after TERM and KILL|workers did not stop|process group survivors withheld)/;
+              && $error =~ /\ACollector '\Q$name\E' (?:did not stop after TERM and KILL|workers did not stop|process group survivors withheld|state-file cleanup was not confirmed)/;
         };
         my $pid = eval { $self->{runner}->stop_loop($name) };
         if ($@) {
@@ -7671,7 +7720,7 @@ sub _stop_collectors_work {
             };
             next;
         }
-        if ( $args{structured} && !defined $loop->{pid} ) {
+        if ( $record_user_stop && !defined $loop->{pid} ) {
             # The command layer's stop (d2 collector stop, and the
             # stop half of d2 collector restart - the callers that
             # pass structured) records the stop even when there was
@@ -7891,13 +7940,14 @@ sub _collector_supervisor_targets_without {
     return grep { !$remove{$_} } @{ $state->{watched_names} || [] };
 }
 
-# _collector_stop_targets($wanted)
+# _collector_stop_targets($wanted, $include_configured)
 # Resolves the collector loops that a stop request should target, including
 # state-backed fallbacks when process-title discovery has not caught up yet.
-# Input: hash reference of wanted collector names, or an empty hash for "all".
+# Input: hash reference of wanted collector names, or an empty hash for "all",
+# and a boolean deciding whether unstarted configured jobs are included.
 # Output: ordered list of collector loop hash references.
 sub _collector_stop_targets {
-    my ( $self, $wanted, $structured ) = @_;
+    my ( $self, $wanted, $include_configured ) = @_;
     $wanted ||= {};
     my %wanted = %{$wanted};
     my @running = $self->{runner}->running_loops;
@@ -7942,8 +7992,7 @@ sub _collector_stop_targets {
         };
     }
 
-    # On the command layer's calls (structured - the d2 collector
-    # commands), the target set is the configured collectors, not
+    # On an explicit user stop, the target set is the configured collectors, not
     # the loop-evidence set: loop evidence above decided whether
     # there is a loop to kill, but a configured collector with no
     # loop evidence (never run, or added by a config edit) is still
@@ -7953,7 +8002,7 @@ sub _collector_stop_targets {
     # fallback loop above marks every name it merely checked in
     # %present, so membership here is read from the targets
     # themselves.)
-    if ($structured) {
+    if ($include_configured) {
         my %targeted = map { $_->{name} => 1 } @targets;
         for my $name ( $self->_configured_collector_names ) {
             next if $targeted{$name}++;
@@ -8042,7 +8091,8 @@ sub stop_all {
             my ( @collector_results, $collector_error );
             my $collectors_ok = eval {
                 @collector_results = $self->stop_collectors(
-                    progress => $args{progress}, structured => 1 );
+                    progress => $args{progress}, structured => 1,
+                    record_user_stop => $args{structured} ? 1 : 0 );
                 1;
             };
             $collector_error = $@ || 'unknown collector stop failure'
@@ -8114,6 +8164,15 @@ sub restart_all {
     my @collectors = !$supervisor_standing && @restart_names
       ? $self->start_collectors( names => \@restart_names, %progress_args )
       : ();
+    my @restart_withheld = $supervisor_standing
+      ? map {
+            {
+                name    => $_,
+                status  => 'not restarted',
+                details => 'collector supervisor remained live; restart withheld',
+            }
+        } @restart_names
+      : ();
 
     # Issue 479 hostile nine A2: stop_web 0 is a generation
     # left standing, its record retained - never undef (down
@@ -8140,6 +8199,7 @@ sub restart_all {
             stopped    => $stopped,
             collectors => \@collectors,
             standing_collectors => \@standing_collectors,
+            restart_withheld => \@restart_withheld,
             web_pid    => undef,
             web_status => _stop_web_status( $stopped->{web_pid} ),
         };
@@ -8155,6 +8215,7 @@ sub restart_all {
         stopped    => $stopped,
         collectors => \@collectors,
         standing_collectors => \@standing_collectors,
+        restart_withheld => \@restart_withheld,
         web_pid    => $web_pid,
         web_status => 'restarted',
     };
@@ -8399,6 +8460,14 @@ sub restart_target {
                   || 'stop left the collector standing; no second loop started',
             }
         } @{ $restarted->{standing_collectors} || [] } ),
+        ( map {
+                {
+                    name    => $_->{name},
+                    pid     => undef,
+                    status  => $_->{status},
+                    details => $_->{details},
+                }
+            } @{ $restarted->{restart_withheld} || [] } ),
       ];
     return \%result;
 }
@@ -8828,13 +8897,13 @@ sub _remove_collector_supervisor_targets {
 # Replaces the persisted watchdog target set, starting or stopping the
 # supervisor process to match the desired collector fleet.
 # Input: array reference of collector names.
-# Output: supervisor pid integer or undef when the supervisor is stopped.
+# Output: supervisor pid integer or undef when stopped, or a left-standing
+# result hash when its bounded stop attempt could not finish.
 sub _set_collector_supervisor_targets {
     my ( $self, $names ) = @_;
     my @targets = $self->_normalized_collector_watch_names($names);
     if ( !@targets ) {
-        $self->_stop_collector_supervisor;
-        return;
+        return $self->_stop_collector_supervisor;
     }
 
     my $existing = $self->_collector_supervisor_state || {};
@@ -10889,7 +10958,10 @@ sub _open_web_state_lock {
     my $lock = "$file.lock";
     open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
     $self->{paths}->secure_file_permissions($lock);
-    flock( $lock_fh, LOCK_EX ) or die "Unable to lock $lock: $!";
+    if ( !_lock_file_until_stop_deadline( $lock_fh, $lock, 'web-state' ) ) {
+        close $lock_fh or die "Unable to close expired web-state lock $lock: $!";
+        die "d2 stop: web-state lock was not acquired before the shared deadline; state retained\n";
+    }
     return $lock_fh;
 }
 
@@ -13924,7 +13996,7 @@ sub _read_process_title {
     # Issue 618: unknown refuses at the per-pid title scan
     # too, as in the collector runner: no answer is never
     # the negative answer that leaves a live holder clean.
-    _refuse_unknown_stop_scan( $exit_code, 'process title', $stderr, undef, $stdout );
+    _refuse_unknown_stop_scan( $exit_code, 'process title', $stderr, undef, $stdout, 1, $pid );
     return if $exit_code != 0;
     $stdout =~ s/\s+$// if defined $stdout;
     return $stdout;

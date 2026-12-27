@@ -10,6 +10,8 @@ use Exporter 'import';
 use Capture::Tiny qw(capture);
 use Config qw(%Config);
 use Cwd qw(getcwd);
+use Errno qw(EAGAIN EWOULDBLOCK ESRCH);
+use Fcntl qw(LOCK_EX LOCK_NB);
 use File::Spec;
 use Time::HiRes qw(sleep time);
 
@@ -67,6 +69,7 @@ our @EXPORT_OK = qw(
     _bounded_system
     _stop_deadline_spent
     _charged_sleep
+    _lock_file_until_stop_deadline
     _refuse_unknown_stop_scan
     _rethrow_unknown_stop_scan
 );
@@ -619,7 +622,36 @@ sub _charged_sleep {
     return Time::HiRes::sleep($seconds);
 }
 
-# _refuse_unknown_stop_scan($exit_code, $what, $nomatch_stderr, $absent_falls_through, $per_pid_stdout)
+# _lock_file_until_stop_deadline($fh, $path, $label)
+# Acquires an exclusive file lock. Outside a stop it keeps the
+# blocking lock behavior; inside a stop it polls nonblocking under
+# the shared deadline and returns false rather than hanging teardown.
+# Input: open filehandle, path for diagnostics, and descriptive label.
+# Output: true when locked, false when the stop deadline expires.
+sub _lock_file_until_stop_deadline {
+    my ( $fh, $path, $label ) = @_;
+    $label = 'file' if !defined $label || $label eq '';
+    if ( !defined $STOP_DEADLINE ) {
+        flock( $fh, LOCK_EX ) or die "Unable to lock $label $path: $!";
+        return 1;
+    }
+    while (1) {
+        local $! = 0;
+        return 1 if flock( $fh, LOCK_EX | LOCK_NB );
+        my $error = 0 + $!;
+        die "Unable to lock $label $path: $!"
+          if $error != EWOULDBLOCK && $error != EAGAIN;
+        my $remaining = $STOP_DEADLINE - time();
+        if ( $remaining <= 0 ) {
+            warn "d2 stop: shared deadline expired waiting for $label lock $path; state retained\n";
+            return 0;
+        }
+        my $interval = $remaining < 0.02 ? $remaining : 0.02;
+        _charged_sleep($interval);
+    }
+}
+
+# _refuse_unknown_stop_scan($exit_code, $what, $nomatch_stderr, $absent_falls_through, $per_pid_stdout, $allow_silent_no_match, $pid)
 # Ryan's rulings, issue 618: unknown refuses, and an
 # ordinary nonzero scan inside a stop is unknown too. A
 # scan ended at its bound answers 124, one killed by a
@@ -648,6 +680,11 @@ sub _charged_sleep {
 # unknown, and the caller falls through to that road.
 # Silent 127 never takes it, and no other scan does - a
 # missing identity read has no second road to answer it.
+# The sixth argument is for a silent exit-1 no-match answer.
+# When the caller provides a per-pid value, the seventh
+# argument must also prove that pid absent with ESRCH;
+# permission failures and other silent errors stay unknown.
+# Whole-table no-match consumers do not provide a pid.
 # The fifth argument stands only on a per-pid ps read, and
 # carries that read's stdout. There the gone shape is the
 # shape, not every nonzero line: macOS ps writes stderr for
@@ -662,7 +699,7 @@ sub _charged_sleep {
 # pass it, so their nonzero shapes are untouched.
 sub _refuse_unknown_stop_scan {
     my ( $exit_code, $what, $nomatch_stderr, $absent_falls_through,
-        $per_pid_stdout, $allow_silent_no_match )
+        $per_pid_stdout, $allow_silent_no_match, $pid )
       = @_;
     return 0 if !defined $STOP_DEADLINE;
     return 0 if !defined $exit_code || $exit_code == 0;
@@ -685,9 +722,24 @@ sub _refuse_unknown_stop_scan {
     return 0
       if defined $allow_silent_no_match && $allow_silent_no_match
       && $exit_code == 1
-      && !( defined $nomatch_stderr && $nomatch_stderr =~ /\S/ );
+      && !( defined $nomatch_stderr && $nomatch_stderr =~ /\S/ )
+      && ( !defined $pid || _pid_is_confirmed_absent($pid) );
     die "d2 stop: $what scan failed with exit code $exit_code; "
       . "who stands is unknown, refusing to report the stop clean\n";
+}
+
+# _pid_is_confirmed_absent($pid)
+# Confirms that a per-pid query's silent no-match is explained by a
+# process that is no longer present. Permission errors and invalid pids
+# remain unconfirmed so callers refuse to report a clean stop.
+# Input: process id integer.
+# Output: true only when kill(0, $pid) fails specifically with ESRCH.
+sub _pid_is_confirmed_absent {
+    my ($pid) = @_;
+    return 0 if !defined $pid || $pid !~ /\A\d+\z/ || $pid < 1;
+    local $! = 0;
+    return 0 if kill 0, $pid;
+    return $! == ESRCH ? 1 : 0;
 }
 
 # _rethrow_unknown_stop_scan($error)

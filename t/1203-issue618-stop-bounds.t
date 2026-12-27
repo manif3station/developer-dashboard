@@ -5430,6 +5430,7 @@ SKIP: {
     };
     my $writes = 0;
     my $rt = bless { _ajax_census_unjudged => {} }, 'Developer::Dashboard::RuntimeManager';
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
     local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { ($record) };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { [] };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { 1 };
@@ -5522,14 +5523,15 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
     local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 0 };
     local *Developer::Dashboard::CollectorRunner::is_windows = sub { 0 };
     local *Developer::Dashboard::CollectorRunner::_read_proc_file = sub { undef };
+    my ( $scan_exit, $scan_stderr ) = ( 127, qq{Can't exec "ps": No such file or directory\n} );
     local *Developer::Dashboard::RuntimeManager::_bounded_system = sub {
-        print STDERR qq{Can't exec "ps": No such file or directory\n};
-        $? = 127 << 8;
+        print STDERR $scan_stderr if length $scan_stderr;
+        $? = $scan_exit << 8;
         return;
     };
     local *Developer::Dashboard::CollectorRunner::_bounded_system = sub {
-        print STDERR qq{Can't exec "ps": No such file or directory\n};
-        $? = 127 << 8;
+        print STDERR $scan_stderr if length $scan_stderr;
+        $? = $scan_exit << 8;
         return;
     };
     my $runtime_error = eval { $rt->_read_process_title(618001); 1 } ? '' : $@;
@@ -5538,6 +5540,19 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
         'runtime title reader refuses an unavailable ps road' );
     like( $collector_error, qr/collector process title scan failed with exit code 127/,
         'collector title reader refuses an unavailable ps road' );
+    $scan_exit = 1;
+    $scan_stderr = '';
+    my $missing_pid = 2_147_483_647;
+    ok( !defined $cr->_read_process_title($missing_pid),
+        'collector title lookup treats a confirmed silent missing PID as the normal absent result' );
+    ok( !defined $cr->_process_creation_epoch_posix($missing_pid),
+        'collector creation-time lookup treats a confirmed silent missing PID as the normal absent result' );
+    my $live_title_error = eval { $cr->_read_process_title($$); 1 } ? '' : $@;
+    like( $live_title_error, qr/collector process title scan failed with exit code 1/,
+        'collector title lookup refuses silent ps failure while its PID is live' );
+    my $live_creation_error = eval { $cr->_process_creation_epoch_posix($$); 1 } ? '' : $@;
+    like( $live_creation_error, qr/collector process creation time scan failed with exit code 1/,
+        'collector creation lookup refuses silent ps failure while its PID is live' );
 }
 {
     no warnings 'redefine';
@@ -5584,6 +5599,7 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
         files => bless( { dir => $dir }, 'Issue618RecordFiles' ),
         _ajax_census_unjudged => {},
     }, 'Developer::Dashboard::RuntimeManager';
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
     my $consumed = $rt->_consume_ajax_spawn_record_if_clear(
         {
             pid => 618003, pgid => 618003, starttime => '123458',
@@ -5596,6 +5612,228 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
         'cash-out keeps a record when its clear predicate finds standing work' );
     is_deeply( $persisted->{stored_pairs}, [ [ 618004, 200001, undef ] ],
         'cash-out persists newly merged retained pairs before returning the record' );
+}
+{
+    no warnings 'redefine';
+    my $dir = tempdir( CLEANUP => 1 );
+    my $path = File::Spec->catfile( $dir, '618009.record' );
+    open my $fh, '>', $path or die "$path: $!";
+    print {$fh} "pid=618009\npgid=618009\nstarttime=123459\n" or die "$path: $!";
+    close $fh or die "$path: $!";
+    my $rt = bless {
+        files => bless( { dir => $dir }, 'Issue618RecordFiles' ),
+        _ajax_census_unjudged => {},
+    }, 'Developer::Dashboard::RuntimeManager';
+    my $nested_clean;
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+    my $consumed = $rt->_consume_ajax_spawn_record_if_clear(
+        {
+            pid => 618009, pgid => 618009, starttime => '123459',
+            file => $path, stored_pairs => [],
+        },
+        sub {
+            $rt->{_ajax_escape_cashout} = 1;
+            $nested_clean = $rt->_terminate_recorded_ajax_trees;
+            return 0;
+        },
+    );
+    ok( !$nested_clean && !$consumed && -f $path,
+        'escape cash-out refuses to re-enter while this process owns a record lock' );
+}
+{
+    no warnings 'redefine';
+    my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my $record = {
+        pid => 618010, pgid => 618010, starttime => '123460',
+        file => 'record-fresh-pairs',
+        stored_pairs => [ [ 618011, 200002, undef ] ],
+    };
+    my $scans = 0;
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        $scans++;
+        return [
+            { pid => 618011, ppid => 1, pgid => 618011, state => 'S', started => 200002 },
+        ];
+    };
+    local *Developer::Dashboard::RuntimeManager::_ajax_record_anything_standing = sub {
+        my ( $self, $rows, $current ) = @_;
+        my %seen = map { $_->{pid} => 1 } @{$rows};
+        return grep { $seen{$_->[0]} } @{ $current->{stored_pairs} || [] };
+    };
+    my $clear = $rt->_ajax_record_clear_on_fresh_census($record);
+    ok( !$clear && $scans == 1,
+        'cash-out fresh census sees a concurrently retained child pair before deciding clear' );
+}
+{
+    no warnings qw(redefine once);
+    my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my $now = 0;
+    my $sleeps = 0;
+    local $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE = time() - 1;
+    local *Developer::Dashboard::RuntimeManager::_runtime_monotonic_now = sub { ++$now };
+    local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_generation_state = sub { 'same' };
+    local *Developer::Dashboard::RuntimeManager::sleep = sub { $sleeps++; ++$now };
+    my $confirmed = $rt->_wait_for_web_kill_confirmation( { 618012 => 'ticks=123' }, 618012 );
+    ok( !$confirmed && !$sleeps && $rt->{_stop_kill_confirmation_failed},
+        'post-KILL confirmation stops waiting at the shared deadline and reports the survivor' );
+}
+{
+    package Issue618PublicationPaths;
+    sub collectors_root { return $_[0]->{root} }
+    package Issue618WebLockFiles;
+    sub web_state { return $_[0]->{path} }
+    package Issue618WebLockPaths;
+    sub secure_file_permissions { return 1 }
+    package Issue618RestartConfig;
+    sub collectors { return $_[0]->{collectors} }
+    package main;
+}
+{
+    no warnings qw(redefine once);
+    my $dir = tempdir( CLEANUP => 1 );
+    my $lock_path = File::Spec->catfile( $dir, '.alpha618.publication.lock' );
+    open my $held, '>>', $lock_path or die "$lock_path: $!";
+    flock( $held, Fcntl::LOCK_EX() ) or die "$lock_path: $!";
+    my $cr = bless {
+        paths => bless( { root => $dir }, 'Issue618PublicationPaths' ),
+    }, 'Developer::Dashboard::CollectorRunner';
+    local $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE = time() + 0.04;
+    my $callback_ran = 0;
+    my $before = time();
+    my $locked = $cr->_with_loop_publication_lock( 'alpha618', sub { $callback_ran = 1; 1 } );
+    my $elapsed = time() - $before;
+    close $held or die "$lock_path: $!";
+    ok( !$locked && !$callback_ran && $elapsed < 0.25,
+        'collector cleanup retains files when publication lock reaches shared stop deadline' );
+}
+{
+    no warnings qw(redefine once);
+    my $dir = tempdir( CLEANUP => 1 );
+    my $state_path = File::Spec->catfile( $dir, 'web-state.json' );
+    my $lock_path = "$state_path.lock";
+    open my $held, '>>', $lock_path or die "$lock_path: $!";
+    flock( $held, Fcntl::LOCK_EX() ) or die "$lock_path: $!";
+    my $rt = bless {
+        files => bless( { path => $state_path }, 'Issue618WebLockFiles' ),
+        paths => bless( {}, 'Issue618WebLockPaths' ),
+    }, 'Developer::Dashboard::RuntimeManager';
+    local $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE = time() + 0.04;
+    my $before = time();
+    my $error = eval { $rt->_open_web_state_lock; '' } || $@;
+    my $elapsed = time() - $before;
+    close $held or die "$lock_path: $!";
+    like( $error, qr/web-state lock was not acquired before the shared deadline/,
+        'web-state cleanup reports lock deadline and retains state' );
+    ok( $elapsed < 0.25,
+        'web-state lock contention cannot outlive the shared stop deadline' );
+}
+{
+    no warnings qw(redefine once);
+    my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my $now = 0;
+    $rt->{config} = bless {
+        collectors => [ { name => 'alpha618', interval => 30 } ],
+    }, 'Issue618RestartConfig';
+    local *Developer::Dashboard::RuntimeManager::stop_all = sub {
+        return {
+            web_pid => undef,
+            collector_results => [
+                { name => 'collector-supervisor', pid => 618900, status => 'left standing' },
+                { name => 'alpha618', pid => undef, status => 'stopped' },
+            ],
+        };
+    };
+    local *Developer::Dashboard::RuntimeManager::start_collectors = sub { $now++; return () };
+    local *Developer::Dashboard::RuntimeManager::_restart_web_with_retry = sub { 618901 };
+    my $result = $rt->restart_all;
+    my $withheld = $result->{restart_withheld} || [];
+    ok( !$now && @$withheld == 1
+          && $withheld->[0]{name} eq 'alpha618'
+          && $withheld->[0]{status} eq 'not restarted',
+        'restart reports each stopped collector withheld by a surviving supervisor' );
+    local *Developer::Dashboard::RuntimeManager::restart_all = sub {
+        return {
+            stopped => { collectors => ['alpha618'] },
+            collectors => [],
+            standing_collectors => [],
+            restart_withheld => [
+                { name => 'alpha618', status => 'not restarted', details => 'supervisor remained live' },
+            ],
+            web_pid => 618904,
+            web_status => 'restarted',
+        };
+    };
+    my $target = $rt->restart_target( scope => 'all' );
+    my ($target_alpha) = grep { ($_->{name} || '') eq 'alpha618' } @{ $target->{collectors} || [] };
+    ok( $target_alpha && $target_alpha->{status} eq 'not restarted',
+        'all-scope restart target carries withheld collector status into its result' );
+}
+{
+    no warnings qw(redefine once);
+    my $rt = bless { runner => bless( {}, 'Developer::Dashboard::CollectorRunner' ) },
+      'Developer::Dashboard::RuntimeManager';
+    local *Developer::Dashboard::RuntimeManager::_collector_stop_targets = sub {
+        return ( { name => 'alpha618', pid => undef, state => {} } );
+    };
+    local *Developer::Dashboard::RuntimeManager::_remove_collector_supervisor_targets = sub {
+        return { pid => 618903, status => 'left standing', details => 'supervisor survived' };
+    };
+    local *Developer::Dashboard::RuntimeManager::_progress_emit = sub { 1 };
+    local *Developer::Dashboard::CollectorRunner::stop_loop = sub { undef };
+    my @items = $rt->_stop_collectors_work(
+        names => ['alpha618'], structured => 1, record_user_stop => 0 );
+    my ($supervisor) = grep { ($_->{name} || '') eq 'collector-supervisor' } @items;
+    ok( $supervisor && $supervisor->{status} eq 'left standing',
+        'named collector stop preserves a surviving supervisor result' );
+}
+{
+    no warnings qw(redefine once);
+    my $rt = bless { runner => bless( {}, 'Developer::Dashboard::CollectorRunner' ) },
+      'Developer::Dashboard::RuntimeManager';
+    local *Developer::Dashboard::RuntimeManager::_collector_stop_targets = sub {
+        return ( { name => 'alpha618', pid => undef, state => {} } );
+    };
+    local *Developer::Dashboard::RuntimeManager::_remove_collector_supervisor_targets = sub { undef };
+    local *Developer::Dashboard::RuntimeManager::_progress_emit = sub { 1 };
+    local *Developer::Dashboard::CollectorRunner::stop_loop = sub {
+        die "Collector 'alpha618' state-file cleanup was not confirmed; record retained\n";
+    };
+    my @items = $rt->_stop_collectors_work(
+        names => ['alpha618'], structured => 1, record_user_stop => 0 );
+    is( $items[0]{status}, 'left standing',
+        'collector cleanup deadline remains an explicit unclean stop result' );
+}
+{
+    no warnings qw(redefine once);
+    my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my @record_flags;
+    local *Developer::Dashboard::RuntimeManager::_under_stop_ceiling = sub {
+        my ( $self, $work ) = @_;
+        return $work->();
+    };
+    local *Developer::Dashboard::RuntimeManager::_name_unproven_identity_records = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::stop_collectors = sub {
+        my ( $self, %args ) = @_;
+        push @record_flags, $args{record_user_stop};
+        return ( { name => 'alpha618', status => 'stopped' } );
+    };
+    local *Developer::Dashboard::RuntimeManager::stop_web = sub { undef };
+    $rt->stop_all;
+    $rt->stop_all(structured => 1);
+    is_deeply( \@record_flags, [ 0, 1 ],
+        'internal restart stop collects structured results without recording a user stop' );
+}
+{
+    no warnings qw(redefine once);
+    my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
+    local *Developer::Dashboard::RuntimeManager::_stop_collector_supervisor = sub {
+        return { pid => 618902, status => 'left standing', details => 'supervisor survived' };
+    };
+    my $result = $rt->_set_collector_supervisor_targets([]);
+    ok( ref($result) eq 'HASH' && $result->{status} eq 'left standing',
+        'empty supervisor targets preserve a surviving supervisor verdict' );
 }
 
 done_testing();
@@ -5625,10 +5863,17 @@ budget, so no shared ceiling is assured.
 The final test block also pins the issue 618 review findings: an
 empty process census is unknown, empty PowerShell listener output
 is distinct from a failed query, restart selection excludes manual
-collectors, missing per-process title tools refuse to report a clean
-stop, and record consumption must reload under its stable sibling
-lock before deleting a generation. The Windows output-redirection
-fixture uses a child created by the test and always reaps it.
+collectors, and per-pid ps accepts the silent missing-pid exit as
+an absent process. Record consumption reloads under its stable
+sibling lock, takes fresh process evidence for newly merged pairs,
+persists retained pairs, and refuses same-process signal re-entry
+while that lock is active. Process-title and creation-time reads
+accept a confirmed missing pid without accepting silent failures for
+live pids. Web-state and collector publication locks stop waiting at
+the shared deadline, and an unconfirmed cleanup stays unclean. Restart
+reports collectors withheld by a surviving supervisor without recording
+idle internal stops as user stops. The Windows output-redirection fixture
+uses a child created by the test and always reaps it.
 
 =head1 WHEN TO USE
 
@@ -5662,7 +5907,9 @@ child driver makes a product hang red a cell, never a leg.
 
 An empty process census for a live recorded worker must latch
 uncertainty, and a concurrent latch published before cash-out
-must survive the final locked check. A stopped manual collector
-must not be selected for automatic restart.
+must survive the final locked check. A retained pair discovered
+by another cash-out must be judged against fresh process evidence
+before the record is consumed. A stopped manual collector must not
+be selected for automatic restart.
 
 =cut

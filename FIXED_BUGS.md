@@ -15,7 +15,19 @@
   published a sticky unjudged census or retained child pair. Record consumption
   now reloads and judges the current generation under the sibling publisher
   lock, persists newly merged pairs when the record stays, and treats empty
-  process-tree results as uncertain on both census paths.
+  process-tree results as uncertain on both census paths. It takes a fresh
+  listing to judge reloaded pairs, and a signal escape does not reacquire a
+  lock held by interrupted cleanup.
+- Per-pid `ps` title and creation-time reads treated procps-ng's silent
+  missing-pid result as an unknown failure during stop. They now return the
+  normal absent-process result while retaining refusal for timeouts and real
+  scan failures.
+- Web-state and collector publication lock acquisition could block beyond the
+  shared stop deadline. Both now use deadline-bounded nonblocking waits and
+  retain state on expiry, with unconfirmed collector cleanup kept in the unclean
+  stop verdict; post-KILL confirmation also respects the shared deadline.
+  Internal restart no longer records idle collectors as user stops,
+  and supervisor survivors and withheld restarts remain in the reported result.
 - An all-scope restart could pass a stopped manual collector as an explicit
   start, bypassing the on-demand schedule filter. Automatic restart selection
   now keeps manual jobs out and preserves the existing standing-collector

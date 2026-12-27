@@ -1046,9 +1046,11 @@ initial census and for records published during escalation. Saved Ajax record
 locks use nonblocking waits during a stop. Before consuming a record, cleanup
 holds the same sibling lock as publishers, reloads the current generation,
 sticky unjudged mark and retained child pairs, and keeps the record if that
-state cannot be judged clear. Escape cleanup follows the same rule.
-When cleanup keeps a record, newly merged retained child pairs are written
-back while the sibling lock is still held.
+state cannot be judged clear. It takes a fresh process listing to judge the
+reloaded pairs. Escape cleanup follows the same rule. When cleanup keeps a
+record, newly merged retained child pairs are written back while the sibling
+lock is still held. A signal escape re-entering interrupted cleanup keeps the
+record without reacquiring its active lock.
 Bounded external commands leave up to 2.5 seconds inside that deadline for
 termination and reaping; a command is not started when that cleanup window
 cannot be preserved.
@@ -1060,7 +1062,15 @@ details. Automatic restart selection excludes manual collectors even when a
 structured stop result says they stopped; manual jobs remain on-demand.
 Windows listener discovery accepts only the specific no-match response as an
 empty listener table. Other query errors refuse a clean stop, and a missing
-per-process title reader has no alternate road and also refuses.
+per-process title reader has no alternate road and also refuses. Per-pid C<ps>
+title and creation-time queries accept the silent missing-pid result as an
+absent process while still refusing timeouts and real scan errors.
+Web-state and collector publication locks poll nonblocking against the shared
+stop deadline and retain state when the lock cannot be acquired in time.
+Unconfirmed collector cleanup remains an unclean stop result. Post-KILL confirmation
+uses that same deadline. Internal restart returns
+detailed stop results without recording idle collectors as user-stopped, and
+reports a surviving supervisor plus any automatic restarts withheld by it.
 
 Create a helper login user:
 
