@@ -600,9 +600,12 @@ C<new> returns undef where no native backend is available, and the caller falls
 back to its portable metadata and content validator instead of losing snapshot
 reuse. Linux uses inotify through the distribution's XS extension, macOS
 optionally FSEvents, and Windows wide-character directory notification through
-the same extension; the native entry points are private and this Perl face is all
-a caller sees. A backend hash may be injected instead, which is how the contract
-is tested deterministically, and a backend missing a callback its shape requires
+the same extension. On Windows the native boundary treats filesystem paths as
+bytes in the active ANSI code page and converts those bytes with C<CP_ACP>
+before calling the wide notification API; it does not reinterpret path bytes as
+UTF-8. The native entry points are private and this Perl face is all a caller
+sees. A backend hash may be injected instead, which is how the contract is
+tested deterministically, and a backend missing a callback its shape requires
 dies at construction. Failures in a backend that is available stay visible
 through C<last_error> rather than reading as an unchanged tree.
 

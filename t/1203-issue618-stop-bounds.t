@@ -637,7 +637,14 @@ _mark618('stubs');
   sub state_root { '/root618' }
   sub home { '/home618' }
   sub state_root_key { 'key618' }
+  sub collectors_root {
+      return $_[0]->{dir} if defined $_[0]->{dir};
+      my $root = $ENV{FAKE618_OUT} || '.';
+      $root =~ s{[/\\][^/\\]+\z}{};
+      return $root;
+  }
   sub ajax_spawn_records_dir { $_[0]->{dir} } }
+$cr->{paths} = bless {}, 'Fake618Store';
 # Blast-radius staging: the identity readers, the managed
 # gate, the worker gate, stop_loop and the record files are
 # the real product; only the surroundings are staged. The
@@ -850,7 +857,7 @@ my $result = eval {
         *Developer::Dashboard::RuntimeManager::_ps_processes = sub { ( { pid => 618001, args => 'x618 burst' } ) };
         *Developer::Dashboard::RuntimeManager::_proc_owned_by_current_user = sub { 1 };
         *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { '/root618' };
-        *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub { { 618001 => '123456' } };
+        *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub { { 618001 => 'ticks=123456' } };
         $rt->_pkill_perl( 'x618', {}, { runtime_root => '/root618' } ) }
     elsif ( $cell eq 'ss' ) {
         *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
@@ -1114,8 +1121,13 @@ my $result = eval {
         *Developer::Dashboard::CollectorRunner::_statefile = sub { $statefile };
         open my $pf, '>', $pidfile or die $!; print {$pf} "$$\n"; close $pf;
         open my $sf, '>', $statefile or die $!;
+        # Keep a complete, unchanged record snapshot whose generation does
+        # not match the live token stub. The successful control must prove
+        # the loop through its title scan, while cleanup can still compare
+        # the exact persisted snapshot. A hung scan must not fall back to
+        # this stale token and claim the loop.
         print {$sf} qq({"pid":$$,"name":"x618","process_name":"d2 collector: x618",)
-          . qq("status":"running","active_worker_pids":[]});
+          . qq("status":"running","kind":"collector","startticks":"999","active_worker_pids":[]});
         close $sf;
         my $v = eval { $cr->stop_loop('x618') };
         my $died = $@; push @warnings, $died if $died;
@@ -4402,13 +4414,11 @@ for my $case (
         'cumulative slow success: the tail of the list never starts' );
 }
 
-# Stop_all composition, and the plain survivor. Cross: the web
-# phase's real teardown wait eats the whole 2.5 second budget,
-# so the collector phase starts past the deadline - total
-# inside the deadline plus one grace reds a per-phase grace
-# stacking fix, and the second phase must still attempt its
-# collectors and name alpha618 unclean, never skip or clean
-# them for want of budget. Survivor: web instant, alpha
+# Stop_all composition, and the plain survivor. Cross: the
+# collector or web phase may be first, but the real teardown
+# waits eat the shared 2.5 second budget; the later phase must
+# still be attempted without adding another grace. Survivor:
+# web instant, alpha
 # standing through TERM and KILL on the plain road, where the
 # collectors list names only who stopped - alpha omitted from
 # it AND named standing in the warning, beta stopped, so an
@@ -4416,8 +4426,8 @@ for my $case (
 {
     my $r = _run( 'all618cross', FAKE618_MODE => 'ok',
         FAKE618_DEADLINE => 2.5 );
-    like( $r->{invoked}, qr/webwait.*signal TERM 618001/s,
-        'stop_all composition premise: web wait really ran, collectors really attempted after it' )
+    like( $r->{invoked}, qr/(?=.*webwait)(?=.*signal TERM 618001)/s,
+        'stop_all composition premise: web wait and collector stop were both really attempted' )
       or diag _evidence($r);
     _crosses( $r, 'stop_all composition', 2.5 );
     is( $r->{result}, 'ok/1/0/1/1/1/1/0',
