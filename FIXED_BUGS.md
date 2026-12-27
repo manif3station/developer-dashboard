@@ -14,6 +14,12 @@
   by another local process, making its initial-free premise and later
   listener-cleanup assertions unreliable. The test now retries occupied
   candidates with a bounded attempt count and reports exhaustion visibly.
+- The Issue 547 Windows test steward treated an exited owner as alive while a
+  spawned-process handle remained open, leaving the steward and harness in a
+  circular wait. The helper now judges the exact process handle with a bounded
+  wait, refuses when it cannot make a sound liveness decision, and prunes only
+  records that need no owner verdict. The focused owner-watch proof runs in
+  native platform CI.
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card

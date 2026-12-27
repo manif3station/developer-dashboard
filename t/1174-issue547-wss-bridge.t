@@ -257,8 +257,8 @@ SKIP: {
             "issue 547 workflow contract: native proof includes $runner" );
     }
     like( $native_workflow,
-        qr/prove\s+-j\s+10\s+-blv\s+t\/1174-issue547-wss-bridge\.t/,
-        'issue 547 workflow contract: each platform runs the focused ticket proof with -j 10' );
+        qr/prove\s+-j\s+10\s+-blv\s+t\/1174-issue547-wss-bridge\.t\s+t\/1179-issue547-steward-owner-watch\.t/,
+        'issue 547 workflow contract: each platform runs both focused ticket proofs with -j 10' );
     like( $native_workflow, qr/DD_REQUIRE_NODE/,
         'issue 547 workflow contract: Node-backed bridge cells cannot silently skip' );
     like( $native_workflow, qr/DD_REQUIRE_ITHREADS/,
@@ -3228,14 +3228,17 @@ library reconnect, and as the TDD pins for issue 547.
 
 =head1 HOW TO USE
 
-    prove -Ilib -Iblib/lib -Iblib/arch t/1174-issue547-wss-bridge.t
+    prove -Ilib -Iblib/lib -Iblib/arch -j 10 -lv t/1174-issue547-wss-bridge.t t/1179-issue547-steward-owner-watch.t
 
 The native platform proof is defined in
-.github/workflows/issue-547-native-wss.yml. It runs this
-focused file with -j 10 on Linux AMD64, Linux ARM64, macOS
-ARM64 and Windows AMD64, and stages Node plus jsdom so those
-cells cannot silently skip. A local run without Node or
-jsdom reports named skips and does not count as native proof.
+.github/workflows/issue-547-native-wss.yml. It runs both
+focused issue 547 files with -j 10 on Linux AMD64, Linux
+ARM64, macOS ARM64 and Windows AMD64. The second file pins
+bounded cleanup and Windows harness-owner liveness so the
+original wait failure cannot return silently. The workflow
+stages Node plus jsdom so the page cells cannot silently skip.
+A local run without Node or jsdom reports named skips and does
+not count as native proof.
 The workflow contract assertions run from Git checkouts and fail
 if the workflow file is missing. Distribution archives omit Git
 metadata and .github, so those contract cells skip by name.

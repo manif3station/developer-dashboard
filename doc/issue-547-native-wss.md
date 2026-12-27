@@ -2,9 +2,11 @@
 
 The native proof for the WebSocket TLS bridge is defined in
 `.github/workflows/issue-547-native-wss.yml`. It runs
-`t/1174-issue547-wss-bridge.t` on Linux AMD64, Linux ARM64, macOS ARM64 and
-Windows AMD64 with a harness concurrency limit of ten jobs. The workflow stages
-Node and jsdom where needed so the page bridge cells cannot silently skip.
+`t/1174-issue547-wss-bridge.t` and `t/1179-issue547-steward-owner-watch.t` on
+Linux AMD64, Linux ARM64, macOS ARM64 and Windows AMD64 with a harness
+concurrency limit of ten jobs. The second file pins bounded harness-owner
+shutdown after the Windows wait hang. The workflow stages Node and jsdom where
+needed so the page bridge cells cannot silently skip.
 
 The Windows runner stages Socket 2.043 with its matching XS bootstrap in an
 isolated local library. MakeMaker places both `Socket.pm` and the XS binary in

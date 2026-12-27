@@ -8,7 +8,8 @@ Unreleased
     The background WSS proof now rejects already-listening port candidates
     before checking certificate-failure and cleanup behaviour, and reports
     bounded port-selection exhaustion instead of proceeding on an occupied
-    port.
+    port. The native workflow also runs the ticket's bounded owner-watch proof
+    so the Windows harness wait failure is tested on its native runner.
 
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product

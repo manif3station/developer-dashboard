@@ -177,4 +177,4 @@ jobs:
           "DD_JSDOM_NODE_MODULES=$(Join-Path $jsdomRoot 'node_modules')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Run Issue 547 WSS bridge proof
-        run: prove -j 10 -blv t/1174-issue547-wss-bridge.t
+        run: prove -j 10 -blv t/1174-issue547-wss-bridge.t t/1179-issue547-steward-owner-watch.t
