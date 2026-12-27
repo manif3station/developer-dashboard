@@ -3684,9 +3684,14 @@ SKIP: {
             $innocent = <$pipe>; chomp $innocent; close $pipe;
         }
         kill 'STOP', $innocent if $innocent && $innocent != $$;
-        select undef, undef, undef, 0.2;
-        my $row = $innocent
-          ? eval { Developer::Dashboard::GoRoutine::process_row($innocent) } : undef;
+        my $row;
+        my $until = Time::HiRes::time() + 3;
+        while ( $innocent && Time::HiRes::time() < $until ) {
+            $row = eval { Developer::Dashboard::GoRoutine::process_row($innocent) };
+            last if $row && ( $row->{state} || '' ) =~ /\AT/
+              && ( $row->{ppid} || 0 ) != $$;
+            select undef, undef, undef, 0.02;
+        }
         my $staged = $row && ( $row->{state} || '' ) =~ /\AT/
           && ( $row->{ppid} || 0 ) != $$;
         my $watch = { dir => $dir, pid => $innocent, monitor => undef,
@@ -3695,7 +3700,10 @@ SKIP: {
         $watch->{stopping_file} = File::Spec->catfile( $dir, 'stopping' );
         my $stopped = $staged
           ? eval { _runner( [ $^X, '-e', '1' ] )->_stop_watcher($watch) } : undef;
-        ok( $staged, 'fallback identity premise: stopped stranger, no note' );
+        ok( $staged, 'fallback identity premise: stopped stranger, no note' )
+          or diag "stranger $innocent did not expose a stopped non-child row: "
+            . ( $row ? 'state=' . ( $row->{state} // 'undef' )
+                . ' ppid=' . ( $row->{ppid} // 'undef' ) : 'row unavailable' );
         kill 'CONT', $innocent if $innocent;
         select undef, undef, undef, 0.5;
         ok( $innocent
