@@ -57,7 +57,7 @@ jobs:
       - name: Verify Socket security floor and XS load
         run: |
           perl -MSocket -e 'printf "Socket %s from %s\n", $Socket::VERSION, $INC{"Socket.pm"}; die "Socket security floor is missing\n" if $Socket::VERSION < 2.041'
-          perl -MDeveloper::Dashboard::Auth -e 'print "Developer::Dashboard::Auth loaded with Socket XS\n"'
+          perl -Ilib -MDeveloper::Dashboard::Auth -e 'print "Developer::Dashboard::Auth loaded with Socket XS\n"'
 
       - name: Report native Perl platform
         run: perl -V
