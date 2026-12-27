@@ -24,9 +24,10 @@ use Local::WebSocketProbe;
 
 plan skip_all => 'lsof is required to inspect only this fixture listener port'
   if $^O eq 'linux' && !grep { -x File::Spec->catfile( $_, 'lsof' ) } File::Spec->path;
-plan tests => 20;
+plan tests => 21;
 
 my @procfs_visibility_errors;
+my %reaped_child_pids;
 
 ok( !_generation_is_gone( 900001, '12', sub { undef }, sub { 1 } ),
     'an unreadable live PID is not mistaken for a gone generation' );
@@ -148,6 +149,18 @@ SKIP: {
 }
 ok( defined $neighbour_pid && !process_exited($neighbour_pid),
     'service shutdown leaves the unrelated child alive' );
+if ( defined $neighbour_pid ) {
+    # Model a recycled PID: the recorded generation was reaped, and an
+    # unrelated live child now occupies the same numeric PID.
+    $reaped_child_pids{$neighbour_pid} = 1;
+    my ( $stale_exited, $stale_reaped ) = _terminate_and_reap_exact( $neighbour_pid, $neighbour_ticks );
+    ok( !$stale_exited && !$stale_reaped && !process_exited($neighbour_pid),
+        'cleanup refuses a previously reaped PID now belonging to an unrelated live child' );
+    delete $reaped_child_pids{$neighbour_pid};
+}
+else {
+    fail('cleanup refuses a previously reaped PID now belonging to an unrelated live child');
+}
 my ( $neighbour_exited, $neighbour_reaped ) = $neighbour_pid
   ? _terminate_and_reap_exact( $neighbour_pid, $neighbour_ticks )
   : ( 0, 0 );
@@ -229,6 +242,7 @@ sub _read_file {
 sub _terminate_and_reap_exact {
     my ( $pid, $expected_ticks ) = @_;
     return ( 0, 0 ) if !defined $pid || !$pid;
+    return ( 0, 0, 0 ) if $reaped_child_pids{$pid};
     my $generation_matches = sub {
         return 1 if $^O ne 'linux';
         return defined $expected_ticks
@@ -281,7 +295,10 @@ sub _terminate_and_reap_exact {
         }
     }
     my $reaped = process_exited($pid) ? 1 : 0;
-    wait_process($pid) if $reaped;
+    if ($reaped) {
+        wait_process($pid);
+        $reaped_child_pids{$pid} = 1;
+    }
     my $group_clean = $^O eq 'linux' ? !_process_group_has_members( $pid, $pid ) : 0;
     return ( $normal_exit, $reaped, $group_clean );
 }
@@ -471,6 +488,8 @@ Run only this public CLI pin:
   d2 exec prove -blv t/1251-issue595-public-serve-identity.t
 
 The expected pre-companion red is the listener owner equalling the C<d2 serve> process. The handshake and exact-process termination checks remain required observations around that identity check. Cleanup retains the spawn child until it is reaped and never performs a process-table sweep.
+
+The final cleanup assertion also models PID reuse directly: a previously reaped numeric PID must not be used to signal a different live child.
 
 =head1 LIMITS
 

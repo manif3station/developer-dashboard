@@ -23,7 +23,7 @@ my $threadless = !defined $Config::Config{useithreads}
   || $Config::Config{useithreads} eq 'undef';
 plan skip_all => 'this product HTTPS pin requires the workflow-built threadless Perl'
   if !$threadless;
-plan tests => 6;
+plan tests => 7;
 
 ok( $threadless, 'the deciding HTTPS test uses a threadless Perl' );
 
@@ -60,6 +60,16 @@ like( $plain_response, qr/\r\nLocation: https:\/\/127\.0\.0\.1:\Q$port\E\//i,
 my $https_response = $serve_pid ? _wait_for_https($port) : q{};
 like( $https_response, qr/\AHTTP\/1\.[01] 200\b/,
     'the dashboard serves a real HTTPS request under threadless Perl' );
+
+my $test_owner_pid = $$;
+my $forked_exit_pid = fork();
+die "cannot fork END ownership fixture: $!" if !defined $forked_exit_pid;
+if ( !$forked_exit_pid ) {
+    exit 0;
+}
+waitpid( $forked_exit_pid, 0 ) == $forked_exit_pid
+  or die 'cannot reap END ownership fixture child';
+ok( _tcp_accepts($port), 'a forked test child cannot stop its parent-owned HTTPS service in END' );
 
 my $stopped = _stop_exact_child($serve_pid);
 $serve_pid = undef if $stopped;
@@ -161,7 +171,7 @@ sub _stop_exact_child {
 
 END {
     local $?;
-    _stop_exact_child($serve_pid) if defined $serve_pid;
+    _stop_exact_child($serve_pid) if defined $serve_pid && $$ == $test_owner_pid;
 }
 
 __END__
@@ -187,6 +197,8 @@ Run this pin on the native macOS threadless Perl lane when changing service star
   d2 exec prove -blv t/1253-issue595-threadless-https-serve.t
 
 The test uses a temporary home, an operating-system-selected loopback port, the product CLI, and a real TLS client. It does not contact external services.
+
+After the HTTPS request, the test forks a short-lived child and verifies that its inherited END hook cannot stop the service owned by the test parent.
 
 =head1 WHAT USES IT
 

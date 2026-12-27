@@ -18,7 +18,7 @@ plan skip_all => 'this pin reads Linux /proc and uses fork'
   if $^O ne 'linux';
 plan skip_all => 'lsof is required to inspect only this fixture listener port'
   if !grep { -x File::Spec->catfile( $_, 'lsof' ) } File::Spec->path;
-plan tests => 9;
+plan tests => 10;
 
 use lib File::Spec->catdir( $Bin, 'lib' );
 use Developer::Dashboard::Config;
@@ -140,30 +140,37 @@ ok( !@procfs_visibility_errors,
     'listener and process-generation procfs visibility is complete' )
   or diag 'unreadable live procfs data: '
     . join ' | ', @procfs_visibility_errors[ 0 .. ( $#procfs_visibility_errors < 9 ? $#procfs_visibility_errors : 9 ) ];
+{
+    local $? = 7 << 8;
+    _cleanup_test_children();
+    is( $?, 7 << 8, 'END cleanup preserves the test process exit status' );
+}
 if ( defined $neighbour_pid && kill( 0, $neighbour_pid ) ) {
     kill 'TERM', $neighbour_pid;
     waitpid( $neighbour_pid, 0 );
 }
 
-END {
-    if ( $$ == $test_parent_pid ) {
-        if ( defined $web_pid && $web_pid > 0 ) {
-            kill 'KILL', $web_pid;
-            waitpid( $web_pid, 0 );
-        }
-        for my $generation (@owned_generation_ticks) {
-            my ( $owned_pid, $owned_ticks ) = @{$generation};
-            next if !defined $owned_ticks;
-            next if ( _process_start_ticks($owned_pid) // q{} ) ne $owned_ticks;
-            kill 'KILL', $owned_pid;
-        }
-        if ( defined $neighbour_pid && $neighbour_pid > 0 && kill( 0, $neighbour_pid ) ) {
-            kill 'KILL', $neighbour_pid;
-            waitpid( $neighbour_pid, 0 );
-        }
-        remove_tree($home) if defined $home && -d $home;
+sub _cleanup_test_children {
+    local $?;
+    return if $$ != $test_parent_pid;
+    if ( defined $web_pid && $web_pid > 0 ) {
+        kill 'KILL', $web_pid;
+        waitpid( $web_pid, 0 );
     }
+    for my $generation (@owned_generation_ticks) {
+        my ( $owned_pid, $owned_ticks ) = @{$generation};
+        next if !defined $owned_ticks;
+        next if ( _process_start_ticks($owned_pid) // q{} ) ne $owned_ticks;
+        kill 'KILL', $owned_pid;
+    }
+    if ( defined $neighbour_pid && $neighbour_pid > 0 && kill( 0, $neighbour_pid ) ) {
+        kill 'KILL', $neighbour_pid;
+        waitpid( $neighbour_pid, 0 );
+    }
+    remove_tree($home) if defined $home && -d $home;
 }
+
+END { _cleanup_test_children() }
 
 # _listener_owners($port)
 # Reads Linux TCP tables and descriptor links without consulting product code.
@@ -271,6 +278,8 @@ The Issue 595 pin-first workflow uses this test to show the parent-crash orphan 
 Run the parent-crash pin alone:
 
   d2 exec prove -blv t/1244-issue595-companion-parent-crash.t
+
+The cleanup helper is also called directly by the test to prove its wait operations do not replace the test process exit status. Its END hook uses the same helper and returns immediately in forked children.
 
 =head1 LIMITS
 
