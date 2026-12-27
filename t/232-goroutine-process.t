@@ -5,6 +5,18 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use Test::More;
 
+BEGIN {
+    if ( $^O ne 'MSWin32' ) {
+        $INC{'Win32/Process.pm'} = __FILE__;
+        no strict 'refs';
+        no warnings 'redefine';
+        *{'Win32::Process::Open'} = sub {
+            $_[0] = bless {}, 'Win32::Process';
+            return 1;
+        };
+    }
+}
+
 use Developer::Dashboard::GoRoutine ();
 
 ok defined(&Developer::Dashboard::GoRoutine::spawn),

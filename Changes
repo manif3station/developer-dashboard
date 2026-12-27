@@ -7,8 +7,10 @@ Unreleased
     changes also trigger a full snapshot. Command exit status is sampled during
     the confirmation window so transient unknown reads can be retried.
     Windows GoRoutine spawns now hold the child suspended until its process
-    handle is retained for exit-status reporting. Handle capture failure
-    terminates the child before command side effects and reports a spawn error.
+    handle is retained for exit-status reporting. Windows now declares
+    Win32::Process as a runtime prerequisite for that handle. Handle capture
+    failure terminates the child before command side effects and reports a
+    spawn error.
 
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product

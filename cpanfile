@@ -41,10 +41,10 @@ requires 'Template', '3.103';
 requires 'URI', '5.36';
 requires 'URI::Escape', '5.36';
 requires 'XML::Parser', '2.48';
-# Issue 628: the Windows link-count and reparse checks read through
-# these at runtime, so a production Windows install must carry them;
-# off MSWin32 neither is ever asked for.
+# Windows process exit capture and the Issue 628 link-count and reparse
+# checks need these runtime modules; other platforms never load them.
 requires 'Win32::API' if $^O eq 'MSWin32';
+requires 'Win32::Process' if $^O eq 'MSWin32';
 requires 'Win32API::File' if $^O eq 'MSWin32';
 
 on 'test' => sub {

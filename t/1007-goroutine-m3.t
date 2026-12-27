@@ -14,6 +14,17 @@ plan skip_all => 'this perl is built without interpreter threads'
 use Time::HiRes ();
 
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
+BEGIN {
+    if ( $^O ne 'MSWin32' ) {
+        $INC{'Win32/Process.pm'} = __FILE__;
+        no strict 'refs';
+        no warnings 'redefine';
+        *{'Win32::Process::Open'} = sub {
+            $_[0] = bless {}, 'Win32::Process';
+            return 1;
+        };
+    }
+}
 use Developer::Dashboard::GoRoutine qw(go wait_all channel);
 
 # R646 re-pin: this file's subjects are re-based on the ruled
@@ -348,9 +359,9 @@ my $plain_child;
     is( Developer::Dashboard::GoRoutine::is_spawn_child($plain_child), 0,
         'a pid is not recorded when $^O is not Windows' );
 }
-# With $^O localised the registry path runs (lines 75-77, 98-99): the
-# pid is recorded with the fallback handle 1, because Win32::Process
-# cannot load on POSIX and $opened stays undef.
+# With $^O localised the registry path runs (lines 75-77, 98-99). The
+# POSIX-only fake Win32::Process module supplies a successful process
+# handle without weakening the production handle requirement.
 {
     local $^O = 'MSWin32';
     Developer::Dashboard::GoRoutine::_keep_spawn_handle($plain_child);

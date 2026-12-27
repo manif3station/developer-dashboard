@@ -2688,9 +2688,17 @@ sub _m7_win32_fake_dir {
         is( Developer::Dashboard::GoRoutine::_process_running_wrapper($reg_pid),
             1, 'keep_spawn_handle: a dirty dollar does not stop the registry entry' );
         $Win32::Process::M7_OPEN_MODE = 'fail';
-        Developer::Dashboard::GoRoutine::_keep_spawn_handle($reg_pid);
-        is( Developer::Dashboard::GoRoutine::_process_running_wrapper($reg_pid),
-            1, 'keep_spawn_handle: a failed Open still records the pid' );
+        my $failed_open = eval {
+            Developer::Dashboard::GoRoutine::_keep_spawn_handle( $reg_pid + 1 );
+            1;
+        };
+        my $failed_open_error = $@;
+        ok( !$failed_open,
+            'keep_spawn_handle: a failed Open refuses to retain an untracked pid' );
+        like( $failed_open_error, qr/unable to retain GoRoutine child process \d+ handle/,
+            'keep_spawn_handle: a failed Open reports the handle capture error' );
+        is( Developer::Dashboard::GoRoutine::_process_running_wrapper( $reg_pid + 1 ),
+            0, 'keep_spawn_handle: a failed Open does not record the pid' );
         $Win32::Process::M7_OPEN_MODE = 'ok';
         Developer::Dashboard::GoRoutine::_keep_spawn_handle($reg_pid);
         is( Developer::Dashboard::GoRoutine::_process_running_wrapper($reg_pid),

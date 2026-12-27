@@ -912,7 +912,8 @@ closing with no status fields under the ordinary finished line is accepted as
 the older protocol. Unknown or malformed status is an error, never a success.
 On Windows, the child remains suspended until GoRoutine retains a process
 handle for exit-status reporting; a handle capture failure terminates the
-child before it runs and reports the spawn error.
+child before it runs and reports the spawn error. Win32::Process is a
+Windows-only runtime prerequisite for retaining that handle.
 See L<Developer::Dashboard::Guide::WebSocket> for the stream protocol and
 lifecycle.
 

@@ -20,6 +20,19 @@ use Developer::Dashboard::JSON qw(json_encode);
 use Developer::Dashboard::Platform qw(command_in_path);
 use Developer::Dashboard::Web::App;
 
+my $makefile_path = File::Spec->catfile( $Bin, File::Spec->updir(), 'Makefile.PL' );
+open my $makefile_fh, '<', $makefile_path
+  or die "Cannot open Makefile.PL '$makefile_path': $!";
+my $makefile_source;
+{
+    local $/;
+    $makefile_source = <$makefile_fh>;
+}
+close $makefile_fh or die "Cannot close Makefile.PL '$makefile_path': $!";
+like( $makefile_source,
+    qr/\$\^O\s+eq\s+'MSWin32'\s*\?\s*\([^)]*'Win32::Process'\s*=>\s*0/s,
+    'Windows runtime prerequisites declare Win32::Process for handle retention' );
+
 # Issue 548 pins: a missed collectors delta, an empty payload
 # wipe, and a failing command reporting success. Ryan's rulings,
 # 17 Dec 2026: the empty payload arm is in; the closing envelope
