@@ -249,15 +249,19 @@ require Developer::Dashboard::Web::Server;
           . "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
     };
     $clients{$fd} = $client;
-    my $state = { clients => \%clients };
+    my $state = { clients => \%clients, handshake_refusals => 0 };
     my @responses;
+    my @warned;
+    my $drop_calls = 0;
     {
         no warnings qw(redefine prototype);
+        local $SIG{__WARN__} = sub { push @warned, $_[0] };
         local *Developer::Dashboard::WebSocket::_flush_client = sub {
             push @responses, $_[1]{out};
             return;
         };
         local *Developer::Dashboard::WebSocket::_drop_client = sub {
+            $drop_calls++;
             delete $_[1]{clients}{ $_[2]{fd} };
             return;
         };
@@ -267,6 +271,12 @@ require Developer::Dashboard::Web::Server;
         'issue 547 review pin: the full open-client cap refuses before HTTP 101' );
     like( $responses[0] // '', qr/\AHTTP\/1\.1 503/,
         'issue 547 review pin: the full open-client cap returns a capacity refusal' );
+    is( $drop_calls, 1,
+        'issue 547 review pin: the capacity refusal uses common client teardown' );
+    is( $state->{handshake_refusals}, 1,
+        'issue 547 review pin: the capacity refusal increments refusal accounting' );
+    like( join( '', @warned ), qr/open-client cap of 64.*count 1/s,
+        'issue 547 review pin: the capacity refusal is counted in its visible log' );
 }
 
 # A TLS record can be reported pending just as the non-blocking descriptor

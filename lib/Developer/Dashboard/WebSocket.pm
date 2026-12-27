@@ -1913,14 +1913,15 @@ sub _answer_handshake {
     }
     my $open = grep { $_->{phase} eq 'open' } values %{ $state->{clients} };
     if ( $open >= MAX_CLIENTS ) {
+        _note_counted( $state, 'handshake_refusals',
+            'a connection was refused at handshake: the open-client cap of '
+              . MAX_CLIENTS . ' stands full' );
         $client->{out} .=
             "HTTP/1.1 503 Service Unavailable\r\n"
           . "Content-Length: 0\r\n"
           . "Connection: close\r\n\r\n";
         _flush_client( $state, $client );
-        my $fd = $client->{fd};
-        _close_client_socket( $client->{sock} );
-        delete $state->{clients}{$fd} if defined $fd;
+        _drop_client( $state->{cfg} || {}, $state, $client );
         return;
     }
     my $accept = encode_base64( sha1( $key . WS_GUID ), '' );

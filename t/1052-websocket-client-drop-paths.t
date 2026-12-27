@@ -67,6 +67,32 @@ sub payloads_of {
     return @out;
 }
 
+# collect_newer_tick($baseline, $rounds, $collect)
+# Collects bounded fixture frames until a tick newer than the
+# baseline arrives. An absent baseline ends immediately because
+# the caller's premise has already failed.
+# Input: optional tick baseline, round limit and frame collector callback.
+# Output: collected frame payloads in arrival order.
+sub collect_newer_tick {
+    my ( $baseline, $rounds, $collect ) = @_;
+    my @frames;
+    return @frames if !defined $baseline;
+    for ( 1 .. $rounds ) {
+        push @frames, $collect->();
+        last if grep { /\Atick (\d+)\z/ && $1 > $baseline } @frames;
+    }
+    return @frames;
+}
+
+{
+    my $calls = 0;
+    my @frames = collect_newer_tick( undef, 15, sub { $calls++; return 'tick 9' } );
+    is( $calls, 0,
+        'finding 1 review pin: missing before-tick premise does not run timed collections' );
+    is( scalar @frames, 0,
+        'finding 1 review pin: missing before-tick premise returns no frames' );
+}
+
 # Finding 4, as a source pin (the serving loop runs on the engine
 # thread; its crash cannot be provoked from the wire): the _serve
 # body must surface the caught error as a warning naming the error.
@@ -247,13 +273,10 @@ SKIP: {
         }
         Time::HiRes::sleep(0.5);
     }
-    my @later;
-    for ( 1 .. 15 ) {
-        push @later, payloads_of( 'ws:collector:ws.demo',
+    my @later = collect_newer_tick( $demo_before_tick, 15, sub {
+        return payloads_of( 'ws:collector:ws.demo',
             Local::WebSocketProbe::ws_collect_text( $slow, 1 ) );
-        last if defined $demo_before_tick
-          && grep { /\Atick (\d+)\z/ && $1 > $demo_before_tick } @later;
-    }
+    } );
     ok( $demo_moved && defined $demo_before_tick
           && ( grep { /\Atick (\d+)\z/ && $1 > $demo_before_tick } @later ),
         'finding 1: a live but slow client is untouched - still subscribed after a pause' )
