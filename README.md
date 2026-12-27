@@ -943,6 +943,24 @@ the helper session and that helper account. Helper page views also show the
 helper username in the top-right chrome instead of the local system account.
 Exact-loopback admin requests do not show a Logout link.
 
+# SYSTEM MENU SERVICE ISOLATION
+
+The macOS System Menu is an optional surface around the foreground dashboard
+service. `SystemMenu::Runner->run_with` keeps the service callback running when
+menu startup or a later worker start fails, and reports the menu failure on
+stderr. A dedicated watcher process owns the menu worker and restarts an
+unexpectedly ended worker with growing backoff capped at 30 seconds. Service
+shutdown stops and joins the watcher and worker; an unconfirmed shutdown stays
+visible and keeps ownership state for a later retry.
+
+Menu hints are capped at 500 bytes. Detail text is capped at 64 KB with a
+head, tail, and byte-count marker. UTF-8 boundaries are preserved. The menu
+root normally uses the visible name `D2`; when a collector takes that name,
+the root receives a collision-free internal identity that stays consistent
+across projection, wire updates, and refreshes. Collector names and icons
+remain unchanged. The menu worker uses processes and does not require Perl
+interpreter threads.
+
 # RENDERED PAGE PRINTING
 
 Printing a rendered page uses a print-only style: the product background becomes white, `.dd-top-chrome` is hidden, and the product wrapper shadow is removed through `body > main`. The rule does not target user-authored `header`, `nav`, nested `main`, or `*` elements, so their content and styling remain available in print. The editor does not receive this print rule, and screen styling is unchanged.

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The optional macOS System Menu could stop foreground service startup or
+  disappear permanently after a worker failure. The service now continues
+  with visible errors, a dedicated watcher restarts workers with capped
+  backoff, and shutdown retains ownership state when it cannot confirm cleanup.
+  Menu payloads are bounded at UTF-8-safe byte limits, and the menu root uses
+  a collision-free identity when a collector is named `D2`.
+
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card

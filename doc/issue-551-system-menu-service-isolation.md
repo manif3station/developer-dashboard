@@ -1,0 +1,28 @@
+# Issue 551: System Menu Service Isolation
+
+The macOS System Menu is optional. `SystemMenu::Runner->run_with` runs the
+foreground service callback even when menu startup fails and reports menu
+failures visibly. A dedicated watcher process owns the worker and restarts it
+with growing backoff capped at 30 seconds. Shutdown stops and joins the menu
+processes; if shutdown cannot be confirmed, the failure remains visible and
+ownership state is retained for retry.
+
+The menu caps hints at 500 bytes and detail text at 64 KB, including an
+elision marker with the original byte count. UTF-8 sequences are kept whole.
+The menu root is displayed as `D2` unless a collector uses that name. In that
+case, the root gets a unique internal identity that remains consistent across
+menu projection, wire updates, and refreshes; the collector keeps its name and
+icon. The worker lifecycle uses processes and does not depend on Perl
+interpreter threads.
+
+## Focused proof
+
+Run the ticket-created lifecycle test from `CODE`:
+
+```sh
+d2 exec prove -j 10 -lv t/1176-issue551-menu-isolation.t
+```
+
+The test covers serving during menu failures, worker and watcher recovery,
+bounded restart behavior, payload limits, root-name collisions, shutdown
+cleanup, and the accepted native process behavior documented in Issue 551.

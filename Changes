@@ -162,6 +162,13 @@ Unreleased
     application heartbeat envelope as well as a protocol ping under the
     production default bound, so a ping-only regression cannot pass Phase A.
 
+  - The optional macOS System Menu no longer blocks the foreground service
+    when its worker fails to start or ends. A dedicated watcher restarts
+    failed workers with capped backoff, shutdown keeps unconfirmed ownership
+    visible for retry, and menu hint/detail payloads have UTF-8-safe byte
+    limits. Root identity is collision-free while collector names and icons
+    stay unchanged.
+
 6.59  2026-12-14
 
   - The editor no longer offers an uneditable standing bookmark
