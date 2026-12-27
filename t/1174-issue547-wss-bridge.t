@@ -1610,12 +1610,8 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
     ok( !$ok, 'issue 547: an unusable certificate fails the start' );
     like( $error // '', qr/\Q$bad_cert\E/,
         'issue 547: the failure names the certificate path' );
-    my $plain = IO::Socket::INET->new(
-        PeerAddr => '127.0.0.1', PeerPort => $port,
-        Proto => 'tcp', Timeout => 2,
-    );
-    ok( !$plain, 'issue 547: nothing serves plain on the port behind the failure' );
-    close $plain if $plain;
+    ok( !_issue547_port_is_listening($port),
+        'issue 547: nothing serves plain on the port behind the failure' );
     eval { $server->stop };
 }
 
@@ -1697,12 +1693,8 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         'issue 547: and the death names the dashboard certificate path' );
     like( $death, qr/expired/i,
         'issue 547: and names the expiry as the reason' );
-    my $plain = IO::Socket::INET->new(
-        PeerAddr => '127.0.0.1', PeerPort => $port2,
-        Proto => 'tcp', Timeout => 2,
-    );
-    ok( !$plain, 'issue 547: nothing serves plain behind the companion death' );
-    close $plain if $plain;
+    ok( !_issue547_port_is_listening($port2),
+        'issue 547: nothing serves plain behind the companion death' );
     eval { $manager2->_stop_websocket_companion };
     for my $file ( $cert_file, $key_file ) {
         open my $fh, '>', $file or die $!;
