@@ -5689,7 +5689,8 @@ SKIP: {
     like( $live_creation_error, qr/collector process creation time scan failed with exit code 1/,
         'collector creation lookup refuses silent ps failure while its PID is live' );
 }
-{
+SKIP: {
+    skip 'POSIX recorded Ajax cash-out fixture uses getpgrp; native Windows record cells run separately', 1 if $win;
     no warnings 'redefine';
     my $dir = tempdir( CLEANUP => 1 );
     my $path = File::Spec->catfile( $dir, '618001.record' );
