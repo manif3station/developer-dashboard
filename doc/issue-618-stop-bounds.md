@@ -56,6 +56,8 @@ prove -b -l -j 10 t/1203-issue618-stop-bounds.t
 
 The native focused platform workflow runs this test on Linux AMD64, Linux
 ARM64, macOS ARM64, and Windows AMD64. The Windows job is required to exercise
-the native `taskkill.exe` cleanup path. On an `issue618` branch, the workflow
-runs only this ticket's focused test steps; Issue 549 tests remain scoped to
-`issue549` branches.
+the native `taskkill.exe` cleanup path and Windows CIM identity checks. POSIX
+`ps` and process-group fixtures run on the Unix legs; they are explicitly
+skipped on Windows because those fixtures do not represent the Windows stop
+path. On an `issue618` branch, the workflow runs only this ticket's focused
+test steps; Issue 549 tests remain scoped to `issue549` branches.

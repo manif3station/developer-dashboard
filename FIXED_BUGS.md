@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Issue 618's native Windows test leg ran POSIX `ps` and process-group fixtures
+  whose fake executables cannot represent the Windows process APIs. Those
+  fixtures now run on Unix, while native Windows `taskkill`, CIM identity,
+  failed-KILL and shutdown checks remain active. The failed-KILL fixture also
+  supplies an answered Windows process listing so it tests the signal verdict
+  rather than failing at an unrelated missing listing.
+
 - A hung stop command could consume the entire shared deadline and then spend
   extra time terminating and reaping its child. Commands now reserve that
   cleanup window inside the shared ceiling and refuse to start when it cannot

@@ -1,5 +1,9 @@
 Unreleased
 
+  - Keep Issue 618's POSIX process-table and process-group test fixtures on
+    Unix, while preserving Windows-native taskkill, CIM identity, failed-KILL,
+    and shutdown coverage on the Windows workflow leg.
+
   - Bounded stop commands now reserve time for termination and reaping within
     the shared deadline, so a hung command cannot extend the stop past its
     wall-clock ceiling.

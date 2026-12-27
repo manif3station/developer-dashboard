@@ -781,6 +781,11 @@ my $result = eval {
     elsif ( $cell eq 'ajax' ) {
         *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { ( { pid => 618001, file => '/nonexistent618' } ) };
         *Developer::Dashboard::RuntimeManager::_record_proves_pid = sub { 1 };
+        # Keep the Windows branch's listing answered while the
+        # staged taskkill fake refuses. The verdict under test is
+        # the failed KILL, not a missing CIM listing.
+        *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
+          sub { [ { pid => 618001, ppid => 1, started => '123456' } ] };
         $rt->_terminate_recorded_ajax_trees }
     elsif ( $cell eq 'netstat' ) { scalar $rt->_listener_pids_for_port_via_netstat(7890) }
     elsif ( $cell eq 'lsof' ) { scalar $rt->_listener_pids_for_port_via_lsof(7890) }
@@ -2787,6 +2792,9 @@ for my $cell (qw(collector command)) {
 
 # Census roads beyond the first five, hung at capture level.
 for my $cell (qw(netstat lsof cmdcensus colcensus posixps title)) {
+    SKIP: {
+    skip 'POSIX process-table cells use the native Unix leg; Windows CIM cells are tested below', 4
+      if $win && $cell =~ /\A(?:colcensus|posixps|title)\z/;
     my $r = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 4 );
     _bounded( $r, "$cell hung external command", 4 );
     like( $r->{invoked}, qr/PID=/, "$cell premise: fake really ran" );
@@ -2798,6 +2806,7 @@ for my $cell (qw(netstat lsof cmdcensus colcensus posixps title)) {
         "$cell hung verdict: named refusal or unknown undef by return, never any die, empty-clean or invented rows" )
       or diag _evidence($r);
     _no_logged_pid_live( $r, "$cell hung external command" );
+    }
 }
 
 # Abandoned child and per-command behaviour with no deadline.
@@ -2869,6 +2878,9 @@ for my $case ( [ diecol => 2 ], [ dieweb => 3 ], [ dieall => 5 ] ) {
 }
 for my $cell (qw(ss pslistener foreignps identityps rtstate
                  colidentity coltitlewin colcreation coltitleposix colstate)) {
+    SKIP: {
+    skip 'POSIX process identity cells use the native Unix leg; Windows identity cells remain active', 4
+      if $win && $cell =~ /\A(?:foreignps|identityps|rtstate|colcreation|coltitleposix|colstate)\z/;
     my $r = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 4 );
     _bounded( $r, "$cell hung external command", 4 );
     like( $r->{invoked}, qr/PID=/, "$cell premise: fake really ran" );
@@ -2880,6 +2892,7 @@ for my $cell (qw(ss pslistener foreignps identityps rtstate
         "$cell hung verdict: named refusal or unknown undef by return, never any die, empty-clean or invented rows" )
       or diag _evidence($r);
     _no_logged_pid_live( $r, "$cell hung external command" );
+    }
 }
 
 
@@ -2923,8 +2936,11 @@ sub _prompt {
     is( $w->{result}, 1, 'control: genuinely empty fast PowerShell fallback still released' );
     my $p = _run( 'listenerwin', FAKE618_MODE => 'pids', FAKE618_DEADLINE => 30 );
     is( $p->{result}, 1, 'control: PowerShell fallback still reads a live listener' );
+    SKIP: {
+    skip 'POSIX ps scan control; Windows CIM control is tested above', 1 if $win;
     my $k = _run( 'pkillscan', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
     is( $k->{result}, 1, 'control: genuinely empty fast ps scan is a clean burst' );
+    }
 }
 for my $case (
     [ 'portscan',      'hung ss, per-command bound, deadline standing' ],
@@ -2933,12 +2949,16 @@ for my $case (
     [ 'pkillscanwin',  'hung PowerShell table under _pkill_perl' ],
   )
 {
+    SKIP: {
+    skip 'POSIX ps scan; Windows PowerShell process-table cell remains active', 3
+      if $win && $case->[0] eq 'pkillscan';
     my ( $cell, $name ) = @{$case};
     my $r = _run( $cell, FAKE618_MODE => 'hang',
         FAKE618_DEADLINE => 30, FAKE618_PERCOMMAND => 2 );
     _refuses( $r, "unknown refuses: $name" );
     like( $r->{invoked}, qr/PID=/, "unknown refuses: $name premise, the scan really ran" );
     _bounded( $r, "unknown refuses: $name" );
+    }
 }
 {
     my $r = _run( 'portscan', FAKE618_MODE => 'hang', FAKE618_DEADLINE => 4 );
@@ -2955,11 +2975,15 @@ for my $case (
     [ 'pkillscan',   '_pkill_perl ps scan' ],
   )
 {
+    SKIP: {
+    skip 'POSIX _pkill_perl scan; Windows PowerShell process-table cell remains active', 3
+      if $win && $case->[0] eq 'pkillscan';
     my ( $cell, $name ) = @{$case};
     my $r = _run( $cell, FAKE618_MODE => 'ok', FAKE618_DEADLINE => -1 );
     _refuses( $r, "unknown refuses: spent deadline before $name" );
     is( $r->{invoked}, '', "unknown refuses: spent $name starts no scan" );
     _prompt( $r, "unknown refuses: spent $name" );
+    }
 }
 
 # Hostile fault 2: sleep waits uncharged. With the deadline
@@ -2983,9 +3007,13 @@ for my $case (
 for my $cell (qw(teardownwait winshutdown portwait winprovenwait
                  ajaxposix ajaxgrace supervisorwait ensurecollector
                  collectorworkers collectorloop)) {
+    SKIP: {
+    skip 'POSIX Ajax process-group waits; native Windows shutdown waits remain active', 2
+      if $win && $cell =~ /\Aajax(?:posix|grace)\z/;
     my $r = _run( $cell, FAKE618_MODE => 'ok', FAKE618_DEADLINE => -1 );
     _prompt( $r, "$cell" );
     _refuses( $r, "$cell: work remains, verdict not clean" );
+    }
 }
 for my $case ( [ 'latewatch', 'standing618001' ],
                [ 'collectorgroup', 'standing618002' ] )
@@ -3031,6 +3059,9 @@ for my $case (
     [ 'loopscanwin', 'CIM title' ],
   )
 {
+    SKIP: {
+    skip 'POSIX loop ps title; Windows CIM title cell remains active', 6
+      if $win && $case->[0] eq 'loopscan';
     my ( $cell, $road ) = @{$case};
     my $c = _run( $cell, FAKE618_MODE => 'emit', FAKE618_DEADLINE => 30,
         FAKE618_EMIT =>
@@ -3048,6 +3079,7 @@ for my $case (
     like( $r->{invoked}, qr/PID=/,
         "unknown refuses: hung $road premise, the scan really ran" );
     _bounded( $r, "unknown refuses: hung $road" );
+    }
 }
 for my $case (
     [ 'workerscan',    'ps worker title',
@@ -3056,6 +3088,9 @@ for my $case (
       'collector-worker-foreground --name x618 --loop-pid 618000 --runtime key618' ],
   )
 {
+    SKIP: {
+    skip 'POSIX worker ps title; Windows CIM identity cell remains active', 6
+      if $win && $case->[0] eq 'workerscan';
     my ( $cell, $road, $emit ) = @{$case};
     my $c = _run( $cell, FAKE618_MODE => 'emit', FAKE618_DEADLINE => 30,
         FAKE618_EMIT => $emit );
@@ -3072,6 +3107,7 @@ for my $case (
     like( $r->{invoked}, qr/PID=/,
         "unknown refuses: hung $road premise, the scan really ran" );
     _bounded( $r, "unknown refuses: hung $road" );
+    }
 }
 
 # _session_pids answers a command teardown, not only a
@@ -3274,11 +3310,15 @@ for my $case (
     [ 'portscanwinall', 'neterr',  'netstat error, stderr, not laundered by an empty fallback' ],
   )
 {
+    SKIP: {
+    skip 'POSIX ps table failures; Windows process-table and listener cells remain active', 2
+      if $win && $case->[0] eq 'pkillscan';
     my ( $cell, $mode, $name ) = @{$case};
     my $r = _run( $cell, FAKE618_MODE => $mode, FAKE618_DEADLINE => 30 );
     _refuses( $r, "unknown refuses: $name" );
     like( $r->{invoked}, qr/PID=/,
         "unknown refuses: $name premise, the scan really ran" );
+    }
 }
 for my $case (
     [ 'loopscan',      'ps title error over a live loop', qr/\A(?:die|0)\/1\/0\z/ ],
@@ -3286,11 +3326,15 @@ for my $case (
     [ 'workerscanwin', 'CIM worker identity error',       qr/\A(?:die|0)\/1\z/ ],
   )
 {
+    SKIP: {
+    skip 'POSIX ps title readers; Windows CIM title readers remain active', 2
+      if $win && $case->[0] eq 'loopscan';
     my ( $cell, $name, $kept ) = @{$case};
     my $r = _run( $cell, FAKE618_MODE => 'fail', FAKE618_DEADLINE => 30 );
     _scan_refuses( $r, "unknown refuses: $name", $kept );
     like( $r->{invoked}, qr/PID=/,
         "unknown refuses: $name premise, the scan really ran" );
+    }
 }
 SKIP: {
     skip 'collector tree argv fake: batch cannot discriminate the script', 3
@@ -3337,20 +3381,26 @@ sub _ajax_refuses {
       or diag "text=$r->{text}";
 }
 {
+    SKIP: {
+    skip 'POSIX Ajax gone record control; Windows Ajax native record cells remain active', 2 if $win;
     my $g = _run( 'ajaxwebgone', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
     is( $g->{result}, 'undef/0/1',
         'ajax control, POSIX: a record proven gone stops clean, records consumed only then' )
       or diag "text=$g->{text}";
     ok( $g->{finished} && defined $g->{inside} && $g->{inside} < $spawn_fast,
         'ajax control, POSIX: fast' );
+    }
     my $p = _run( 'ajaxwebproven', FAKE618_MODE => 'rows', FAKE618_DEADLINE => 30 );
     is( $p->{result}, 'undef/0/1',
         'ajax control, Windows: a proven live worker stopped clean, records consumed only then' )
       or diag "text=$p->{text}";
     ok( $p->{finished} && defined $p->{inside} && $p->{inside} < $spawn_fast,
         'ajax control, Windows: fast' );
+    SKIP: {
+    skip 'POSIX unreadable Ajax listing; Windows unproven-holder case remains active', 2 if $win;
     my $u = _run( 'ajaxwebunknown', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
     _ajax_refuses( $u, 'ajax unknown, POSIX listing unreadable' );
+    }
     my $n = _run( 'ajaxwebunproven', FAKE618_MODE => 'rows', FAKE618_DEADLINE => 30 );
     _ajax_refuses( $n, 'ajax unproven, Windows live record no token proves' );
 }
@@ -3376,12 +3426,15 @@ sub _ajax_refuses {
 # record carries retained pairs is not judged clean here;
 # those pairs name pids no listing has cleared.
 {
+    SKIP: {
+    skip 'POSIX no-procfs Ajax dead-pid road; Windows CIM cases remain active', 2 if $win;
     my $d = _run( 'ajaxwebdead', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
     is( $d->{result}, 'undef/0/1',
         'ajax dead, no procfs: a pid not running, no retained pairs, stops clean and the record is consumed, never unclean for ever' )
       or diag "text=$d->{text}";
     ok( $d->{finished} && defined $d->{inside} && $d->{inside} < $spawn_fast,
         'ajax dead, no procfs: fast' );
+    }
 }
 
 # Fault 2: Windows recycled ajax, the serve policy. A
@@ -4195,6 +4248,9 @@ for my $case ( [ 'colkill', 'structured' ], [ 'colkillplain', 'plain' ] ) {
 # standing far away, so no clock check passes. Controls
 # first: a ps that answers is still read, epoch and title,
 # so answering undef to every per-pid ps cannot pass.
+SKIP: {
+skip 'POSIX ps identity readers use the native Unix leg; Windows identity readers are exercised separately', 14
+  if $win;
 for my $case (
     [ 'pspidcreation', 'collector creation time',
       'Sat Dec 19 03:00:00 2026', 'epoch' ],
@@ -4233,7 +4289,7 @@ for my $case (
         'operation not permitted: the POSIX spelling of access denied refuses too' )
       or diag "finished=$e->{finished} text=$e->{text}";
 }
-
+}
 # Ruth attack, slice A: cumulative charging. The spent (-1)
 # cells above cannot tell a charged wait from a fix that
 # checks the clock once at entry and then sleeps its whole
@@ -4302,10 +4358,15 @@ sub _really_polled {
 for my $cell (qw(teardownwait winshutdown portwait winprovenwait
                  ajaxposix ajaxgrace supervisorwait ensurecollector
                  collectorworkers collectorloop)) {
+    SKIP: {
+    my $skip_count = $cell eq 'ajaxgrace' ? 3 : 5;
+    skip 'POSIX Ajax process-group waits; Windows shutdown waits are exercised natively', $skip_count
+      if $win && $cell =~ /\Aajax(?:posix|grace)\z/;
     my $r = _run( $cell, FAKE618_MODE => 'ok', FAKE618_DEADLINE => 1.5 );
     _crosses( $r, $cell, 1.5 );
     _really_polled( $r, $cell ) if $cell ne 'ajaxgrace';
     _refuses( $r, "$cell crossing: work remains, verdict not clean" );
+    }
 }
 for my $case ( [ 'latewatch', 'standing618001' ],
                [ 'collectorgroup', 'standing618002' ] )
@@ -4351,6 +4412,9 @@ for my $case (
     [ 'wswedged',         'undef/0/0', 0.8 ],
   )
 {
+    SKIP: {
+    skip 'POSIX Ajax process-group wait; Windows paths are exercised by native cells', 2
+      if $win && $case->[0] eq 'ajaxposix';
     my ( $cell, $want, $dies ) = @{$case};
     my $r = _run( $cell, FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30,
         FAKE618_DIES => $dies );
@@ -4363,6 +4427,7 @@ for my $case (
     ok( $looks >= 3,
         "$cell dies mid-wait premise: the seam was really looked at ($looks looks), the death was seen, not assumed" )
       or diag _evidence($r);
+    }
 }
 {
     my $r = _run( 'latewatch', FAKE618_MODE => 'ok',
@@ -4781,6 +4846,9 @@ SKIP: {
 # reds the current shape contract on purpose. The gone cells
 # keep their ground (stderr naming the pid: no such process,
 # pid too large); a failure to look must refuse as unknown.
+SKIP: {
+skip 'POSIX ps identity failure readers; native Windows process identity is tested separately', 6
+  if $win;
 for my $case (
     [ 'pspidcreation', 'collector creation time' ],
     [ 'pspidcoltitle', 'collector title' ],
@@ -4795,6 +4863,7 @@ for my $case (
           && $r->{text} =~ /unknown|refus|scan failed/i,
         "generic ps failure, $name: could not read kernel table refuses as unknown, never dead" )
       or diag "finished=$r->{finished} text=$r->{text}";
+}
 }
 
 SKIP: {
@@ -6326,7 +6395,10 @@ roads are fake-staged on POSIX and skip by name on Windows,
 where a batch fake cannot discriminate the script, and the
 taskkill not-found leaf is never staged real, since sending
 to a reaped pid could land on whoever the number was
-reissued to. A skip is not a pass.
+reissued to. POSIX ps and process-group fixtures run on Unix;
+the Windows-specific CIM, taskkill, failed-KILL and shutdown
+cells remain active on Windows. A skip is not a pass for those
+Windows cells.
 
 =head1 EXAMPLES
 
