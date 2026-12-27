@@ -2455,6 +2455,22 @@ BEGIN {
         }
         return CORE::unlink(@_);
     };
+    require Developer::Dashboard::PathRegistry;
+    {
+        no warnings 'redefine';
+        my $existing = Developer::Dashboard::PathRegistry->can('_existing_layer_dirs_for');
+        *Developer::Dashboard::PathRegistry::_existing_layer_dirs_for = sub {
+            my ( $self, $parent, %args ) = @_;
+            my $path = File::Spec->catdir( $parent, '.developer-dashboard' );
+            if ( _refused( 'DD573_FAIL_STAT', $path ) ) {
+                _note("refused stat $path");
+                die "Unable to judge the runtime layer $path (Permission denied)\n"
+                  if $args{strict};
+                return ();
+            }
+            return $existing->(@_);
+        };
+    }
 }
 1;
 SEAM
@@ -2463,13 +2479,15 @@ SEAM
     # loaded into every child perl, refusing the named fragments.
     # Any standing PERL5OPT (a coverage switch, say) is kept.
     my $seamed = sub {
-        my ( $rename, $unlink, $code ) = @_;
-        local $ENV{PERL5LIB} = join( $Config::Config{path_sep}, $seam_dir, $ENV{PERL5LIB} );
+        my ( $rename, $unlink, $code, $stat ) = @_;
+        local $ENV{PERL5LIB} = join( $Config::Config{path_sep}, $seam_dir,
+            File::Spec->catdir( $REPO, 'lib' ), $ENV{PERL5LIB} );
         local $ENV{PERL5OPT} = join( ' ',
             grep { defined $_ && $_ ne '' } ( $ENV{PERL5OPT}, '-MFailStore573' ) );
         local $ENV{DD573_SEAM_LOG}    = $seam_log;
         local $ENV{DD573_FAIL_RENAME} = $rename;
         local $ENV{DD573_FAIL_UNLINK} = $unlink;
+        local $ENV{DD573_FAIL_STAT}   = $stat || '';
         return $code->();
     };
     my $seam_notes = sub {
@@ -3220,9 +3238,7 @@ SEAM
     # never saw, its session and password live again on restore.
     # Fail closed and loud is the contract; an exception out of the
     # login is fail-closed here, as cell 19 already rules.
-  SKIP: {
-        skip 'no symlink loop can be staged here, so no cannot-tell path - the undiscovered layer cells', 6
-          if !$loops_work;
+  {
         my $home = tempdir( CLEANUP => 1 );
         my $rt   = $layer_over->( $home, 'proj573disc' );
         $rt->{auth}->add_user( username => 'disc_user', password => 'disc-proj-pass-12', role => 'helper' );
@@ -3242,35 +3258,50 @@ SEAM
           or diag("users: @user_roots, project login $proj_code, home login $home_login");
 
         my $layer_dir = File::Spec->catdir( $home, 'proj573disc', '.developer-dashboard' );
-        my $aside     = $layer_dir . '-573-aside';
-        chdir $home or die "Unable to leave the project before moving its layer: $!";
-        CORE::rename( $layer_dir, $aside ) or die "Unable to set the layer aside: $!";
-        $make_loop->($layer_dir) or die "Unable to stage the layer loop: $!";
-        chdir File::Spec->catdir( $home, 'proj573disc' )
-          or die "Unable to return to the project after staging its layer loop: $!";
-        ok( $indeterminate->($layer_dir) && -d $aside,
-            'premise: the project layer directory cannot be judged - stat fails, not with ENOENT, the name standing' );
+        {
+            my $existing = Developer::Dashboard::PathRegistry->can('_existing_layer_dirs_for');
+            local *Developer::Dashboard::PathRegistry::_existing_layer_dirs_for = sub {
+                my ( $self, $parent, %args ) = @_;
+                my $path = File::Spec->catdir( $parent, '.developer-dashboard' );
+                if ( $path eq $layer_dir ) {
+                    die "Unable to judge the runtime layer $path (Permission denied)\n"
+                      if $args{strict};
+                    return ();
+                }
+                return $existing->(@_);
+            };
+            my $strict_ok = eval {
+                $rt->{paths}->runtime_layers( strict => 1, fresh => 1 );
+                1;
+            };
+            my @tolerant = $rt->{paths}->runtime_layers( fresh => 1 );
+            ok( !$strict_ok && lstat $layer_dir
+                  && !( grep { File::Spec->canonpath($_) eq File::Spec->canonpath($layer_dir) } @tolerant ),
+                'premise: the project layer name stands while its exact discovery stat is refused with EACCES' );
 
-        my @login_result;
-        my $login_ok = eval { @login_result = login( $rt, 'disc_user', 'disc-home-pass-12' ); 1 };
-        my $login_crash = $@ || '';
-        ok( !$login_ok || ( $login_result[0] || 0 ) != 302,
-            '(25) login never falls through a layer discovery cannot judge to the deeper password' )
-          or diag( "login " . ( $login_result[0] || 0 ) . ", crash: $login_crash" );
-        my ( $rev_out, $rev_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', 'disc_user' );
-        ok( $rev_exit != 0 && $rev_out =~ /[A-Za-z]/,
-            '(25) a revoke beside an unjudgeable discovered layer is loud, never exit 0 certifying a shadow it never saw' )
-          or diag("exit $rev_exit, output: $rev_out");
-        my ( $all_out, $all_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
-        ok( $all_exit != 0 && $all_out =~ /[A-Za-z]/,
-            '(25) --all beside an unjudgeable discovered layer is loud likewise' )
-          or diag("exit $all_exit, output: $all_out");
-
-        chdir $home or die "Unable to leave the project before restoring its layer: $!";
-        CORE::unlink($layer_dir);
-        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the layer: $!";
-        chdir File::Spec->catdir( $home, 'proj573disc' )
-          or die "Unable to return to the project after restoring its layer: $!";
+            my @login_result;
+            my $login_ok = eval { @login_result = login( $rt, 'disc_user', 'disc-home-pass-12' ); 1 };
+            my $login_crash = $@ || '';
+            ok( !$login_ok || ( $login_result[0] || 0 ) != 302,
+                '(25) login never falls through a layer discovery cannot judge to the deeper password' )
+              or diag( "login " . ( $login_result[0] || 0 ) . ", crash: $login_crash" );
+            my ( $rev_out, $rev_exit ) = $seamed->( '', '', sub {
+                return run_d2_cmd( 'auth', 'revoke-sessions', 'disc_user' );
+            }, $layer_dir );
+            ok( $rev_exit != 0 && $rev_out =~ /[A-Za-z]/,
+                '(25) a revoke beside an unjudgeable discovered layer is loud, never exit 0 certifying a shadow it never saw' )
+              or diag("exit $rev_exit, output: $rev_out");
+            my ( $all_out, $all_exit ) = $seamed->( '', '', sub {
+                return run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
+            }, $layer_dir );
+            ok( $all_exit != 0 && $all_out =~ /[A-Za-z]/,
+                '(25) --all beside an unjudgeable discovered layer is loud likewise' )
+              or diag("exit $all_exit, output: $all_out");
+            my $notes = $seam_notes->();
+            ok( $notes =~ /\Qrefused stat $layer_dir\E/,
+                'premise: the native CLI child saw the exact refused layer stat' )
+              or diag("seam notes: $notes");
+        }
         is( ordinary( $rt, $proj_cookie ), 200,
             '(25) guard: the shadow was really at risk - restored, the project session stands, which is why the loudness was owed' );
         chdir $REPO or die "Unable to chdir to $REPO: $!";
@@ -3605,7 +3636,6 @@ SEAM
         chdir $REPO or die "Unable to chdir to $REPO: $!";
     }
 }
-
 # =====================================================================
 # WebSocket: admission after rotation and removal, and the live
 # connection dropped or stopped inside the stated bound. The
