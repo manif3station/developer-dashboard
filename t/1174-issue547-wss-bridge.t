@@ -95,7 +95,7 @@ use warnings;
 use Config ();
 use Cwd qw(abs_path);
 use Digest::SHA qw(sha1);
-use Errno qw(EAGAIN EWOULDBLOCK);
+use Errno qw(EACCES EADDRINUSE EAGAIN EWOULDBLOCK);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
@@ -222,7 +222,7 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
 {
     my $listener = IO::Socket::INET->new(
         LocalAddr => '127.0.0.1', LocalPort => 0,
-        Proto => 'tcp', Listen => 1, ReuseAddr => 1,
+        Proto => 'tcp', Listen => 1,
     ) or die "issue 547 probe listener could not bind: $!\n";
     my $port = $listener->sockport;
     ok( _issue547_port_is_listening($port),
@@ -230,6 +230,20 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
     close $listener or die "issue 547 probe listener close failed: $!\n";
     ok( !_issue547_port_is_listening($port),
         'issue 547: bind probe does not mistake a released port for a listener' );
+}
+{
+    no warnings 'redefine';
+    local *IO::Socket::INET::new = sub {
+        $! = EACCES;
+        return;
+    };
+    my $died = !eval {
+        _issue547_port_is_listening( 43210 );
+        1;
+    };
+    like( $@, qr/listener probe bind failed unexpectedly/,
+        'issue 547: listener probe exposes bind errors other than address in use' );
+    ok( $died, 'issue 547: listener probe dies on an unexpected bind error' );
 }
 ok( !_issue547_should_skip_workflow_contract( 1, 0 ),
     'issue 547 workflow gate: a Git checkout cannot skip a missing workflow' );
@@ -800,18 +814,21 @@ sub _issue547_pick_free_port {
 }
 
 # _issue547_port_is_listening($port)
-# Tries to bind the fixture address to determine whether a port is occupied.
+# Tries to bind without address reuse to determine whether a port is occupied.
 # Input: positive TCP port integer.
-# Output: true when binding is refused, false when the port is available.
+# Output: true only for EADDRINUSE, false when available, or dies on other errors.
 sub _issue547_port_is_listening {
     my ($port) = @_;
     die 'issue 547 listener probe requires a valid TCP port'
       if !defined $port || $port !~ /\A\d+\z/ || $port < 1 || $port > 65535;
     my $probe = IO::Socket::INET->new(
         LocalAddr => '127.0.0.1', LocalPort => $port,
-        Proto => 'tcp', Listen => 1, ReuseAddr => 1,
+        Proto => 'tcp', Listen => 1,
     );
-    return 1 if !$probe;
+    if ( !$probe ) {
+        return 1 if $! == EADDRINUSE;
+        die "issue 547 listener probe bind failed unexpectedly: $!\n";
+    }
     close $probe or die "issue 547 listener probe close failed: $!\n";
     return 0;
 }
