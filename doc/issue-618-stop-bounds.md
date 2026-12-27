@@ -4,6 +4,8 @@ Stop and process-scan work uses the shared 180-second wall-clock deadline.
 External commands reserve up to 2.5 seconds within that ceiling for their
 bounded termination and reap path. A command is not started when there is not
 enough time to preserve that cleanup window.
+Windows shutdown polling uses the same deadline-charged wait and passes the
+runtime sleep callback so its polling seam remains observable.
 Saved Ajax record locks are acquired without blocking while the stop deadline
 is active. Empty process-tree results are unknown on both the initial census
 and the admission of records published during escalation. Before cleanup
@@ -49,6 +51,10 @@ the waiting stop still reconciles status under the publication lock. Internal
 rollback, watchdog, and update stops explicitly avoid user-stop records.
 
 The focused regression test is `t/1203-issue618-stop-bounds.t`:
+
+Its POSIX KILL fixture keeps the process group alive through TERM before
+testing the KILL and `waitpid` result. Its Windows fake command uses the native
+System32 process-tree terminator and verifies the fixture child is gone.
 
 ```sh
 prove -b -l -j 10 t/1203-issue618-stop-bounds.t

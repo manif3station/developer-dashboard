@@ -4213,7 +4213,7 @@ sub _stop_web_work {
             last if $remaining <= 0;
             my $interval = $self->_runtime_poll_interval;
             $interval = $remaining if $interval > $remaining;
-            _charged_sleep $interval;
+            _charged_sleep $interval, \&sleep;
         }
         my @win_killed;
         my @win_root = $pid && kill( 0, $pid ) ? $win_unchanged->( 'serve', $pid ) : ();

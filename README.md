@@ -949,6 +949,8 @@ record without reacquiring its active lock.
 Bounded external commands leave up to 2.5 seconds inside that deadline for
 termination and reaping; a command is not started when that cleanup window
 cannot be preserved.
+Windows shutdown polling uses the same deadline-charged wait and passes the
+runtime sleep callback so its polling seam remains observable.
 Bounded POSIX command cleanup keeps the process-group leader unreaped until
 the final signal is sent to any surviving group members, preventing a reused
 group id from receiving that signal. An all-scope restart reports collectors

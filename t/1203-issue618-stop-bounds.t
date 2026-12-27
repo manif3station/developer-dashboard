@@ -440,7 +440,14 @@ BEGIN {
     if ( $ENV{FAKE618_WAITPID618} ) {
         *CORE::GLOBAL::kill = sub (@) {
             my ( $sig, @pids ) = @_;
-            my $sent = CORE::kill( $sig, @pids );
+            # The reap cell must reach the KILL branch even when a
+            # platform would otherwise terminate the whole group on
+            # TERM. Keep the real child standing for the bounded grace,
+            # then send the real KILL so the -1 waitpid seam is judged
+            # against an actually ended child on every Unix runner.
+            my $hold_for_kill = defined $sig && $sig eq 'TERM'
+              && ( $ENV{FAKE618_WAITPID618} || '' ) eq 'reap';
+            my $sent = $hold_for_kill ? 1 : CORE::kill( $sig, @pids );
             if ( defined $sig && $sig ne '0' && $sig ne '' ) {
                 for my $pid (@pids) {
                     my $abs = abs $pid;
@@ -1022,6 +1029,11 @@ my $result = eval {
         # recorded pid is this driver, so the unmocked shutdown
         # check reads it live on every poll. Only the seams
         # around it are staged; signals go nowhere.
+        my $shutdown_sleep_calls = 0;
+        *Developer::Dashboard::RuntimeManager::sleep = sub {
+            $shutdown_sleep_calls++;
+            Time::HiRes::sleep( $_[0] );
+        };
         *Developer::Dashboard::RuntimeManager::_progress_emit = sub { 1 };
         *Developer::Dashboard::RuntimeManager::_stop_websocket_companion = sub { 1 };
         *Developer::Dashboard::RuntimeManager::web_state = sub { { pid => $$, port => 61987 } };
@@ -1050,7 +1062,9 @@ my $result = eval {
           \&Developer::Dashboard::RuntimeManager::_wait_for_windows_web_shutdown;
         *Developer::Dashboard::RuntimeManager::_wait_for_windows_web_shutdown =
           sub { _poll618(); $real_shutdown->(@_) };
-        my $v = $rt->stop_web; defined $v && $v ? 1 : 0 }
+        my $v = $rt->stop_web;
+        _mark618("shutdown-sleep-calls=$shutdown_sleep_calls");
+        defined $v && $v ? 1 : 0 }
     elsif ( $cell eq 'collectorgroup' || $cell eq 'collectorworkers'
             || $cell eq 'collectorloop' ) {
         *Developer::Dashboard::CollectorRunner::is_windows = sub { 0 };
@@ -2375,14 +2389,23 @@ my $result = eval {
               rows => [ { pid => 618001, started => '123456' } ] } );
         sprintf '%d/%s', $bare, defined $v ? $v : 'undef' }
     elsif ( $cell eq 'reap618' ) {
-        # The real bounded road whole. On Windows its tree
-        # ender is the one stub, sending the real kill the
-        # waitpid staging keys on instead of System32
-        # taskkill over a fake; POSIX never calls it and
-        # ends the group itself. The grace and reap loops
-        # judged are the product's own on both.
-        *Developer::Dashboard::ProcessSupervision::_windows_end_bounded_tree =
-          sub { kill 9, $_[0]; undef };
+        # The real bounded road whole. Windows uses the real
+        # System32 taskkill tree ender against this driver's own
+        # cmd and fake child; the waitpid seam reports the ended
+        # root as unavailable after that native tree termination.
+        # POSIX ends the process group itself. The grace and reap
+        # loops judged are the product's own on both.
+        if ( $^O eq 'MSWin32' ) {
+            my $end_tree =
+              \&Developer::Dashboard::ProcessSupervision::_windows_end_bounded_tree;
+            *Developer::Dashboard::ProcessSupervision::_windows_end_bounded_tree =
+              sub {
+                my ($pid) = @_;
+                my $killer = $end_tree->($pid);
+                $WAIT618{down}{$pid} = 1;
+                return $killer;
+              };
+        }
         my $status =
           Developer::Dashboard::ProcessSupervision::_bounded_system($fake);
         sprintf '%d/%d/%d', $status >> 8, $WAIT618{minus} || 0,
@@ -4374,6 +4397,9 @@ for my $cell (qw(teardownwait winshutdown portwait winprovenwait
     _crosses( $r, $cell, 1.5 );
     _really_polled( $r, $cell ) if $cell ne 'ajaxgrace';
     _refuses( $r, "$cell crossing: work remains, verdict not clean" );
+    like( $r->{marks}, qr/shutdown-sleep-calls=[1-9]\d*/,
+        'winshutdown: shutdown polling uses the package-local sleep seam' )
+      if $cell eq 'winshutdown';
     }
 }
 for my $case ( [ 'latewatch', 'standing618001' ],
@@ -5129,14 +5155,7 @@ SKIP: {
     ok( $g->{finished} && defined $g->{inside} && $g->{inside} < 4,
         'reap -1 grace: answers inside the shared stop deadline' )
       or diag _evidence($g);
-    # Iris: Windows tree ender stubbed to kill 9 cmd root;
-    # perl fake child may hang logged, leak would red a
-    # correct fix for the stub. POSIX decides leak here.
-    SKIP: {
-        skip 'reap -1 grace leak: stubbed Windows tree end, POSIX decides', 1
-          if $win;
-        _no_logged_pid_live( $g, 'reap -1 grace' );
-    }
+    _no_logged_pid_live( $g, 'reap -1 grace' );
 }
 SKIP: {
     skip 'reap -1 reap shape: Windows sends one tree end, no TERM then KILL pair to stage it', 5
