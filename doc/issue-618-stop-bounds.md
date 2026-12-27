@@ -10,7 +10,8 @@ and the admission of records published during escalation. Before cleanup
 consumes a saved record, it holds the publisher's stable sibling lock and
 reloads the current generation, sticky unjudged mark, and retained child pairs
 before deciding the record is clear. Lock contention or uncertain state keeps
-the record and cannot extend the stop. Escape cleanup follows the same lock
+the record and cannot extend the stop. Newly merged retained pairs are
+published while the lock remains held. Escape cleanup follows the same lock
 and recheck rule.
 When a bounded POSIX command times out, the command's process-group leader is
 kept unreaped through the final group signal. This keeps the original group id

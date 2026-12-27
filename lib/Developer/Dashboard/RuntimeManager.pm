@@ -5612,14 +5612,16 @@ sub _read_ajax_spawn_records {
 # record, so a reader never sees a half-written record.
 # Input: record hash reference with file, pid, pgid,
 # starttime, optionally startticks and singleton, plus the
-# record's retained pairs under the usual keys.
+# record's retained pairs under the usual keys. Optional
+# second argument is true only when the caller already holds
+# this record's stable sibling lock.
 # Output: true value on success, false on failure - a
 # failed write is distinct from a published one (third
 # CodeRabbit round, finding 4911214174): the caller
 # surfaces it to the stop path, and the previously
 # published file stands either way.
 sub _write_ajax_spawn_record {
-    my ( $self, $rec ) = @_;
+    my ( $self, $rec, $sibling_lock_held ) = @_;
     my $path = $rec->{file} or return 0;
     $rec = { %$rec };
     delete $rec->{startticks}
@@ -5653,21 +5655,24 @@ sub _write_ajax_spawn_record {
     # Inside a stop, acquire it nonblocking and charge each wait
     # to the shared deadline; outside a stop keep the established
     # blocking lock behaviour.
-    my $lock_path = "$path.lock";
-    open my $lock_fh, '>>', $lock_path or return 0;
-    if ( defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE ) {
-        my $locked = 0;
-        while ( !_stop_deadline_spent() ) {
-            if ( flock( $lock_fh, LOCK_EX | LOCK_NB ) ) {
-                $locked = 1;
-                last;
+    my $lock_fh;
+    if ( !$sibling_lock_held ) {
+        my $lock_path = "$path.lock";
+        open $lock_fh, '>>', $lock_path or return 0;
+        if ( defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE ) {
+            my $locked = 0;
+            while ( !_stop_deadline_spent() ) {
+                if ( flock( $lock_fh, LOCK_EX | LOCK_NB ) ) {
+                    $locked = 1;
+                    last;
+                }
+                _charged_sleep(0.01);
             }
-            _charged_sleep(0.01);
+            return 0 if !$locked || _stop_deadline_spent();
         }
-        return 0 if !$locked || _stop_deadline_spent();
-    }
-    else {
-        flock( $lock_fh, LOCK_EX ) or return 0;
+        else {
+            flock( $lock_fh, LOCK_EX ) or return 0;
+        }
     }
     # Merge before replacing (fifth CodeRabbit round,
     # finding 4912894330): the rename is atomic against
@@ -5749,8 +5754,9 @@ sub _write_ajax_spawn_record {
 # Consumes one saved-Ajax record only while holding the stable
 # sibling lock used by publishers. The current record generation,
 # sticky census latch, and retained pairs are reloaded under that
-# lock before the caller's clear predicate is applied, so a newer
-# publication cannot be erased by a stale cash-out snapshot.
+# lock before the caller's clear predicate is applied. Newly merged
+# pairs are published under that same lock whenever the record stays,
+# so a later process does not lose in-memory discoveries.
 # Input: record hash reference and callback that accepts the current
 # record and returns true only when it is safe to consume.
 # Output: true when the record is absent or safely consumed, false
@@ -5807,18 +5813,25 @@ sub _consume_ajax_spawn_record_if_clear {
         $merged{ $pair->[0] } //= $pair;
     }
     $current->{stored_pairs} = [ values %merged ];
-
-    return 0
-      if $current->{census_unjudged}
-      || $rec->{census_unjudged}
+    $current->{census_unjudged} = 1
+      if $rec->{census_unjudged}
       || ( ref( $self->{_ajax_census_unjudged} ) eq 'HASH'
         && $self->{_ajax_census_unjudged}{$path} );
-    return 0 if !$clear->($current);
+
+    my $retain_record = sub {
+        if ( !$self->_write_ajax_spawn_record( $current, 1 ) ) {
+            warn "Dashboard ajax spawn record $path could not publish merged retained state; record retained\n";
+        }
+        return 0;
+    };
+
+    return $retain_record->() if $current->{census_unjudged};
+    return $retain_record->() if !$clear->($current);
 
     return 1 if !-e $path;
     if ( !unlink $path ) {
         warn "Dashboard ajax spawn record $path could not be removed after its locked clear check: $!; record retained\n";
-        return 0;
+        return $retain_record->();
     }
     return 1;
 }

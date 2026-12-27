@@ -1276,21 +1276,26 @@ my $result = eval {
         close $exe or die $!;
         my $work = File::Spec->catdir( $base, 'windows-cwd' );
         mkdir $work or die $!;
-        my $owned = fork();
-        die "owned Windows fixture fork failed: $!" if !defined $owned;
-        if ( !$owned ) { sleep 20; exit 0 }
         my $old_cwd = Cwd::getcwd();
         chdir $work or die $!;
+        my $owned = fork();
+        if ( !defined $owned ) {
+            my $fork_error = $!;
+            chdir $old_cwd or die "could not restore fixture cwd after fork failure: $!";
+            die "owned Windows fixture fork failed: $fork_error";
+        }
+        if ( !$owned ) { sleep 20; exit 0 }
         local $ENV{SystemRoot} = $root;
         my $ended = eval {
             Developer::Dashboard::ProcessSupervision::_windows_end_bounded_tree($owned);
             1;
         };
+        my $error = $@;
         kill 9, $owned;
         waitpid( $owned, 0 );
-        die $@ if !$ended;
         my $stray = -e File::Spec->catfile( $work, '1' ) ? 1 : 0;
         chdir $old_cwd or die $!;
+        die $error if !$ended;
         $stray }
     elsif ( $cell eq 'wsdeadline' ) {
         require IO::Socket::INET;
@@ -5568,6 +5573,29 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
     my $result = $rt->_terminate_recorded_ajax_trees;
     ok( !$result && -f $path,
         'cash-out reload under the record lock retains a concurrent latch and retained pair' );
+}
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $path = File::Spec->catfile( $dir, '618003.record' );
+    open my $fh, '>', $path or die "$path: $!";
+    print {$fh} "pid=618003\npgid=618003\nstarttime=123458\n" or die "$path: $!";
+    close $fh or die "$path: $!";
+    my $rt = bless {
+        files => bless( { dir => $dir }, 'Issue618RecordFiles' ),
+        _ajax_census_unjudged => {},
+    }, 'Developer::Dashboard::RuntimeManager';
+    my $consumed = $rt->_consume_ajax_spawn_record_if_clear(
+        {
+            pid => 618003, pgid => 618003, starttime => '123458',
+            file => $path, stored_pairs => [ [ 618004, 200001 ] ],
+        },
+        sub { return 0 },
+    );
+    my ($persisted) = $rt->_read_ajax_spawn_records;
+    ok( !$consumed && -f $path,
+        'cash-out keeps a record when its clear predicate finds standing work' );
+    is_deeply( $persisted->{stored_pairs}, [ [ 618004, 200001, undef ] ],
+        'cash-out persists newly merged retained pairs before returning the record' );
 }
 
 done_testing();

@@ -1047,6 +1047,8 @@ locks use nonblocking waits during a stop. Before consuming a record, cleanup
 holds the same sibling lock as publishers, reloads the current generation,
 sticky unjudged mark and retained child pairs, and keeps the record if that
 state cannot be judged clear. Escape cleanup follows the same rule.
+When cleanup keeps a record, newly merged retained child pairs are written
+back while the sibling lock is still held.
 Bounded external commands leave up to 2.5 seconds inside that deadline for
 termination and reaping; a command is not started when that cleanup window
 cannot be preserved.

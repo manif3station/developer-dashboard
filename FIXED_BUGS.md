@@ -14,7 +14,8 @@
 - A stale Ajax cash-out snapshot could unlink a record after another process
   published a sticky unjudged census or retained child pair. Record consumption
   now reloads and judges the current generation under the sibling publisher
-  lock, and empty process-tree results latch uncertainty on both census paths.
+  lock, persists newly merged pairs when the record stays, and treats empty
+  process-tree results as uncertain on both census paths.
 - An all-scope restart could pass a stopped manual collector as an explicit
   start, bypassing the on-demand schedule filter. Automatic restart selection
   now keeps manual jobs out and preserves the existing standing-collector

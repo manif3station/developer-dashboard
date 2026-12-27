@@ -11,7 +11,8 @@ Unreleased
   - Empty process-tree results remain unknown for records published during
     escalation. Ajax record consumption reloads the current generation, sticky
     census mark, and retained pairs under the publisher's sibling lock before
-    unlinking, including escape cleanup.
+    unlinking, including escape cleanup. Retained records publish newly merged
+    pairs while that lock is still held.
 
   - Keep bounded POSIX command cleanup scoped to the original process group
     until its final KILL has been sent, and return collectors left standing by
