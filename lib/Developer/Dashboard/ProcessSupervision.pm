@@ -936,10 +936,12 @@ sub _bounded_system_run {
     my $grace  = time() + 0.25;
     if ( $Config{osname} eq 'MSWin32' ) {
         while ( time() < $grace ) {
-            my $wait_result = waitpid( $pid, $nohang );
-            my $root_down = $wait_result == $pid || $wait_result < 0;
-            $reaped = 1 if $root_down;
-            last if $root_down;
+            # Keep the unreaped command handle alive until the
+            # asynchronous taskkill helper has fully exited. Its PID
+            # remains reserved while this loop observes the grace, so
+            # taskkill cannot cross a PID-reuse window before opening
+            # its /PID target.
+            last if !kill 0, $pid;
             sleep 0.005;
         }
     }
@@ -974,19 +976,25 @@ sub _bounded_system_run {
             }
             kill 9, $killer if $killer;
         }
-        kill 9, $pid if !$reaped;
     }
     my $reap_bound = time() + 2;
     while ( time() < $reap_bound && ( !$reaped || $killer ) ) {
-        if ( !$reaped ) {
+        if ($killer) {
+            my $helper_wait = waitpid( $killer, $nohang );
+            $killer = undef if $helper_wait == $killer || $helper_wait < 0;
+        }
+        if ( !$killer && !$reaped ) {
             my $wait_result = waitpid( $pid, $nohang );
             if ( $wait_result == $pid || $wait_result < 0 ) {
                 $reaped = 1;
             }
-        }
-        if ($killer) {
-            my $helper_wait = waitpid( $killer, $nohang );
-            $killer = undef if $helper_wait == $killer || $helper_wait < 0;
+            elsif ( $Config{osname} eq 'MSWin32' ) {
+                # The tree helper has finished, but its command root
+                # still stands. Only now may the native child fallback
+                # end it; the PID could not have been reused before
+                # this point because the root remained unreaped.
+                kill 9, $pid;
+            }
         }
         sleep 0.005 if !$reaped || $killer;
     }

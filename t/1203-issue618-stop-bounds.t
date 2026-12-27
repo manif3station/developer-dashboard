@@ -421,6 +421,7 @@ my $driver = File::Spec->catfile( $tmp, 'driver.pl' );
 _write( $driver, <<'PERL' );
 use strict;
 use warnings;
+use POSIX qw(WNOHANG);
 # Self-naming marks (Jenkins 1287, Windows): a driver hung
 # the full 40 second parent bound with text=[] invoked=[],
 # and nothing said where it stood. Arithmetic alone proved
@@ -505,6 +506,8 @@ BEGIN {
                 }
                 my $result = CORE::waitpid( $pid, $flags || 0 );
                 if ( $result == $pid ) {
+                    $main::WAIT618{root_reaped_before_helper} = 1
+                      if !$main::WAIT618{helper_wait_finished};
                     $main::WAIT618{root_reaped} = 1;
                     if ( $main::WAIT618{native_fallback} ) {
                         $main::WAIT618{fallback_ended} = 1;
@@ -635,6 +638,29 @@ require Developer::Dashboard::CommandRunner;
 _mark618('loaded-CommandRunner');
 require Developer::Dashboard::ProcessSupervision;
 _mark618('loaded-ProcessSupervision');
+require Developer::Dashboard::PageRuntime;
+_mark618('loaded-PageRuntime');
+
+sub _cleanup_owned_child {
+    my ($pid) = @_;
+    return 0 if !defined $pid || $pid !~ /\A\d+\z/ || $pid < 1;
+    local $?;
+    my $wait = waitpid( $pid, WNOHANG );
+    return 0 if $wait != 0;
+    my $sent = kill 9, $pid;
+    waitpid( $pid, 0 );
+    return $sent ? 1 : 0;
+}
+
+sub _cleanup_captured_process {
+    my ( $pid, $expected_start ) = @_;
+    return 0
+      if !defined $pid || $pid !~ /\A\d+\z/ || $pid < 1
+      || !defined $expected_start || $expected_start !~ /\A\d+\z/;
+    my $current_start = Developer::Dashboard::PageRuntime::_saved_ajax_start_token($pid);
+    return 0 if !defined $current_start || $current_start ne $expected_start;
+    return kill( 9, $pid ) ? 1 : 0;
+}
 no warnings 'redefine';
 my $real_pid_running =
   \&Developer::Dashboard::RuntimeManager::_pid_is_running;
@@ -1278,7 +1304,7 @@ my $result = eval {
         my $v = $sid && $sid > 1
           ? Developer::Dashboard::CommandRunner::_teardown_command_group($sid)
           : 'nosid';
-        kill 9, $child; waitpid( $child, 0 );
+        _cleanup_owned_child($child);
         $v eq 'nosid' ? $v : $v ? 1 : 0 }
     elsif ( $cell eq 'bounded' ) {
         Developer::Dashboard::ProcessSupervision::_bounded_system($fake);
@@ -1398,8 +1424,7 @@ my $result = eval {
             1;
         };
         my $error = $@;
-        kill 9, $owned;
-        waitpid( $owned, 0 );
+        _cleanup_owned_child($owned);
         my $stray = -e File::Spec->catfile( $work, '1' ) ? 1 : 0;
         chdir $old_cwd or die $!;
         die $error if !$ended;
@@ -1802,7 +1827,7 @@ my $result = eval {
         my $v = eval { $rt->stop_web };
         my $died = $@; push @warnings, $died if $died;
         my $child_alive = ( $child && kill( 0, $child ) ) ? 1 : 0;
-        kill 9, $child if $child;
+        _cleanup_owned_child($child) if $child;
         sprintf '%s/%d/%d/%d/%d',
           $died ? 'die' : !defined $v ? 'undef' : $v,
           -f $record ? 1 : 0, $cleaned, $child_alive, $premise }
@@ -1849,6 +1874,9 @@ my $result = eval {
               or die "worker staging wrote no child file: $!";
             $child = <$cfh>; close $cfh; $child =~ s/\D//g;
         }
+        my $child_start = $child
+          ? Developer::Dashboard::PageRuntime::_saved_ajax_start_token($child)
+          : undef;
         # The worker's real token, where a listing exists to
         # read it from; a no-procfs leg carries a plain one,
         # as its records do, and only lost/dead run there.
@@ -1886,8 +1914,7 @@ my $result = eval {
         *Developer::Dashboard::RuntimeManager::_managed_ajax_processes =
           sub {
             if ( !$swept++ && $shape ne 'dead' && $shape ne 'clear' && $shape ne 'orphan' && $shape ne 'admit' ) {
-                kill 9, $worker;
-                waitpid( $worker, 0 );
+                _cleanup_owned_child($worker);
                 $listing = 1 if $shape eq 'back';
             }
             return ();
@@ -1940,7 +1967,7 @@ my $result = eval {
             delete $rt->{_ajax_census_unjudged};
             $listing = 1; $cleaned = 0; @warnings = ();
             if ( $shape eq 'gone' ) {
-                kill 9, $child;
+                _cleanup_captured_process( $child, $child_start );
                 my $until = time() + 10;
                 sleep 0.05 while kill( 0, $child ) && time() < $until;
             }
@@ -1968,9 +1995,8 @@ my $result = eval {
         waitpid( $worker, 1 );    # reap a felled zombie
         my $child_alive = ( $child && kill( 0, $child ) ) ? 1 : 0;
         my $worker_alive = kill( 0, $worker ) ? 1 : 0;
-        kill 9, $child if $child;
-        kill 9, $worker;
-        waitpid( $worker, 0 );
+        _cleanup_captured_process( $child, $child_start ) if $child;
+        _cleanup_owned_child($worker);
         sprintf '%s/%d/%d/%d/%d/%d/%d/%d',
           $died ? 'die' : !defined $v ? 'undef' : $v,
           -f $record ? 1 : 0, $cleaned, $child_alive, $premise,
@@ -2510,13 +2536,14 @@ my $result = eval {
         my $status =
           Developer::Dashboard::ProcessSupervision::_bounded_system(
             $^X, $ENV{FAKE618_HELPER}, 'bounded-hang' );
-        sprintf '%d/%d/%d/%d/%d/%d/%d', $status >> 8,
+        sprintf '%d/%d/%d/%d/%d/%d/%d/%d', $status >> 8,
           $WAIT618{minus} || 0,
           scalar keys %{ $WAIT618{seen} || {} },
           $WAIT618{tree_end} || 0,
           $WAIT618{fallback_ended} || 0,
           $WAIT618{helper_kill} || 0,
-          $WAIT618{helper_wait_finished} || 0 }
+          $WAIT618{helper_wait_finished} || 0,
+          $WAIT618{root_reaped_before_helper} || 0 }
     elsif ( $cell eq 'censusresolver' ) {
         # Hostile read, item 2: the census hands the bare
         # name 'powershell' to the bounded road, so a .bat
@@ -2588,8 +2615,7 @@ PERL
 my @drivers;
 END {
     for my $pid ( grep { $_ } @drivers ) {
-        kill 9, $pid;
-        waitpid( $pid, 0 );
+        _cleanup_owned_child($pid);
     }
 }
 
@@ -2666,7 +2692,7 @@ sub _run {
         sleep 0.05;
     }
     my $elapsed = time() - $started;
-    if ( !$finished ) { kill 9, $pid; waitpid( $pid, 0 ) }
+    if ( !$finished ) { _cleanup_owned_child($pid) }
     @drivers = grep { $_ != $pid } @drivers;
     close $logfh;
     my $text = '';
@@ -2741,7 +2767,6 @@ sub _no_logged_pid_live {
         "$name: every logged pid dead after the bound, none leaked ("
           . scalar(@pids) . ' logged)' )
       or diag _evidence($r) . " live=[@live]";
-    kill 9, @live;
     return;
 }
 sub _bounded {
@@ -2952,7 +2977,8 @@ for my $cell (qw(netstat lsof cmdcensus colcensus posixps title)) {
     my ($fpid) = $r->{invoked} =~ /PID=(\d+)/;
     ok( $fpid && !kill( 0, $fpid ),
         'abandoned hung child dead, never leaked (reap itself unproven: driver exit reparents)' );
-    kill 9, $fpid if $fpid;
+    # The pid was emitted by a completed child driver. Without a captured
+    # start token, do not signal it from the parent process.
 }
 
 # Caller truth: a failed KILL leaves the stop verdict false
@@ -4979,7 +5005,6 @@ SKIP: {
         is_deeply( \@live, [],
             "hung $cell: every logged pid dead after the bound, none leaked" )
           or diag _evidence($h);
-        kill 9, @live;
     }
 }
 
@@ -5182,7 +5207,7 @@ SKIP: {
         }
         # Cleanup, the same unreaped child alone: a failed
         # send must never leak the sleeper into the leg.
-        if ( !$reaped ) { kill 9, $child; waitpid( $child, 0 ) }
+        if ( !$reaped ) { _cleanup_owned_child($child) }
     }
     ok( $reaped, 'real Windows send: the sleeper reaped inside ten seconds' );
     my $gone = $spawned
@@ -5274,12 +5299,13 @@ SKIP: {
     _no_logged_pid_live( $g, 'reap -1 grace' );
 }
 SKIP: {
-    skip 'stalled taskkill helper cleanup is decided by native Windows', 6
+    skip 'stalled taskkill helper cleanup is decided by native Windows', 7
       if !$win;
     my $g = _run( 'reap618stall', FAKE618_MODE => 'hang',
         FAKE618_DEADLINE => 4, FAKE618_WAITPID618 => 'grace' );
     my ( $code, $minus, $seen, $tree_end, $fallback_ended, $helper_kill,
-        $helper_wait_finished ) = split m{/}, $g->{result} || '';
+        $helper_wait_finished, $root_reaped_before_helper ) = split m{/},
+      $g->{result} || '';
     is( $code, 124,
         'stalled taskkill helper: command still returns a truthful timeout' )
       or diag _evidence($g);
@@ -5288,6 +5314,9 @@ SKIP: {
       or diag _evidence($g);
     ok( $helper_wait_finished,
         'stalled taskkill helper: helper wait ends after termination' )
+      or diag _evidence($g);
+    ok( !$root_reaped_before_helper,
+        'stalled taskkill helper: command root stays unreaped until helper cleanup ends' )
       or diag _evidence($g);
     ok( $fallback_ended,
         'stalled taskkill helper: native fallback ends and reaps original child' )
@@ -6516,6 +6545,58 @@ SKIP: {
     }
 }
 
+{
+    no warnings qw(redefine once);
+    require Developer::Dashboard::PageRuntime;
+    my $records = File::Spec->catdir( $tmp, 'ajax-sweep-latch-618' );
+    mkdir $records or die "$records: $!";
+    my $latched = File::Spec->catfile( $records, '99999999.record' );
+    open my $fh, '>', $latched or die "$latched: $!";
+    print {$fh} "pid=99999999\npgid=99999999\nstarttime=1\ncensus_unjudged=1\n"
+      or die "$latched: $!";
+    close $fh or die "$latched: $!";
+    local *Developer::Dashboard::PageRuntime::_saved_ajax_start_token = sub { undef };
+    local *Developer::Dashboard::PageRuntime::_saved_ajax_start_ticks = sub { undef };
+    my $pages = bless {}, 'Developer::Dashboard::PageRuntime';
+    $pages->_sweep_saved_ajax_spawn_records($records);
+    ok( -f $latched,
+        'saved-Ajax spawn sweep retains a dead record with census_unjudged latch' );
+
+    my $clear = File::Spec->catfile( $records, '99999998.record' );
+    open my $cfh, '>', $clear or die "$clear: $!";
+    print {$cfh} "pid=99999998\npgid=99999998\nstarttime=1\n"
+      or die "$clear: $!";
+    close $cfh or die "$clear: $!";
+    $pages->_sweep_saved_ajax_spawn_records($records);
+    ok( !-f $clear,
+        'saved-Ajax spawn sweep removes an unlatched record proved clear' );
+}
+
+{
+    no warnings qw(redefine once);
+    {
+        package Issue618DeadPairStore;
+        sub ajax_spawn_records_dir { return $_[0]->{dir} }
+    }
+    my $records = File::Spec->catdir( $tmp, 'ajax-dead-pair-618' );
+    mkdir $records or die "$records: $!";
+    my $record = File::Spec->catfile( $records, '99999997.record' );
+    open my $fh, '>', $record or die "$record: $!";
+    print {$fh} "pid=99999997\npgid=99999997\nstarttime=1\npair=99999996:1\n"
+      or die "$record: $!";
+    close $fh or die "$record: $!";
+    my $rt = bless { files => bless( { dir => $records }, 'Issue618DeadPairStore' ) },
+      'Developer::Dashboard::RuntimeManager';
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { undef };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::_positively_foreign_pid = sub { 0 };
+    my $clean = $rt->_terminate_recorded_ajax_trees;
+    ok( $clean,
+        'no-listing cash-out judges every retained pair dead before cleanup' );
+    ok( !-f $record,
+        'no-listing cash-out consumes a record after all retained pids are confirmed dead' );
+}
+
 done_testing();
 
 __END__
@@ -6556,7 +6637,11 @@ the shared deadline, and an unconfirmed cleanup stays unclean. Restart keeps
 configured automatic idle collectors in selection, reports collectors
 withheld by a surviving supervisor, and does not record idle internal stops
 as user stops. The Windows output-redirection fixture uses a child created
-by the test and always reaps it.
+by the test and always reaps it. The saved-Ajax spawn sweep keeps a
+census-unjudged record and still removes an unlatched record it proves clear.
+When the process listing is unavailable, cash-out can consume a record with
+retained pairs only after the worker, every pair, and both groups are proved
+gone under the record lock.
 
 =head1 WHEN TO USE
 
@@ -6586,9 +6671,13 @@ Windows cells.
 
 The stalled taskkill-helper pin runs only on native Windows. It
 returns a real sleeping helper child and verifies termination,
-reaping, native fallback for the original command, and bounded
-completion. Non-Windows legs skip it because they cannot judge
-Windows child termination.
+reaping, that the original command root stays unreaped until the
+helper finishes, native fallback for the original command, and
+bounded completion. Non-Windows legs skip it because they cannot
+judge Windows child termination. Fixture cleanup reaps owned
+children before signalling and checks a captured start token for
+reparented child pids; logged pids without captured identity are
+only observed, never signalled.
 
 =head1 EXAMPLES
 
@@ -6605,7 +6694,12 @@ An empty process census for a live recorded worker must latch
 uncertainty, and a concurrent latch published before cash-out
 must survive the final locked check. A retained pair discovered
 by another cash-out must be judged against fresh process evidence
-before the record is consumed. A stopped manual collector must not
-be selected for automatic restart.
+before the record is consumed. When the listing is unavailable, a
+dead worker with dead retained pairs can still be consumed under
+the record lock. The next saved-Ajax spawn keeps a persisted
+census-unjudged latch during its record sweep. A stopped manual
+collector must not be selected for automatic restart. Native
+workflow runs also select both focused suites for ordinary branch
+names, so path-triggered changes cannot build without running tests.
 
 =cut

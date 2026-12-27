@@ -1,5 +1,13 @@
 Unreleased
 
+  - The saved-Ajax sweep now holds the stable record lock and preserves
+    census-unjudged records. No-listing cash-out rechecks retained process
+    pairs before consuming a dead worker's record. Windows bounded cleanup
+    keeps the command child unreaped until the taskkill helper has finished,
+    and the Issue 618 fixtures signal only children whose ownership is known.
+    Ordinary branch runs of the native workflow now execute both focused
+    suites instead of building without ticket tests.
+
   - Windows shutdown polling now passes its package-local sleep callback to
     the shared deadline-charged wait. The Windows taskkill helper also gets a
     bounded chance to finish the process tree before fallback cleanup. The

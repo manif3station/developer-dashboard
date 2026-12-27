@@ -70,3 +70,16 @@ the native `taskkill.exe` cleanup path and Windows CIM identity checks. POSIX
 skipped on Windows because those fixtures do not represent the Windows stop
 path. On an `issue618` branch, the workflow runs only this ticket's focused
 test steps; Issue 549 tests remain scoped to `issue549` branches.
+
+Saved-Ajax record cleanup follows the same ownership rules. The next-spawn
+sweep takes each record's stable sibling lock and retains any record whose
+`census_unjudged` latch is set. When process listings are unavailable,
+cash-out can consume a dead worker record with retained pairs only after it
+rechecks every pair and process group while holding the record lock. On
+Windows, bounded cleanup keeps the command child unreaped until the asynchronous
+`taskkill.exe` helper exits, preventing its PID from being reused during tree
+termination. Test cleanup reaps owned children before signalling and only
+signals reparented children when their captured start token still matches.
+For ordinary branch names, the native workflow runs both focused suites so a
+path-triggered workflow cannot complete a build without executing ticket
+tests.

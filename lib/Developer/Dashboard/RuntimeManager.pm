@@ -6763,15 +6763,17 @@ sub _terminate_recorded_ajax_trees {
             if ( !$rec->{census_unjudged}
                 && !$self->_pid_is_running( $rec->{pid} )
                 && !$record_live
-                && !$group_standing
-                && !@{ $rec->{stored_pairs} || [] } )
+                && !$group_standing )
             {
                 my $consumed = $self->_consume_ajax_spawn_record_if_clear(
                     $rec,
                     sub {
                         my ($current) = @_;
                         return 0 if $self->_pid_is_running( $current->{pid} );
-                        return 0 if @{ $current->{stored_pairs} || [] };
+                        return 0 if grep {
+                            $self->_pid_is_running( $_->[0] )
+                              && !$self->_positively_foreign_pid( $_->[0] )
+                        } @{ $current->{stored_pairs} || [] };
                         my $current_group = $current->{pgid};
                         $current_group = $current->{pid}
                           if !defined $current_group

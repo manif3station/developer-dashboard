@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Issue 618's saved-Ajax record sweep could race a publisher and remove a
+  record carrying an unjudged census. It now locks each record and retains
+  the uncertainty latch. No-listing cash-out judges retained pairs under the
+  record lock before cleanup, Windows bounded termination reserves the
+  command PID until its taskkill helper exits, and test fixtures avoid
+  signalling reaped or identity-unverified processes. Ordinary branch runs
+  of the native workflow also execute both focused suites.
+
 - Windows shutdown polling bypassed the runtime sleep callback while using
   the shared stop deadline. It now passes that callback to the charged wait,
   preserving the test seam and fractional deadline-aware sleep. The Windows
