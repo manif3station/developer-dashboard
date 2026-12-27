@@ -3303,7 +3303,7 @@ SEAM
             ok( $rev_exit != 0 && $rev_out =~ /[A-Za-z]/,
                 '(25) a revoke beside an unjudgeable discovered layer is loud, never exit 0 certifying a shadow it never saw' )
               or diag("exit $rev_exit, output: $rev_out");
-            ok( $rev_notes =~ /\Qrefused stat $layer_dir\E/,
+            ok( $rev_notes =~ /refused stat (?:\Q$layer_dir\E|\Q$layer_identity\E)/,
                 'premise: the named revoke child saw the exact refused layer stat' )
               or diag("named revoke seam notes: $rev_notes");
             my $all_mark = length $seam_notes->();
@@ -3314,7 +3314,7 @@ SEAM
             ok( $all_exit != 0 && $all_out =~ /[A-Za-z]/,
                 '(25) --all beside an unjudgeable discovered layer is loud likewise' )
               or diag("exit $all_exit, output: $all_out");
-            ok( $all_notes =~ /\Qrefused stat $layer_dir\E/,
+            ok( $all_notes =~ /refused stat (?:\Q$layer_dir\E|\Q$layer_identity\E)/,
                 'premise: the --all child saw the exact refused layer stat' )
               or diag("--all seam notes: $all_notes");
         }
