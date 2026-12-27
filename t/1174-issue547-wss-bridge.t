@@ -219,6 +219,18 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
     like( $exhaustion_error, qr/could not allocate a valid local port after 16 attempts/,
         'issue 547: port selection reports allocator exhaustion' );
 }
+{
+    my $listener = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0,
+        Proto => 'tcp', Listen => 1, ReuseAddr => 1,
+    ) or die "issue 547 probe listener could not bind: $!\n";
+    my $port = $listener->sockport;
+    ok( _issue547_port_is_listening($port),
+        'issue 547: bind probe detects an active listener' );
+    close $listener or die "issue 547 probe listener close failed: $!\n";
+    ok( !_issue547_port_is_listening($port),
+        'issue 547: bind probe does not mistake a released port for a listener' );
+}
 ok( !_issue547_should_skip_workflow_contract( 1, 0 ),
     'issue 547 workflow gate: a Git checkout cannot skip a missing workflow' );
 ok( !_issue547_should_skip_workflow_contract( 0, 1 ),
@@ -785,6 +797,23 @@ sub _issue547_pick_free_port {
         return $port if !$reserved{$port};
     }
     die "issue 547 could not allocate a valid local port after 16 attempts\n";
+}
+
+# _issue547_port_is_listening($port)
+# Tries to bind the fixture address to determine whether a port is occupied.
+# Input: positive TCP port integer.
+# Output: true when binding is refused, false when the port is available.
+sub _issue547_port_is_listening {
+    my ($port) = @_;
+    die 'issue 547 listener probe requires a valid TCP port'
+      if !defined $port || $port !~ /\A\d+\z/ || $port < 1 || $port > 65535;
+    my $probe = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => $port,
+        Proto => 'tcp', Listen => 1, ReuseAddr => 1,
+    );
+    return 1 if !$probe;
+    close $probe or die "issue 547 listener probe close failed: $!\n";
+    return 0;
 }
 
 # _start_on(%args)
@@ -2816,13 +2845,7 @@ sub _ac3_failure_names_certificate {
     };
     my $listening = sub {
         my ($port) = @_;
-        my $sock = IO::Socket::INET->new(
-            PeerAddr => '127.0.0.1', PeerPort => $port,
-            Proto => 'tcp', Timeout => 2,
-        );
-        my $up = $sock ? 1 : 0;
-        close $sock if $sock;
-        return $up;
+        return _issue547_port_is_listening($port);
     };
 
     my $road = sub {
