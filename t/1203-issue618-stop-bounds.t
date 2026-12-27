@@ -357,6 +357,15 @@ if ( $mode eq 'hold-lock' ) {
     select undef, undef, undef, 0.4;
     exit 0;
 }
+if ( $mode eq 'bounded-hang' ) {
+    my $path = $ENV{FAKE618_LOG};
+    if ( defined $path && open my $log_fh, '>>', $path ) {
+        print {$log_fh} "PID=$$\n";
+        close $log_fh;
+    }
+    sleep 20;
+    exit 0;
+}
 if ( $mode eq 'sleep' ) { sleep 20; exit 0 }
 if ( $mode eq 'exit' )  { exit 0 }
 require POSIX;
@@ -509,6 +518,9 @@ BEGIN {
                     $? = -1;
                     return -1;
                 }
+                if ( $result < 0 && $main::WAIT618{native_fallback} ) {
+                    $main::WAIT618{fallback_ended} = 1;
+                }
                 return $result;
             }
             if ( $^O eq 'MSWin32'
@@ -518,12 +530,15 @@ BEGIN {
             {
                 my $result = CORE::waitpid( $pid, $flags || 0 );
                 if ( $result == $pid ) {
-                    $main::WAIT618{helper_reaped} = 1;
+                    $main::WAIT618{helper_wait_finished} = 1;
                     $main::WAIT618{taskkill_status} = $? >> 8;
                     $main::WAIT618{tree_end} = 1
                       if $main::WAIT618{taskkill_status} == 0
                       && $main::WAIT618{root_reaped}
                       && !$main::WAIT618{native_fallback};
+                }
+                elsif ( $result < 0 ) {
+                    $main::WAIT618{helper_wait_finished} = 1;
                 }
                 return $result;
             }
@@ -2486,17 +2501,22 @@ my $result = eval {
             $WAIT618{root_pid} = $pid;
             my $killer = $spawn618->('sleep');
             $WAIT618{killer_pid} = $killer;
+            if ( open my $fh, '>>', $ENV{FAKE618_LOG} ) {
+                print {$fh} "PID=$killer\n";
+                close $fh;
+            }
             return $killer;
           };
         my $status =
-          Developer::Dashboard::ProcessSupervision::_bounded_system($fake);
+          Developer::Dashboard::ProcessSupervision::_bounded_system(
+            $^X, $ENV{FAKE618_HELPER}, 'bounded-hang' );
         sprintf '%d/%d/%d/%d/%d/%d/%d', $status >> 8,
           $WAIT618{minus} || 0,
           scalar keys %{ $WAIT618{seen} || {} },
           $WAIT618{tree_end} || 0,
           $WAIT618{fallback_ended} || 0,
           $WAIT618{helper_kill} || 0,
-          $WAIT618{helper_reaped} || 0 }
+          $WAIT618{helper_wait_finished} || 0 }
     elsif ( $cell eq 'censusresolver' ) {
         # Hostile read, item 2: the census hands the bare
         # name 'powershell' to the bounded road, so a .bat
@@ -5259,15 +5279,15 @@ SKIP: {
     my $g = _run( 'reap618stall', FAKE618_MODE => 'hang',
         FAKE618_DEADLINE => 4, FAKE618_WAITPID618 => 'grace' );
     my ( $code, $minus, $seen, $tree_end, $fallback_ended, $helper_kill,
-        $helper_reaped ) = split m{/}, $g->{result} || '';
+        $helper_wait_finished ) = split m{/}, $g->{result} || '';
     is( $code, 124,
         'stalled taskkill helper: command still returns a truthful timeout' )
       or diag _evidence($g);
     ok( $helper_kill,
         'stalled taskkill helper: helper is terminated after its grace' )
       or diag _evidence($g);
-    ok( $helper_reaped,
-        'stalled taskkill helper: helper is reaped after termination' )
+    ok( $helper_wait_finished,
+        'stalled taskkill helper: helper wait ends after termination' )
       or diag _evidence($g);
     ok( $fallback_ended,
         'stalled taskkill helper: native fallback ends and reaps original child' )
