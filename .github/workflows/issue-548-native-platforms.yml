@@ -39,14 +39,15 @@ jobs:
       - name: Check out ticket branch
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
 
-      - name: Set up threaded Perl 5.40
+      - name: Set up threaded Perl
         uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
         with:
           # Strawberry Perl 5.40.4 bundles Socket 2.040, below this
           # repository's security floor. Its dependency install overlays
           # Socket 2.043 without replacing the matching core XS binary.
-          # Strawberry Perl 5.40.5 bundles Socket 2.043 with its matching XS.
-          perl-version: ${{ runner.os == 'Windows' && '5.40.5' || '5.40' }}
+          # The setup action supplies Strawberry Perl 5.42 with Socket 2.043
+          # and its matching XS binary.
+          perl-version: ${{ runner.os == 'Windows' && '5.42' || '5.40' }}
           multi-thread: true
           distribution: ${{ runner.os == 'Windows' && 'strawberry' || 'default' }}
 
