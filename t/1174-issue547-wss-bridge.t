@@ -117,7 +117,7 @@ use lib "$Bin/../lib", "$Bin/../blib/lib", "$Bin/../blib/arch";
 use Developer::Dashboard::PerlEnv ();
 use Local::WebSocketProbe;
 
-use Developer::Dashboard::Platform qw(command_in_path_direct);
+use Developer::Dashboard::Platform qw(command_in_path_direct is_windows);
 
 {
     package Local::Issue547::PendingSocket;
@@ -139,6 +139,18 @@ use Developer::Dashboard::Platform qw(command_in_path_direct);
     # Input: socket object; no handshake bytes are consumed by this fixture.
     # Output: undef, matching IO::Socket::SSL while a handshake is incomplete.
     sub accept_SSL { return }
+}
+{
+    package Local::Issue547::ProcessCensusRunner;
+
+    # _process_group_census_rows()
+    # Returns a deterministic platform process census for the RuntimeManager pin.
+    # Input: runner object. Output: its configured process row array reference.
+    sub _process_group_census_rows {
+        my ($self) = @_;
+        $self->{calls}++;
+        return $self->{rows};
+    }
 }
 {
     package IO::Socket::SSL;
@@ -172,36 +184,44 @@ die 'DD_REQUIRE_ITHREADS is set but this Perl has no interpreter threads; t/1174
   if $ENV{DD_REQUIRE_ITHREADS} && !$Config::Config{useithreads};
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
-my $native_workflow_path = File::Spec->catfile(
-    $Bin, '..', '.github', 'workflows', 'issue-547-native-wss.yml'
-);
-my $native_workflow_fh;
-my $native_workflow_open = open $native_workflow_fh, '<', $native_workflow_path;
-ok( $native_workflow_open,
-    'issue 547 workflow contract: the dedicated workflow file is readable' )
-  or diag "workflow path: $native_workflow_path; open error: $!";
-my $native_workflow = $native_workflow_open
-  ? do { local $/; <$native_workflow_fh> }
-  : '';
-if ($native_workflow_open) {
-    close $native_workflow_fh
-      or diag "workflow close error for $native_workflow_path: $!";
+my $repository_metadata = File::Spec->catfile( $Bin, '..', '.git' );
+SKIP: {
+    skip 'workflow contract is repository-only; distribution archives omit .github', 11
+      if !-e $repository_metadata;
+    my $native_workflow_path = File::Spec->catfile(
+        $Bin, '..', '.github', 'workflows', 'issue-547-native-wss.yml'
+    );
+    my $native_workflow_fh;
+    my $native_workflow_open = open $native_workflow_fh, '<', $native_workflow_path;
+    ok( $native_workflow_open,
+        'issue 547 workflow contract: the dedicated workflow file is readable' )
+      or diag "workflow path: $native_workflow_path; open error: $!";
+    my $native_workflow = $native_workflow_open
+      ? do { local $/; <$native_workflow_fh> }
+      : '';
+    if ($native_workflow_open) {
+        close $native_workflow_fh
+          or diag "workflow close error for $native_workflow_path: $!";
+    }
+    like( $native_workflow, qr/^name: Issue 547 native WSS proof\s*$/m,
+        'issue 547 workflow contract: a dedicated native WSS proof is defined' );
+    for my $runner (qw(ubuntu-24.04 ubuntu-24.04-arm macos-26 windows-2025)) {
+        like( $native_workflow, qr/\Q$runner\E/,
+            "issue 547 workflow contract: native proof includes $runner" );
+    }
+    like( $native_workflow,
+        qr/prove\s+-j\s+10\s+-blv\s+t\/1174-issue547-wss-bridge\.t/,
+        'issue 547 workflow contract: each platform runs the focused ticket proof with -j 10' );
+    like( $native_workflow, qr/DD_REQUIRE_NODE/,
+        'issue 547 workflow contract: Node-backed bridge cells cannot silently skip' );
+    like( $native_workflow, qr/DD_REQUIRE_ITHREADS/,
+        'issue 547 workflow contract: threaded Perl is required for the ticket proof' );
+    like( $native_workflow, qr/DD_JSDOM_NODE_MODULES/,
+        'issue 547 workflow contract: jsdom is staged for the real page cells' );
+    like( $native_workflow,
+        qr/Stage a matched Socket XS pair on Windows.*--reinstall.*Socket\@2\.043.*PERL5LIB/s,
+        'issue 547 workflow contract: Windows stages Socket with its matching native bootstrap' );
 }
-like( $native_workflow, qr/^name: Issue 547 native WSS proof\s*$/m,
-    'issue 547 workflow contract: a dedicated native WSS proof is defined' );
-for my $runner (qw(ubuntu-24.04 ubuntu-24.04-arm macos-26 windows-2025)) {
-    like( $native_workflow, qr/\Q$runner\E/,
-        "issue 547 workflow contract: native proof includes $runner" );
-}
-like( $native_workflow,
-    qr/prove\s+-j\s+10\s+-blv\s+t\/1174-issue547-wss-bridge\.t/,
-    'issue 547 workflow contract: each platform runs the focused ticket proof with -j 10' );
-like( $native_workflow, qr/DD_REQUIRE_NODE/,
-    'issue 547 workflow contract: Node-backed bridge cells cannot silently skip' );
-like( $native_workflow, qr/DD_REQUIRE_ITHREADS/,
-    'issue 547 workflow contract: threaded Perl is required for the ticket proof' );
-like( $native_workflow, qr/DD_JSDOM_NODE_MODULES/,
-    'issue 547 workflow contract: jsdom is staged for the real page cells' );
 # The required-node guard stands here, at the top, before the
 # certificate premise, any server and the collector loop: the
 # teardown in this file is inline at the end by design, with no
@@ -232,6 +252,17 @@ if ( !$ssl_loaded ) {
     exit 0;
 }
 ok( 1, 'prerequisite: IO::Socket::SSL, a product dependency, loads' );
+my $socket_ready = eval {
+    require Socket;
+    die "Socket $Socket::VERSION is below the required 2.041 API floor\n"
+      if !defined $Socket::VERSION || $Socket::VERSION < 2.041;
+    my $packed = Socket::inet_pton( Socket::AF_INET(), '127.0.0.1' );
+    die "Socket inet_pton did not encode the IPv4 fixture\n" if !defined $packed;
+    1;
+};
+ok( $socket_ready,
+    'prerequisite: Socket 2.041 or newer loads its matching native bootstrap and inet_pton' )
+  or diag $@;
 my $websocket_source_path = File::Spec->catfile(
     $Bin, '..', 'lib', 'Developer', 'Dashboard', 'WebSocket.pm'
 );
@@ -244,6 +275,30 @@ ok( $websocket_source !~ /no\s+warnings\b[^;\n]*\bonce\b/,
     'issue 547: product WebSocket handling does not suppress the once warning' );
 require Developer::Dashboard::WebSocket;
 require Developer::Dashboard::Web::Server;
+require Developer::Dashboard::RuntimeManager;
+
+# macOS has no procfs. RuntimeManager must use the runner's cross-platform
+# census rather than declaring that no process family could be listed.
+SKIP: {
+    skip 'the shared no-procfs process census is a POSIX-only fallback', 2
+      if is_windows();
+    my $rows = [
+        { pid => 4101, ppid => 1, pgid => 4101, state => 'S', started => 1700000000 },
+        { pid => 4102, ppid => 4101, pgid => 4101, state => 'S', started => 1700000001 },
+    ];
+    my $runner = bless { calls => 0, rows => $rows }, 'Local::Issue547::ProcessCensusRunner';
+    my $runtime = bless { runner => $runner }, 'Developer::Dashboard::RuntimeManager';
+    my $identity_rows;
+    {
+        no warnings qw(redefine prototype);
+        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return undef };
+        $identity_rows = $runtime->_identity_rows;
+    }
+    is_deeply( $identity_rows, $rows,
+        'issue 547 macOS review pin: identity lookup falls back to the shared process census' );
+    is( $runner->{calls}, 1,
+        'issue 547 macOS review pin: identity lookup asks the configured runner once' );
+}
 
 # IO::Socket::SSL reports WANT_READ and WANT_WRITE as dualvars. The numeric
 # error code is the comparison contract; the displayed error string differs.
@@ -3072,6 +3127,15 @@ focused file with -j 10 on Linux AMD64, Linux ARM64, macOS
 ARM64 and Windows AMD64, and stages Node plus jsdom so those
 cells cannot silently skip. A local run without Node or
 jsdom reports named skips and does not count as native proof.
+The workflow contract assertions run only from a repository
+checkout, where the workflow file is present; distribution
+archives omit .github and name those contract cells as skips.
+The Windows leg stages Socket's Perl and XS files together in
+an isolated library path because Strawberry's core module is
+older than the declared Socket API floor.
+The native prerequisite pin loads Socket's required inet_pton
+API as well as its Perl module, so a mismatched XS bootstrap
+fails before a fixture child can hide the dependency problem.
 
 The TLS cells use the fixture home's own dashboard
 certificate and a real IO::Socket::SSL client with bounded

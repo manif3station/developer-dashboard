@@ -2043,9 +2043,10 @@ sub running_web {
 
 # _identity_rows()
 # One process listing carrying pid, ppid, ticks and started
-# where the platform supplies them.
-# Input: none. Output: array reference, or undef where no
-# listing could be read.
+# where the platform supplies them. If procfs is absent on a
+# POSIX platform, use the runner's shared process census.
+# Input: RuntimeManager object. Output: array reference, or
+# undef where no listing could be read.
 sub _identity_rows {
     my ($self) = @_;
     my $rows = eval { $self->_proc_tree_rows };
@@ -2055,7 +2056,9 @@ sub _identity_rows {
         return undef if !$win;
         return [ map { +{ %$_, ticks => $_->{started} } } @$win ];
     }
-    return undef;
+    my $runner = $self->{runner};
+    return undef if !$runner || !$runner->can('_process_group_census_rows');
+    return $runner->_process_group_census_rows;
 }
 
 # _identity_token($pid, $rows)
