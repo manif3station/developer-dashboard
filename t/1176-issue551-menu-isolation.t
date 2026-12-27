@@ -3183,7 +3183,7 @@ SKIP: {
         'captured watcher identity: publishing does not make a second fallible lookup' );
 }
 SKIP: {
-    skip 'watcher identity failure needs POSIX processes', 4
+    skip 'watcher identity failure needs POSIX processes', 5
       if $^O eq 'MSWin32';
     require Developer::Dashboard::SystemMenu::Runner;
     my $dir = tempdir( CLEANUP => 1 );
@@ -3193,12 +3193,18 @@ SKIP: {
     local $ENV{TMPDIR} = $tmp;
     my ( $command, $entries ) = _worker_command( $dir, 'standing' );
     my $writer = \&Developer::Dashboard::SystemMenu::Runner::_watch_state_write;
-    my ( $result, $run_error, $dirs_in_callback, $stderr, $watcher_pid, $stop_calls );
+    my ( $result, $run_error, $dirs_in_callback, $stderr, $watcher_pid, $stop_calls,
+        $controlled_watcher_stood );
     {
         no warnings 'redefine';
-        my $spawn_watcher = \&Developer::Dashboard::SystemMenu::Runner::_spawn_watcher;
         local *Developer::Dashboard::SystemMenu::Runner::_spawn_watcher = sub {
-            $watcher_pid = $spawn_watcher->(@_);
+            my $pid = fork();
+            die "fork controlled watcher: $!" if !defined $pid;
+            if ( !$pid ) {
+                sleep 300;
+                exit 0;
+            }
+            $watcher_pid = $pid;
             return $watcher_pid;
         };
         local *Developer::Dashboard::SystemMenu::Runner::_stop_watcher = sub {
@@ -3214,6 +3220,7 @@ SKIP: {
             eval {
                 $result = _runner($command)->run_with( sub {
                     $dirs_in_callback = [ _watch_dirs($tmp) ];
+                    $controlled_watcher_stood = $watcher_pid && kill 0, $watcher_pid;
                     return 'served';
                 } );
                 1;
@@ -3229,6 +3236,8 @@ SKIP: {
       or diag "stderr: $stderr";
     is( $stop_calls, 2,
         'watcher note failure: an unconfirmed first stop is retried after service callback' );
+    ok( $controlled_watcher_stood,
+        'watcher note failure: the controlled sleeper stands without starting a menu worker' );
     my @left = _watch_dirs($tmp);
     ok( $dirs_in_callback && @{$dirs_in_callback} && @left
           && -e File::Spec->catfile( $left[0], 'state.json' ) && !_entries($entries),
@@ -5304,7 +5313,7 @@ SKIP: {
 # the singleton still yields to the successor, and an own
 # dead record never latches the next contender.
 SKIP: {
-    skip 'successor record cells need POSIX', 18 if $^O eq 'MSWin32';
+    skip 'successor record cells need POSIX', 21 if $^O eq 'MSWin32';
     my $sleeper = sub {
         my ($code) = @_;
         open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" >/dev/null 2>&1 & echo $!',
@@ -5443,6 +5452,23 @@ SKIP: {
         ok( -e $items && -e $w->{worker} . '.items',
             'blank worker token: diagnostic and worker items stay for retry' );
         kill 'KILL', $worker;
+    }
+    {    # a readable token mismatch means the worker PID was reused
+        my ( $dir, undef, $w, $stranger, $stranger_token ) = $stage->();
+        my $items = File::Spec->catfile( $dir, 'worker-items' );
+        $put->( $w->{worker}, "$stranger stale-worker-token\n" );
+        $put->( $w->{worker} . '.items', "$items\n" );
+        $put->( $items, "owned items\n" );
+        ok( $stranger_token && $stranger_token ne 'stale-worker-token'
+              && kill( 0, $stranger ),
+            'reused worker premise: live stranger has a different readable token' );
+        my $stopped = _runner( [ $^X, '-e', '1' ] )
+          ->_end_own_orphan( $w->{worker} );
+        is( $stopped, 1,
+            'reused worker: stale worker note does not block orphan cleanup' );
+        ok( kill( 0, $stranger ) && !-e $items,
+            'reused worker: stranger is untouched and saved items are cleaned' );
+        kill 'KILL', $stranger;
     }
     {    # own dead record never latches the next contender
         my $dir  = tempdir( CLEANUP => 1 );

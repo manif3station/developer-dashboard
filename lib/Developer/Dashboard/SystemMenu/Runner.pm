@@ -2283,7 +2283,8 @@ sub _end_own_orphan {
                 warn "system menu worker identity could not be confirmed: $error";
                 return 0;
             }
-            return 0 if $row->{start_token} ne $token;
+            # A readable mismatch proves pid reuse. Do not signal
+            # the stranger; continue to token-check the saved family.
         }
     }
     # Recheck between note and any signal (551): identity that
