@@ -1064,7 +1064,8 @@ Windows listener discovery accepts only the specific no-match response as an
 empty listener table. Other query errors refuse a clean stop, and a missing
 per-process title reader has no alternate road and also refuses. Per-pid C<ps>
 title and creation-time queries accept the silent missing-pid result as an
-absent process while still refusing timeouts and real scan errors.
+absent process while still refusing timeouts and real scan errors. A
+creation-time query also refuses when C<ps> cannot start.
 Web-state and collector publication locks poll nonblocking against the shared
 stop deadline and retain state when the lock cannot be acquired in time.
 Collector status and log locks use the same deadline during stop operations and

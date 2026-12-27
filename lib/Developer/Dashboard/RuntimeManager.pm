@@ -7042,7 +7042,7 @@ sub _terminate_recorded_ajax_trees {
             }
             my $grace = 0;
             while ( $grace < 2 ) {
-                _charged_sleep $self->_runtime_poll_interval;
+                _charged_sleep( $self->_runtime_poll_interval, \&sleep );
                 $grace += $self->_runtime_poll_interval;
             }
             $rows = $self->_proc_tree_rows;

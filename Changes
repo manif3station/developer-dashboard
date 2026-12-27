@@ -21,7 +21,8 @@ Unreleased
     restart selection excludes manual collectors, and Windows listener and
     per-process title scans distinguish a specific no-match from an unknown
     failure. Per-pid ps title and creation-time reads also accept procps-ng's
-    silent missing-pid result while refusing genuine failures.
+    silent missing-pid result while refusing genuine failures. A per-pid
+    creation-time read also refuses when the ps command cannot start.
 
   - Web-state and collector publication locks now poll nonblocking against the
     shared stop deadline and retain state when lock acquisition expires.

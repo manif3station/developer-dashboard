@@ -30,7 +30,8 @@ structured stop result reports them as stopped. Windows listener discovery
 accepts only its specific no-match response as an empty result; other query
 errors and unavailable per-process title tools remain explicit failures.
 Per-pid `ps` title and creation-time queries accept the silent missing-pid
-result as an absent process and continue to refuse timeouts and real errors.
+result as an absent process and continue to refuse timeouts and real errors. A
+creation-time query also refuses when `ps` cannot start.
 Web-state and collector publication locks use nonblocking waits capped by the
 shared stop deadline and retain state when the deadline expires. Post-KILL
 confirmation uses that deadline too. Collector cleanup failures remain in the

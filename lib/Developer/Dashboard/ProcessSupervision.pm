@@ -598,7 +598,7 @@ sub _stop_deadline_spent {
     return defined $STOP_DEADLINE && time() >= $STOP_DEADLINE ? 1 : 0;
 }
 
-# _charged_sleep($seconds)
+# _charged_sleep($seconds, $sleep_callback)
 # One stop wait's sleep, charged to the shared ceiling: where
 # a deadline stands the sleep is cut at it, and a deadline
 # already spent sleeps nothing, so a poll loop entered past
@@ -607,19 +607,22 @@ sub _stop_deadline_spent {
 # the plain sleep it replaces. The loop's own poll count or
 # condition still decides the verdict: this bounds the
 # waiting, it judges nobody.
+# Input: requested seconds and an optional CODE reference for sleeping.
+# Output: the return value from the selected sleep callback.
 sub _charged_sleep {
-    my ($seconds) = @_;
+    my ( $seconds, $sleep_callback ) = @_;
     return 0 if !defined $seconds || $seconds <= 0;
     if ( defined $STOP_DEADLINE ) {
         my $left = $STOP_DEADLINE - time();
         return 0 if $left <= 0;
         $seconds = $left if $left < $seconds;
     }
-    # Always use the high-resolution implementation from this
-    # module. A caller may have CORE::sleep in its package
-    # stash; dispatching through caller()->can('sleep') would
-    # then silently truncate every fractional grace interval.
-    return Time::HiRes::sleep($seconds);
+    # Keep fractional precision by default, while allowing a caller
+    # to provide its package-local sleep seam for deterministic tests.
+    $sleep_callback = \&Time::HiRes::sleep if !defined $sleep_callback;
+    die "Sleep callback must be a code reference\n"
+      if ref($sleep_callback) ne 'CODE';
+    return $sleep_callback->($seconds);
 }
 
 # _lock_file_until_stop_deadline($fh, $path, $label)

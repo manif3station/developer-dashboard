@@ -1202,7 +1202,17 @@ my $result = eval {
                 127, 'resolver test', qq{Can't exec "scan": absent\n}, '' );
             1;
         } ? 1 : 0;
-        sprintf '%.3f/%d', $elapsed, $fallthrough }
+        my ( $seam_called, $seam_seconds, $seam_result ) = ( 0, 0, 0 );
+        $seam_result = Developer::Dashboard::ProcessSupervision::_charged_sleep(
+            0.03,
+            sub {
+                $seam_called = 1;
+                $seam_seconds = $_[0];
+                return 7;
+            }
+        );
+        sprintf '%.3f/%d/%d/%.3f/%d', $elapsed, $fallthrough,
+          $seam_called, $seam_seconds, $seam_result }
     elsif ( $cell eq 'recordlock' ) {
         require Fcntl;
         my $record = "$ENV{FAKE618_OUT}.record";
@@ -5363,18 +5373,28 @@ SKIP: {
       or diag "result=$n->{result} text=$n->{text}";
 }
 
-# Review pins: import-independent fractional sleep, explicit resolver
-# fall-through, record-lock serialization, group cleanup after root reap,
+# Review pins: import-independent fractional sleep and injectable sleep,
+# explicit resolver fall-through, record-lock serialization, group cleanup after root reap,
 # all-scope restart survivor reporting, supervisor survival, and listener
 # close on a WebSocket deadline failure.
 {
     my $r = _run('helperedges', FAKE618_MODE => 'ok');
-    my ($elapsed, $fallthrough) = split m{/}, $r->{result} || '';
+    my ( $elapsed, $fallthrough, $seam_called, $seam_seconds, $seam_result ) =
+      split m{/}, $r->{result} || '';
     ok(defined $elapsed && $elapsed >= 0.02,
         '_charged_sleep keeps fractional precision when caller has built-in sleep')
       or diag _evidence($r);
     is($fallthrough, 1,
         '_refuse_unknown_stop_scan treats an explicit alternate-road argument as present')
+      or diag _evidence($r);
+    is( $seam_called, 1,
+        '_charged_sleep calls the injected sleep seam when supplied' )
+      or diag _evidence($r);
+    ok( defined $seam_seconds && $seam_seconds > 0 && $seam_seconds <= 0.03,
+        '_charged_sleep passes a positive, deadline-bounded fractional interval to the seam' )
+      or diag _evidence($r);
+    is( $seam_result, 7,
+        '_charged_sleep returns the injected sleep seam result' )
       or diag _evidence($r);
 }
 {

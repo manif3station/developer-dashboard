@@ -21,7 +21,8 @@
 - Per-pid `ps` title and creation-time reads treated procps-ng's silent
   missing-pid result as an unknown failure during stop. They now return the
   normal absent-process result while retaining refusal for timeouts and real
-  scan failures.
+  scan failures. A creation-time read also refuses when `ps` cannot start,
+  rather than accepting an unavailable identity query as an absent process.
 - Web-state and collector publication lock acquisition could block beyond the
   shared stop deadline. Both now use deadline-bounded nonblocking waits and
   retain state on expiry, with unconfirmed collector cleanup kept in the unclean
