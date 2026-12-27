@@ -107,6 +107,10 @@ jobs:
           }
           cpanm --verbose --installdeps --notest .
           if ($LASTEXITCODE -ne 0) { throw 'Unable to install declared dependencies' }
+          cpanm --reinstall --notest Socket
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to reinstall the Socket module for this Strawberry Perl' }
+          perl -MSocket -e 'die "Socket 2.041 or later is required\n" if $Socket::VERSION < 2.041; print "Socket $Socket::VERSION loaded with its matching native extension\n"'
+          if ($LASTEXITCODE -ne 0) { throw 'Socket module and native extension do not load as one version' }
 
       - name: Build native XS extension on Unix
         if: runner.os != 'Windows'

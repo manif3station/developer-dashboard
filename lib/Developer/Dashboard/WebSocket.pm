@@ -148,9 +148,9 @@ sub start {
             DIR    => $paths->temp_root,
             UNLINK => 0,
         );
+        $self->{registry_file} = $registry_file;
         close $registry_fh or die "cannot close WebSocket registry placeholder: $!\n";
         unlink $registry_file or die "cannot prepare WebSocket registry path: $!\n";
-        $self->{registry_file} = $registry_file;
         my $cfg = {
             paths        => {
                 home            => $paths->home,
@@ -972,6 +972,8 @@ sub _serve {
                 "the serving loop failed and its producers were "
                   . "not proven stopped: $err" );
         }
+        die "websocket companion teardown failed: $cfg->{stop_failure}\n"
+          if defined $cfg->{stop_failure} && $cfg->{stop_failure} ne '';
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         Time::HiRes::sleep(0.25);
     }
@@ -1218,9 +1220,6 @@ sub _serve_loop {
         $state->{dying}     = [];
         _publish_registry( $cfg, $state );
     }
-    die "websocket companion teardown failed: "
-      . ( $cfg->{stop_failure} || join( '; ', @failures ) ) . "\n"
-      if $cfg->{stop_failure} || @failures;
     return;
 }
 
@@ -4419,15 +4418,29 @@ sub _publish_registry {
             DIR    => dirname( $cfg->{registry_file} ),
             UNLINK => 0,
         );
-        print {$fh} $contents
-          or die "cannot write WebSocket producer registry: $!\n";
-        close $fh or die "cannot close WebSocket producer registry update: $!\n";
-        if ( is_windows() && -e $cfg->{registry_file} ) {
-            unlink $cfg->{registry_file}
-              or die "cannot replace WebSocket producer registry: $!\n";
+        if ( !print {$fh} $contents ) {
+            my $write_error = "$!";
+            close $fh;
+            my $cleanup_error = unlink $temporary ? q{} : "; cannot remove failed update: $!";
+            die "cannot write WebSocket producer registry: $write_error$cleanup_error\n";
         }
-        rename $temporary, $cfg->{registry_file}
-          or die "cannot publish WebSocket producer registry: $!\n";
+        if ( !close $fh ) {
+            my $close_error = "$!";
+            my $cleanup_error = unlink $temporary ? q{} : "; cannot remove failed update: $!";
+            die "cannot close WebSocket producer registry update: $close_error$cleanup_error\n";
+        }
+        if ( is_windows() && -e $cfg->{registry_file} ) {
+            if ( !unlink $cfg->{registry_file} ) {
+                my $remove_error = "$!";
+                my $cleanup_error = unlink $temporary ? q{} : "; cannot remove pending update: $!";
+                die "cannot replace WebSocket producer registry: $remove_error$cleanup_error\n";
+            }
+        }
+        if ( !rename $temporary, $cfg->{registry_file} ) {
+            my $rename_error = "$!";
+            my $cleanup_error = unlink $temporary ? q{} : "; cannot remove unpublished update: $!";
+            die "cannot publish WebSocket producer registry: $rename_error$cleanup_error\n";
+        }
         return 1;
     }
     my $which = choose( { send => [ $cfg->{chan_registry}, $snapshot ] }, { default => 1 } );

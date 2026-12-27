@@ -229,12 +229,16 @@ sub _read_file {
 sub _terminate_and_reap_exact {
     my ( $pid, $expected_ticks ) = @_;
     return ( 0, 0 ) if !defined $pid || !$pid;
-    return ( 0, 0, 0 ) if !defined $expected_ticks
-      || ( _process_start_ticks($pid) // q{} ) ne $expected_ticks;
+    my $generation_matches = sub {
+        return 1 if $^O ne 'linux';
+        return defined $expected_ticks
+          && ( _process_start_ticks($pid) // q{} ) eq $expected_ticks;
+    };
+    return ( 0, 0, 0 ) if !$generation_matches->();
     my $normal_exit = process_exited($pid) ? 1 : 0;
     my $owns_group = $^O eq 'linux' && ( _process_group_id($pid) // 0 ) == $pid ? 1 : 0;
     if ( !$normal_exit ) {
-        return ( 0, 0, 0 ) if ( _process_start_ticks($pid) // q{} ) ne $expected_ticks;
+        return ( 0, 0, 0 ) if !$generation_matches->();
         terminate_process( $pid, 'TERM' );
         my $term_deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
         while ( !process_exited($pid) && clock_gettime(CLOCK_MONOTONIC) < $term_deadline ) {
@@ -242,7 +246,7 @@ sub _terminate_and_reap_exact {
         }
         $normal_exit = process_exited($pid) ? 1 : 0;
     }
-    if ( $owns_group && ( _process_start_ticks($pid) // q{} ) eq $expected_ticks
+    if ( $owns_group && $generation_matches->()
         && ( _process_group_id($pid) // 0 ) == $pid
         && _process_group_has_members( $pid, $pid ) ) {
         kill 'TERM', -$pid;
@@ -252,7 +256,7 @@ sub _terminate_and_reap_exact {
             sleep 0.05;
         }
     }
-    if ( $owns_group && ( _process_start_ticks($pid) // q{} ) eq $expected_ticks
+    if ( $owns_group && $generation_matches->()
         && _process_group_has_members( $pid, $pid )
         && ( _process_group_id($pid) // 0 ) == $pid )
     {
@@ -269,7 +273,7 @@ sub _terminate_and_reap_exact {
     if ( !$normal_exit && !process_exited($pid) ) {
         # The parent has not reaped the spawn child, so its PID cannot be
         # recycled. Signal only that still-live child handle from this test.
-        return ( 0, 0, 0 ) if ( _process_start_ticks($pid) // q{} ) ne $expected_ticks;
+        return ( 0, 0, 0 ) if !$generation_matches->();
         terminate_process( $pid, 'KILL' );
         my $kill_deadline = clock_gettime(CLOCK_MONOTONIC) + 3;
         while ( !process_exited($pid) && clock_gettime(CLOCK_MONOTONIC) < $kill_deadline ) {

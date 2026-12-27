@@ -16,7 +16,7 @@ plan skip_all => 'this pin reads Linux procfs process identity'
   if $^O ne 'linux';
 plan skip_all => 'lsof is required to inspect only this fixture listener port'
   if !grep { -x File::Spec->catfile( $_, 'lsof' ) } File::Spec->path;
-plan tests => 11;
+plan tests => 12;
 
 use lib File::Spec->catdir( $Bin, 'lib' );
 use Developer::Dashboard::Config;
@@ -126,6 +126,11 @@ SKIP: {
         'the exact second process generation is gone after stop' );
     $start_attempted = 0 if $stop2;
 }
+
+ok( !@procfs_visibility_errors,
+    'every live process identity procfs read was visible' )
+  or diag 'unreadable live procfs item(s): '
+    . join ' | ', @procfs_visibility_errors[ 0 .. ( $#procfs_visibility_errors < 9 ? $#procfs_visibility_errors : 9 ) ];
 
 # _listener_owners($port)
 # Uses lsof on one fixture port. Input is a decimal port; output is a

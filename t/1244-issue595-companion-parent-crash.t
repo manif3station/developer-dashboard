@@ -28,6 +28,7 @@ use Local::WebSocketProbe;
 require Developer::Dashboard::WebSocket;
 
 my $home = tempdir( CLEANUP => 0 );
+my $test_parent_pid = $$;
 my $port_reservation = IO::Socket::INET->new(
     LocalAddr => '127.0.0.1',
     LocalPort => 0,
@@ -99,10 +100,6 @@ close $ready_socket if $ready_socket;
 
 my $owners = _listener_owners($port);
 is( scalar @{$owners}, 1, 'the ready listener has exactly one OS-visible process owner' );
-ok( !@procfs_visibility_errors,
-    'listener and process-generation procfs visibility is complete' )
-  or diag 'unreadable live procfs data: '
-    . join ' | ', @procfs_visibility_errors[ 0 .. ( $#procfs_visibility_errors < 9 ? $#procfs_visibility_errors : 9 ) ];
 my @owned_generations = grep { _descends_from( $_, $web_pid ) } @{$owners};
 my @owned_generation_ticks = map { [ $_, _process_start_ticks($_) ] } @owned_generations;
 my $companion_pid = @owned_generations == 1 ? $owned_generations[0] : undef;
@@ -139,27 +136,33 @@ ok( defined $companion_pid && defined $companion_ticks
     'the exact companion process generation is gone within the same ten-second bound' );
 ok( defined $neighbour_pid && kill( 0, $neighbour_pid ),
     'parent crash leaves the unrelated neighbour process alive' );
+ok( !@procfs_visibility_errors,
+    'listener and process-generation procfs visibility is complete' )
+  or diag 'unreadable live procfs data: '
+    . join ' | ', @procfs_visibility_errors[ 0 .. ( $#procfs_visibility_errors < 9 ? $#procfs_visibility_errors : 9 ) ];
 if ( defined $neighbour_pid && kill( 0, $neighbour_pid ) ) {
     kill 'TERM', $neighbour_pid;
     waitpid( $neighbour_pid, 0 );
 }
 
 END {
-    if ( defined $web_pid ) {
-        kill 'KILL', $web_pid;
-        waitpid( $web_pid, 0 );
+    if ( $$ == $test_parent_pid ) {
+        if ( defined $web_pid && $web_pid > 0 ) {
+            kill 'KILL', $web_pid;
+            waitpid( $web_pid, 0 );
+        }
+        for my $generation (@owned_generation_ticks) {
+            my ( $owned_pid, $owned_ticks ) = @{$generation};
+            next if !defined $owned_ticks;
+            next if ( _process_start_ticks($owned_pid) // q{} ) ne $owned_ticks;
+            kill 'KILL', $owned_pid;
+        }
+        if ( defined $neighbour_pid && $neighbour_pid > 0 && kill( 0, $neighbour_pid ) ) {
+            kill 'KILL', $neighbour_pid;
+            waitpid( $neighbour_pid, 0 );
+        }
+        remove_tree($home) if defined $home && -d $home;
     }
-    for my $generation (@owned_generation_ticks) {
-        my ( $owned_pid, $owned_ticks ) = @{$generation};
-        next if !defined $owned_ticks;
-        next if ( _process_start_ticks($owned_pid) // q{} ) ne $owned_ticks;
-        kill 'KILL', $owned_pid;
-    }
-    if ( defined $neighbour_pid && kill( 0, $neighbour_pid ) ) {
-        kill 'KILL', $neighbour_pid;
-        waitpid( $neighbour_pid, 0 );
-    }
-    remove_tree($home) if defined $home && -d $home;
 }
 
 # _listener_owners($port)

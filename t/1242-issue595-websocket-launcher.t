@@ -19,8 +19,10 @@ use Local::WebSocketProbe;
 
 require Developer::Dashboard::WebSocket;
 
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
 my $companion = Developer::Dashboard::WebSocket::Companion->new;
-my $companion_pid = $companion->start( { mode => 'control-probe' } );
+my $companion_pid = $companion->start( { mode => 'control-probe', ready_dir => $home } );
 ok( defined $companion_pid && $companion_pid > 0 && $companion_pid != $$,
     'the companion launcher creates a distinct operating-system process' );
 ok( defined $companion_pid && !process_exited($companion_pid),
@@ -32,8 +34,6 @@ ok( $companion_stopped, 'closing the parent control pipe stops the companion cle
 ok( defined $companion_pid && process_exited($companion_pid),
     'the companion process exits after parent-owned control-channel closure' );
 
-my $home = tempdir( CLEANUP => 1 );
-local $ENV{HOME} = $home;
 my $paths = Developer::Dashboard::PathRegistry->new(
     home            => $home,
     cwd             => $home,

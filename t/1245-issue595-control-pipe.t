@@ -56,7 +56,7 @@ my $secret_sentinel = 'issue595-control-secret-sentinel-' . $$;
 local $ENV{DD_ISSUE595_CONTROL_SECRET_SENTINEL} = $secret_sentinel;
 
 my $control_owner = Developer::Dashboard::WebSocket::Companion->new;
-my $control_pid = $control_owner->start( { mode => 'control-probe' } );
+my $control_pid = $control_owner->start( { mode => 'control-probe', ready_dir => $paths->temp_root } );
 my $control_fds = defined $control_pid ? _process_fd_targets($control_pid) : [];
 my %control_parent_pipes = map { $_ => 1 }
   grep { /\Apipe:\[\d+\]\z/ && !$parent_fds_before{$_} }

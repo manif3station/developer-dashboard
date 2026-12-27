@@ -159,7 +159,10 @@ sub _stop_exact_child {
     return waitpid( $pid, 0 ) == $pid ? 1 : 0;
 }
 
-END { _stop_exact_child($serve_pid) if defined $serve_pid }
+END {
+    local $?;
+    _stop_exact_child($serve_pid) if defined $serve_pid;
+}
 
 __END__
 

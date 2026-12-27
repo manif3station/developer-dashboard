@@ -6,7 +6,6 @@ use warnings FATAL => 'all';
 use File::Basename qw(dirname);
 use File::Spec;
 use File::Temp qw(tempfile);
-use Fcntl qw(O_CREAT O_EXCL O_WRONLY);
 use Errno qw(EAGAIN EINTR);
 use Time::HiRes qw(time sleep);
 use Developer::Dashboard::GoRoutine qw(
@@ -103,8 +102,10 @@ sub wait_ready {
             return 0 + $result->{port};
         }
         my $pid = $self->{pid};
-        die "WebSocket companion exited before listener readiness\n"
-          if !defined $pid || process_exited($pid);
+        if ( !defined $pid || process_exited($pid) ) {
+            next if -e $path;
+            die "WebSocket companion exited before listener readiness\n";
+        }
         sleep(0.005);
     }
     die "websocket serving setup did not complete within $timeout_seconds seconds\n";
@@ -237,17 +238,38 @@ sub publish_ready {
     die "WebSocket companion readiness result must be a hash reference\n"
       if ref $result ne 'HASH';
     my $frame = Developer::Dashboard::WebSocket::ControlChannel->new->encode_frame($result);
-    sysopen my $fh, $path, O_WRONLY | O_CREAT | O_EXCL, 0600
-      or die "cannot create WebSocket companion readiness file: $!\n";
-    binmode $fh or die "cannot set WebSocket companion readiness file to raw mode: $!\n";
+    my ( $fh, $temporary ) = tempfile(
+        'dd-ws-ready-update-XXXXXXXX',
+        DIR    => dirname($path),
+        UNLINK => 0,
+    );
+    if ( !binmode $fh ) {
+        my $mode_error = "$!";
+        close $fh;
+        my $cleanup_error = unlink $temporary ? q{} : "; cannot remove pending readiness file: $!";
+        die "cannot set WebSocket companion readiness file to raw mode: $mode_error$cleanup_error\n";
+    }
     my $offset = 0;
     while ( $offset < length $frame ) {
         my $written = syswrite $fh, $frame, length($frame) - $offset, $offset;
-        die "cannot write WebSocket companion readiness file: $!\n"
-          if !defined $written || !$written;
+        if ( !defined $written || !$written ) {
+            my $write_error = "$!";
+            close $fh;
+            my $cleanup_error = unlink $temporary ? q{} : "; cannot remove pending readiness file: $!";
+            die "cannot write WebSocket companion readiness file: $write_error$cleanup_error\n";
+        }
         $offset += $written;
     }
-    close $fh or die "cannot close WebSocket companion readiness file: $!\n";
+    if ( !close $fh ) {
+        my $close_error = "$!";
+        my $cleanup_error = unlink $temporary ? q{} : "; cannot remove pending readiness file: $!";
+        die "cannot close WebSocket companion readiness file: $close_error$cleanup_error\n";
+    }
+    if ( !rename $temporary, $path ) {
+        my $rename_error = "$!";
+        my $cleanup_error = unlink $temporary ? q{} : "; cannot remove unpublished readiness file: $!";
+        die "cannot publish WebSocket companion readiness file: $rename_error$cleanup_error\n";
+    }
     return 1;
 }
 
