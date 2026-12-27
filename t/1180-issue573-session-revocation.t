@@ -2812,12 +2812,15 @@ SEAM
         my $strict_error = '';
         eval { $paths->runtime_layers( strict => 1, fresh => 1 ); 1 }
           or $strict_error = $@ || 'strict scan failed without an error';
-        my @tolerant = $paths->runtime_layers(fresh => 1);
+        my ( @tolerant, $tolerant_error );
+        my $tolerant_ok = eval { @tolerant = $paths->runtime_layers(fresh => 1); 1 };
+        $tolerant_error = $@ || 'tolerant scan failed without an error' if !$tolerant_ok;
         chdir $old_cwd or die "Unable to restore cwd after project layer loop fixture: $!";
-        ok( $strict_error =~ /Unable to judge the runtime layer/ && lstat $layer
+        ok( $strict_error =~ /Unable to judge the runtime layer/ && $tolerant_ok && lstat $layer
               && !( grep { File::Spec->canonpath($_) eq File::Spec->canonpath($layer) } @tolerant ),
             'classifier loop pin: production strict scan rejects the standing loop and tolerant scan omits it' )
-          or diag("strict error: $strict_error; tolerant layers: @tolerant");
+          or diag("strict error: $strict_error; tolerant error: "
+              . ( $tolerant_error // 'none' ) . "; tolerant layers: @tolerant");
     }
     SKIP: {
         skip 'no symlink loop can be staged here, so the stale project-cache case', 2
@@ -3293,9 +3296,28 @@ SEAM
             my $probe = <<'PERL';
 BEGIN {
     require Errno;
+    require Cwd;
+    require File::Basename;
+    require File::Spec;
+    my $target = $ENV{DD573_STAT_TARGET};
+    my $project = $ARGV[1];
+    my $target_parent = defined $target ? Cwd::abs_path( File::Basename::dirname($target) ) : undef;
+    my $project_identity = defined $project ? Cwd::abs_path($project) : undef;
+    die "Unable to resolve classifier stat target parent\n" if !defined $target_parent;
+    die "Unable to resolve classifier stat project parent\n" if !defined $project_identity;
+    my %targets;
+    my $normalise = sub {
+        my ($path) = @_;
+        return if !defined $path;
+        $path = File::Spec->canonpath($path);
+        $path = lc $path if $^O eq 'MSWin32';
+        return $path;
+    };
+    $targets{ $normalise->( File::Spec->catdir( $target_parent, File::Basename::basename($target) ) ) } = 1;
+    $targets{ $normalise->( File::Spec->catdir( $project_identity, '.developer-dashboard' ) ) } = 1;
     *CORE::GLOBAL::stat = sub (*) {
         my ($path) = @_;
-        if ( defined $path && $path eq $ENV{DD573_STAT_TARGET} ) {
+        if ( defined $path && $targets{ $normalise->($path) } ) {
             print STDERR "STAT_REFUSED\n";
             $! = Errno::EACCES();
             return;
@@ -3319,8 +3341,17 @@ PERL
             my ( $probe_out, $probe_err, $probe_status );
             {
                 local $ENV{DD573_STAT_TARGET} = $layer_dir;
+                my ( $probe_fh, $probe_path ) = tempfile(
+                    DIR    => $home,
+                    SUFFIX => '.pl',
+                    UNLINK => 1,
+                );
+                print {$probe_fh} $probe
+                  or die "Unable to write classifier stat probe $probe_path: $!\n";
+                close $probe_fh
+                  or die "Unable to close classifier stat probe $probe_path: $!\n";
                 ( $probe_out, $probe_err, $probe_status ) = capture {
-                    system $^X, '-I' . File::Spec->catdir( $REPO, 'lib' ), '-e', $probe,
+                    system $^X, '-I' . File::Spec->catdir( $REPO, 'lib' ), $probe_path,
                       $home, File::Spec->catdir( $home, 'proj573disc' );
                 };
             }
@@ -4744,7 +4775,12 @@ unjudgeable, and checks bulk discovery returns only the home user root. The
 separate drain pin holds the refusal under backpressure without a timing-
 dependent live peer. An aliased project users root proves that two spellings
 of one directory entry produce one account candidate and preserve the first
-lookup spelling.
+lookup spelling. The exact classifier-stat failure probe is written to a
+temporary Perl file before its child starts, so the multi-line source is not
+passed as a Windows command-line argument. It matches the injected layer by
+the resolved parent identity without calling stat recursively from the stat
+override, and the loop pin restores its working directory even if its
+tolerant scan fails.
 
 =head1 WHAT USES IT
 

@@ -13,7 +13,11 @@ Unreleased
     rotation and removal. A native Issue 573 workflow runs the ticket proof on
     Linux AMD64, Linux ARM64, macOS ARM64 and Windows AMD64; required live
     WebSocket cells fail the job instead of silently skipping when a peer
-    cannot be presented.
+    cannot be presented. Its classifier-stat probe is written to a temporary
+    Perl file before the child starts, and matches the target against its
+    resolved parent identity so symlinked temporary roots cannot miss the
+    injected denial. The companion loop pin restores its working directory
+    even if the tolerant scan throws.
 
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product

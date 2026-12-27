@@ -16,7 +16,12 @@
   HTTP API and functionality Wiki now match the account-preserving logout and
   rotation/removal behavior. Native Issue 573 proof runs the focused regression
   on Linux AMD64, Linux ARM64, macOS ARM64 and Windows AMD64; hosted runs fail
-  when required non-loopback WebSocket cells would otherwise be skipped.
+  when required non-loopback WebSocket cells would otherwise be skipped. The
+  classifier-stat child probe now runs from a temporary Perl file and matches
+  the target through its resolved parent identity, so Windows command-line
+  handling and symlinked temporary roots cannot skip the injected permission
+  failure. The loop-classifier pin also restores its working directory after
+  a failed tolerant scan.
 
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
