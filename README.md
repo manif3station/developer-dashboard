@@ -936,8 +936,12 @@ if a saved-Ajax worker is live while its process-tree census cannot be read,
 the worker record is marked unjudged. A later successful listing does not
 clear that mark because a child may have left the visible tree during the
 unreadable interval; the record is kept and the stop reports the uncertainty.
-Saved Ajax record locks use nonblocking waits during a stop and return failure
-when lock contention reaches that same deadline.
+An empty process-tree result is unknown as well as a failed read, both for the
+initial census and for records published during escalation. Saved Ajax record
+locks use nonblocking waits during a stop. Before consuming a record, cleanup
+holds the same sibling lock as publishers, reloads the current generation,
+sticky unjudged mark and retained child pairs, and keeps the record if that
+state cannot be judged clear. Escape cleanup follows the same rule.
 Bounded external commands leave up to 2.5 seconds inside that deadline for
 termination and reaping; a command is not started when that cleanup window
 cannot be preserved.
@@ -945,7 +949,11 @@ Bounded POSIX command cleanup keeps the process-group leader unreaped until
 the final signal is sent to any surviving group members, preventing a reused
 group id from receiving that signal. An all-scope restart reports collectors
 that remain live as `left standing` entries in its result, with their stop
-details.
+details. Automatic restart selection excludes manual collectors even when a
+structured stop result says they stopped; manual jobs remain on-demand.
+Windows listener discovery accepts only the specific no-match response as an
+empty listener table. Other query errors refuse a clean stop, and a missing
+per-process title reader has no alternate road and also refuses.
 
 Create a helper login user:
 

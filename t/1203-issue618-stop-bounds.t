@@ -627,6 +627,10 @@ $Developer::Dashboard::ProcessSupervision::EXTERNAL_COMMAND_SECONDS = $ENV{FAKE6
 *Developer::Dashboard::CommandRunner::is_windows = sub { 1 };
 my @warnings;
 $SIG{__WARN__} = sub { push @warnings, @_ };
+{
+    package Fake618Config;
+    sub collectors { return $_[0]->{collectors} }
+}
 my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
 my $cr = bless {}, 'Developer::Dashboard::CollectorRunner';
 _mark618('stubs');
@@ -948,8 +952,28 @@ my $result = eval {
     elsif ( $cell =~ /\Aajax(?:posix|grace|none)\z/ ) {
         *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
         my $admitted = 0;
+        my $record_path = "$ENV{FAKE618_OUT}.record";
+        my $second_path = "$ENV{FAKE618_OUT}.second.record";
+        my $record = {
+            pid => 618001, pgid => 618001, starttime => '123456',
+            file => $record_path, stored_pairs => [],
+        };
+        my $second = {
+            pid => 618002, pgid => 618002, starttime => '123457',
+            file => $second_path, stored_pairs => [],
+        };
+        for my $entry ( $record, $second ) {
+            open my $fh, '>', $entry->{file} or die "$entry->{file}: $!";
+            print {$fh} "pid=$entry->{pid}\npgid=$entry->{pgid}\nstarttime=$entry->{starttime}\n"
+              or die "$entry->{file}: $!";
+            close $fh or die "$entry->{file}: $!";
+        }
         *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records =
-          sub { $cell eq 'ajaxnone' ? () : ( { pid => 618001, file => '/nonexistent618' } ) };
+          sub {
+            return () if $cell eq 'ajaxnone';
+            return ( {%$record}, {%$second} ) if $admitted;
+            return ( {%$record} );
+          };
         *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
           sub { [ { pid => 618900, ppid => 1, pgid => 618900, state => 'S', ticks => 1, started => 1 } ] };
         *Developer::Dashboard::RuntimeManager::_ajax_record_targets = sub { [] };
@@ -963,7 +987,7 @@ my $result = eval {
         *Developer::Dashboard::RuntimeManager::_admit_ajax_records_published_since = sub {
             return ( [], undef, 0 ) if $cell ne 'ajaxgrace' || $admitted;
             $admitted = 1;
-            ( [ { pid => 618002, file => '/nonexistent618b', targets => [], roots => {} } ], [], 0 );
+            ( [ {%$second, targets => [], roots => {}} ], [], 0 );
         };
         my $v = $rt->_terminate_recorded_ajax_trees; $v ? 1 : 0 }
     elsif ( $cell eq 'supervisorwait' ) {
@@ -1252,10 +1276,19 @@ my $result = eval {
         close $exe or die $!;
         my $work = File::Spec->catdir( $base, 'windows-cwd' );
         mkdir $work or die $!;
+        my $owned = fork();
+        die "owned Windows fixture fork failed: $!" if !defined $owned;
+        if ( !$owned ) { sleep 20; exit 0 }
         my $old_cwd = Cwd::getcwd();
         chdir $work or die $!;
         local $ENV{SystemRoot} = $root;
-        Developer::Dashboard::ProcessSupervision::_windows_end_bounded_tree(618001);
+        my $ended = eval {
+            Developer::Dashboard::ProcessSupervision::_windows_end_bounded_tree($owned);
+            1;
+        };
+        kill 9, $owned;
+        waitpid( $owned, 0 );
+        die $@ if !$ended;
         my $stray = -e File::Spec->catfile( $work, '1' ) ? 1 : 0;
         chdir $old_cwd or die $!;
         $stray }
@@ -1286,6 +1319,12 @@ my $result = eval {
         sprintf '%d/%d/%d/%d', $died, $closed, $retained, $rebound ? 1 : 0 }
     elsif ( $cell eq 'restartstanding' ) {
         my ( @start_names, $start_calls );
+        $rt->{config} = bless {
+            collectors => [
+                { name => 'alpha618', interval => 30 },
+                { name => 'beta618',  interval => 30 },
+            ],
+        }, 'Fake618Config';
         *Developer::Dashboard::RuntimeManager::stop_web = sub { undef };
         *Developer::Dashboard::RuntimeManager::stop_collectors = sub {
             my ( $self, %args ) = @_;
@@ -5375,6 +5414,162 @@ SKIP: {
       or diag _evidence($r);
 }
 
+# Empty-but-defined process censuses are unknown on both entry
+# paths, including a record published after the initial census.
+{
+    require Developer::Dashboard::RuntimeManager;
+    no warnings qw(redefine once);
+    my $record = {
+        pid => 618001, pgid => 618001, starttime => '123456',
+        file => 'record-empty-census', stored_pairs => [],
+    };
+    my $writes = 0;
+    my $rt = bless { _ajax_census_unjudged => {} }, 'Developer::Dashboard::RuntimeManager';
+    local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { ($record) };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { [] };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_write_ajax_spawn_record = sub {
+        my ( $self, $rec ) = @_;
+        $writes++;
+        return $rec->{census_unjudged} ? 1 : 0;
+    };
+    local *Developer::Dashboard::RuntimeManager::_ajax_record_state = sub { 'gone' };
+    local *Developer::Dashboard::RuntimeManager::_ajax_record_targets = sub { [] };
+    local *Developer::Dashboard::RuntimeManager::_ajax_record_roots = sub { {} };
+    local *Developer::Dashboard::RuntimeManager::_signal_ajax_record = sub { 1 };
+
+    my $census_ok = $rt->_census_recorded_ajax_trees;
+    ok( !$census_ok && $record->{census_unjudged} && $writes == 1,
+        'empty initial census latches a live worker before the stop can sweep it' );
+
+    delete $record->{census_unjudged};
+    $writes = 0;
+    my $seen = {};
+    my ( $admitted, $rows, $failed ) =
+      $rt->_admit_ajax_records_published_since( $seen, 1 );
+    ok( !$admitted || !@{$admitted},
+        'empty published-since census does not admit a record on an unreadable tree' );
+    ok( $failed && !defined $rows && $record->{census_unjudged} && $writes == 1,
+        'empty published-since census persists the live-worker latch and reports uncertainty' );
+}
+
+# Review pins for empty Windows listener output, restart selection,
+# unavailable per-pid title readers, and locked record consumption.
+sub Issue618RecordFiles::ajax_spawn_records_dir { return $_[0]->{dir} }
+sub Issue618Config::collectors { return $_[0]->{collectors} }
+{
+    no warnings qw(redefine once);
+    my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my $stderr_shape = 'Get-NetTCPConnection : No MSFT_NetTCPConnection objects found with property LocalPort';
+    local $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE = time() + 2;
+    local *Developer::Dashboard::RuntimeManager::_powershell_command = sub { 'powershell' };
+    local *Developer::Dashboard::RuntimeManager::_bounded_system = sub {
+        print STDERR "$stderr_shape\n";
+        $? = 1 << 8;
+        return;
+    };
+    my $rows;
+    my $empty_error = eval { $rows = $rt->_powershell_listener_table(61987, 1); 1 };
+    ok( $empty_error && ref($rows) eq 'ARRAY' && !@{$rows},
+        'PowerShell specific no-listener response is an empty table' );
+    $stderr_shape = 'Get-NetTCPConnection : Access to the process table was denied';
+    my $failure_error = eval { $rt->_powershell_listener_table(61987, 1); 1 } ? '' : $@;
+    like( $failure_error, qr/PowerShell listener scan failed with exit code 1/,
+        'PowerShell listener refuses a genuine table error under an active stop deadline' );
+}
+{
+    no warnings qw(redefine once);
+    my $rt = bless {
+        config => bless( {
+            collectors => [
+                { name => 'manual618' },
+                { name => 'interval618', interval => 5 },
+            ],
+        }, 'Issue618Config' ),
+    }, 'Developer::Dashboard::RuntimeManager';
+    my @started;
+    local *Developer::Dashboard::RuntimeManager::stop_all = sub {
+        return {
+            web_pid => undef,
+            collector_results => [
+                { name => 'manual618', status => 'stopped' },
+                { name => 'interval618', status => 'stopped' },
+            ],
+        };
+    };
+    local *Developer::Dashboard::RuntimeManager::start_collectors = sub {
+        my ( $self, %args ) = @_;
+        @started = @{ $args{names} || [] };
+        return map { { name => $_, pid => 618002 } } @started;
+    };
+    local *Developer::Dashboard::RuntimeManager::_restart_web_with_retry = sub { 618003 };
+    my $result = $rt->restart_all;
+    is_deeply( \@started, ['interval618'],
+        'restart_all does not pass a stopped manual collector as an explicit start' );
+    is( $result->{web_status}, 'restarted', 'manual restart pin keeps the web result' );
+}
+{
+    no warnings qw(redefine once);
+    local $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE = time() + 2;
+    my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my $cr = bless {}, 'Developer::Dashboard::CollectorRunner';
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 0 };
+    local *Developer::Dashboard::CollectorRunner::is_windows = sub { 0 };
+    local *Developer::Dashboard::CollectorRunner::_read_proc_file = sub { undef };
+    local *Developer::Dashboard::RuntimeManager::_bounded_system = sub {
+        print STDERR qq{Can't exec "ps": No such file or directory\n};
+        $? = 127 << 8;
+        return;
+    };
+    local *Developer::Dashboard::CollectorRunner::_bounded_system = sub {
+        print STDERR qq{Can't exec "ps": No such file or directory\n};
+        $? = 127 << 8;
+        return;
+    };
+    my $runtime_error = eval { $rt->_read_process_title(618001); 1 } ? '' : $@;
+    my $collector_error = eval { $cr->_read_process_title(618001); 1 } ? '' : $@;
+    like( $runtime_error, qr/process title scan failed with exit code 127/,
+        'runtime title reader refuses an unavailable ps road' );
+    like( $collector_error, qr/collector process title scan failed with exit code 127/,
+        'collector title reader refuses an unavailable ps road' );
+}
+{
+    no warnings 'redefine';
+    my $dir = tempdir( CLEANUP => 1 );
+    my $path = File::Spec->catfile( $dir, '618001.record' );
+    my $put = sub {
+        my ($text) = @_;
+        open my $fh, '>', $path or die "$path: $!";
+        print {$fh} $text or die "$path: $!";
+        close $fh or die "$path: $!";
+    };
+    $put->("pid=618001\npgid=618001\nstarttime=123456\n");
+    my $rt = bless {
+        files => bless( { dir => $dir }, 'Issue618RecordFiles' ),
+        _ajax_census_unjudged => {},
+        _ajax_escape_cashout => 1,
+    }, 'Developer::Dashboard::RuntimeManager';
+    my $rows_calls = 0;
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        $rows_calls++;
+        if ( $rows_calls == 2 ) {
+            $put->("pid=618001\npgid=618001\nstarttime=123456\ncensus_unjudged=1\npair=618002:200000\n");
+        }
+        return [ { pid => 618001, ppid => 1, ticks => '123456', started => 123456, state => 'S' } ];
+    };
+    local *Developer::Dashboard::RuntimeManager::_ajax_record_state = sub { 'live' };
+    local *Developer::Dashboard::RuntimeManager::_ajax_record_targets = sub { [] };
+    local *Developer::Dashboard::RuntimeManager::_ajax_record_roots = sub { {} };
+    local *Developer::Dashboard::RuntimeManager::_ajax_record_anything_standing = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::_write_ajax_spawn_record = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_signal_ajax_record = sub { 1 };
+    my $result = $rt->_terminate_recorded_ajax_trees;
+    ok( !$result && -f $path,
+        'cash-out reload under the record lock retains a concurrent latch and retained pair' );
+}
+
 done_testing();
 
 __END__
@@ -5387,14 +5582,25 @@ t/1203-issue618-stop-bounds.t - hung stop commands and scans bounded
 
 Pins issue 618: every external stop command and process-table
 scan is wall-clock bounded and charged to one shared deadline,
-a failed KILL is reported truthfully instead of dying, and the
-identity gate is never skipped to save time.
+a failed KILL is reported truthfully instead of dying, record
+consumption rechecks the published generation under lock, and
+the identity gate is never skipped to save time.
 
 =head1 WHY IT EXISTS
 
 At the 479 head a hung taskkill or table read sits outside every
 bound, a failed KILL dies, and scans are uncharged to the stop
 budget, so no shared ceiling is assured.
+
+=head1 TEST REVIEW PINS
+
+The final test block also pins the issue 618 review findings: an
+empty process census is unknown, empty PowerShell listener output
+is distinct from a failed query, restart selection excludes manual
+collectors, missing per-process title tools refuse to report a clean
+stop, and record consumption must reload under its stable sibling
+lock before deleting a generation. The Windows output-redirection
+fixture uses a child created by the test and always reaps it.
 
 =head1 WHEN TO USE
 
@@ -5403,7 +5609,7 @@ on any change to the signal leaves or process-table readers.
 
 =head1 HOW TO USE
 
-    prove -Ilib t/1203-issue618-stop-bounds.t
+    prove -b -l -j 10 t/1203-issue618-stop-bounds.t
 
 =head1 WHAT USES IT
 
@@ -5425,5 +5631,10 @@ A fake taskkill hanging 20 seconds under a 4 second deadline
 must answer truthful failure inside the shared deadline,
 including its reserved child termination and reap window. The
 child driver makes a product hang red a cell, never a leg.
+
+An empty process census for a live recorded worker must latch
+uncertainty, and a concurrent latch published before cash-out
+must survive the final locked check. A stopped manual collector
+must not be selected for automatic restart.
 
 =cut

@@ -3757,7 +3757,7 @@ sub _read_process_title {
         _bounded_system 'ps', '-o', 'args=', '-p', $pid;
         return $? >> 8;
     };
-    _refuse_unknown_stop_scan( $exit_code, 'collector process title', $stderr, 0, $title );
+    _refuse_unknown_stop_scan( $exit_code, 'collector process title', $stderr, undef, $title );
     return if defined $exit_code && $exit_code != 0;
     $title =~ s/\s+$// if defined $title;
     return $title;

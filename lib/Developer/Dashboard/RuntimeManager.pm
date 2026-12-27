@@ -2023,7 +2023,7 @@ sub _identity_rows {
 sub _identity_token {
     my ( $self, $pid, $rows ) = @_;
     return undef if !defined $pid || $pid !~ /^\d+$/;
-    if ( !defined $rows ) {
+    if ( !defined $rows || ref($rows) ne 'ARRAY' || !@{$rows} ) {
         $rows = eval { $self->_proc_tree_rows };
         if ( !defined $rows && is_windows() ) {
             local $@;
@@ -5745,6 +5745,84 @@ sub _write_ajax_spawn_record {
     return 1;
 }
 
+# _consume_ajax_spawn_record_if_clear($rec, $clear)
+# Consumes one saved-Ajax record only while holding the stable
+# sibling lock used by publishers. The current record generation,
+# sticky census latch, and retained pairs are reloaded under that
+# lock before the caller's clear predicate is applied, so a newer
+# publication cannot be erased by a stale cash-out snapshot.
+# Input: record hash reference and callback that accepts the current
+# record and returns true only when it is safe to consume.
+# Output: true when the record is absent or safely consumed, false
+# when it is retained or the lock/removal could not be completed.
+sub _consume_ajax_spawn_record_if_clear {
+    my ( $self, $rec, $clear ) = @_;
+    return 0 if ref($rec) ne 'HASH' || ref($clear) ne 'CODE';
+    my $path = $rec->{file};
+    return 0 if !defined $path || $path eq '';
+
+    my $lock_path = "$path.lock";
+    open my $lock_fh, '>>', $lock_path or do {
+        warn "Dashboard ajax spawn record $path could not be locked for consumption; record retained\n";
+        return 0;
+    };
+    if ( defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE ) {
+        my $locked = 0;
+        while ( !_stop_deadline_spent() ) {
+            if ( flock( $lock_fh, LOCK_EX | LOCK_NB ) ) {
+                $locked = 1;
+                last;
+            }
+            _charged_sleep(0.01);
+        }
+        if ( !$locked || _stop_deadline_spent() ) {
+            warn "Dashboard ajax spawn record $path lock deadline expired before consumption; record retained\n";
+            return 0;
+        }
+    }
+    else {
+        flock( $lock_fh, LOCK_EX ) or do {
+            warn "Dashboard ajax spawn record $path could not be locked for consumption; record retained\n";
+            return 0;
+        };
+    }
+
+    my ($current) = grep { $_->{file} eq $path } $self->_read_ajax_spawn_records;
+    return 1 if !$current && !-e $path;
+    return 0 if !$current;
+    return 0
+      if $current->{pid} != $rec->{pid}
+      || !defined $current->{starttime}
+      || !defined $rec->{starttime}
+      || $current->{starttime} ne $rec->{starttime};
+
+    # Keep in-memory discoveries and the disk generation's newer
+    # pair for each pid. A failed earlier write must not make the
+    # caller forget a retained child, and an older pair must not
+    # replace the current generation's pair.
+    my %current_pair = map { $_->[0] => $_ }
+      @{ $current->{stored_pairs} || [] };
+    my %merged = %current_pair;
+    for my $pair ( @{ $rec->{stored_pairs} || [] } ) {
+        $merged{ $pair->[0] } //= $pair;
+    }
+    $current->{stored_pairs} = [ values %merged ];
+
+    return 0
+      if $current->{census_unjudged}
+      || $rec->{census_unjudged}
+      || ( ref( $self->{_ajax_census_unjudged} ) eq 'HASH'
+        && $self->{_ajax_census_unjudged}{$path} );
+    return 0 if !$clear->($current);
+
+    return 1 if !-e $path;
+    if ( !unlink $path ) {
+        warn "Dashboard ajax spawn record $path could not be removed after its locked clear check: $!; record retained\n";
+        return 0;
+    }
+    return 1;
+}
+
 # _ajax_record_row_validates($row, $rec)
 # Reports whether one listing row is the process one spawn
 # record names, on the record's dual identity: where the
@@ -6237,7 +6315,7 @@ sub _census_recorded_ajax_trees {
     $_->{census_unjudged} = 1
       for grep { $self->{_ajax_census_unjudged}{ $_->{file} } } @records;
     my $rows = $self->_proc_tree_rows;
-    if ( !defined $rows ) {
+    if ( !defined $rows || ref($rows) ne 'ARRAY' || !@{$rows} ) {
 
         # Issue 618, Q census: no listing is unknown, never
         # a census taken, and the unknown is latched into
@@ -6309,7 +6387,7 @@ sub _admit_ajax_records_published_since {
       grep { !$seen->{ $_->{file} } } $self->_read_ajax_spawn_records;
     return ( [], undef, 0 ) if !@pending;
     my $rows = $self->_proc_tree_rows;
-    if ( !defined $rows ) {
+    if ( !defined $rows || ref($rows) ne 'ARRAY' || !@{$rows} ) {
         # Issue 618: pending live records latch too - the
         # listing-lost verdict retains them this call, and
         # the latch is what a later dead-worker road judges.
@@ -6482,7 +6560,18 @@ sub _terminate_recorded_ajax_trees {
                       for @who;
                 }
                 else {
-                    unlink $rec->{file} if $rec->{file};
+                    my $consumed = $self->_consume_ajax_spawn_record_if_clear(
+                        $rec,
+                        sub {
+                            my ($current) = @_;
+                            my @who = $record_standing->( $current, $rows );
+                            return !@who;
+                        }
+                    );
+                    if ( !$consumed ) {
+                        $standing = 1;
+                        warn "d2 stop: recorded ajax pid $rec->{pid} changed or could not be judged under its record lock; record retained\n";
+                    }
                 }
             }
             return $standing ? 0 : 1;
@@ -6623,7 +6712,26 @@ sub _terminate_recorded_ajax_trees {
                 && !$group_standing
                 && !@{ $rec->{stored_pairs} || [] } )
             {
-                unlink $rec->{file};
+                my $consumed = $self->_consume_ajax_spawn_record_if_clear(
+                    $rec,
+                    sub {
+                        my ($current) = @_;
+                        return 0 if $self->_pid_is_running( $current->{pid} );
+                        return 0 if @{ $current->{stored_pairs} || [] };
+                        my $current_group = $current->{pgid};
+                        $current_group = $current->{pid}
+                          if !defined $current_group
+                          || $current_group !~ /\A\d+\z/
+                          || $current_group <= 1;
+                        for my $group ( $current_group, $current->{pid} ) {
+                            next if !defined $group || $group !~ /\A\d+\z/ || $group <= 1;
+                            local $! = 0;
+                            return 0 if kill( 0, -$group ) || $!{EPERM};
+                        }
+                        return 1;
+                    }
+                );
+                $unknown = 1 if !$consumed;
             }
             else {
                 $unknown = 1;
@@ -6735,7 +6843,17 @@ sub _terminate_recorded_ajax_trees {
                   if $rec->{census_unjudged};
             }
             else {
-                unlink $rec->{file};
+                my $consumed = $self->_consume_ajax_spawn_record_if_clear(
+                    $rec,
+                    sub {
+                        my ($current) = @_;
+                        return !$self->_ajax_record_anything_standing( $rows, $current );
+                    }
+                );
+                if ( !$consumed ) {
+                    $escape_standing = 1;
+                    warn "d2 stop: recorded ajax pid $rec->{pid} changed or could not be judged under its record lock; record retained\n";
+                }
             }
         }
         return $escape_standing ? 0 : 1;
@@ -6945,7 +7063,17 @@ sub _terminate_recorded_ajax_trees {
               for @who;
         }
         else {
-            unlink $rec->{file};
+            my $consumed = $self->_consume_ajax_spawn_record_if_clear(
+                $rec,
+                sub {
+                    my ($current) = @_;
+                    return !$self->_ajax_record_anything_standing( $rows, $current );
+                }
+            );
+            if ( !$consumed ) {
+                $standing = 1;
+                warn "d2 stop: recorded ajax pid $rec->{pid} changed or could not be judged under its record lock; record retained\n";
+            }
         }
     }
     return $standing ? 0 : 1;
@@ -7961,8 +8089,13 @@ sub restart_all {
     my @collector_results = @{ $stopped->{collector_results} || [] };
     my @standing_collectors =
       grep { ( $_->{status} // '' ) ne 'stopped' } @collector_results;
+    my %loopable = map { $_->{name} => 1 }
+      grep { ref($_) eq 'HASH' && defined $_->{name} && $_->{name} ne ''
+          && _job_schedule($_) ne 'manual' }
+      @{ $self->{config}->collectors };
     my @restart_names = map { $_->{name} }
-      grep { ( $_->{status} // '' ) eq 'stopped' } @collector_results;
+      grep { ( $_->{status} // '' ) eq 'stopped' && $loopable{ $_->{name} // '' } }
+      @collector_results;
     my $supervisor_standing =
       grep { ( $_->{name} // '' ) eq 'collector-supervisor' } @standing_collectors;
     my @collectors = !$supervisor_standing && @restart_names
@@ -12261,6 +12394,12 @@ sub _powershell_listener_table {
         );
         return $? >> 8;
     };
+    if ( $exit_code == 1
+        && defined $stderr
+        && $stderr =~ /Get-NetTCPConnection\s*:\s*No MSFT_NetTCPConnection objects found with property\s+['"]?LocalPort['"]?/i )
+    {
+        $exit_code = 0;
+    }
     _refuse_unknown_stop_scan( $exit_code, 'PowerShell listener', $stderr );
     my @rows;
     if ( $exit_code == 0 && defined $stdout && $stdout =~ /\S/ ) {
@@ -13772,7 +13911,7 @@ sub _read_process_title {
     # Issue 618: unknown refuses at the per-pid title scan
     # too, as in the collector runner: no answer is never
     # the negative answer that leaves a live holder clean.
-    _refuse_unknown_stop_scan( $exit_code, 'process title', $stderr, 0, $stdout );
+    _refuse_unknown_stop_scan( $exit_code, 'process title', $stderr, undef, $stdout );
     return if $exit_code != 0;
     $stdout =~ s/\s+$// if defined $stdout;
     return $stdout;

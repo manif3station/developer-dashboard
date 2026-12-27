@@ -8,9 +8,17 @@ Unreleased
     during a stop and refuse a contended write at the shared deadline. Windows
     taskkill stdout and stderr are each redirected to NUL with separate opens.
 
+  - Empty process-tree results remain unknown for records published during
+    escalation. Ajax record consumption reloads the current generation, sticky
+    census mark, and retained pairs under the publisher's sibling lock before
+    unlinking, including escape cleanup.
+
   - Keep bounded POSIX command cleanup scoped to the original process group
     until its final KILL has been sent, and return collectors left standing by
-    an all-scope restart instead of omitting them from the result.
+    an all-scope restart instead of omitting them from the result. Automatic
+    restart selection excludes manual collectors, and Windows listener and
+    per-process title scans distinguish a specific no-match from an unknown
+    failure.
 
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product

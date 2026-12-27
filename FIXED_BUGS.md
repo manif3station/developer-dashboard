@@ -11,6 +11,14 @@
   lock. Stop-time lock acquisition now polls nonblocking and returns failure at
   the deadline. Windows taskkill output redirection also opens stdout and
   stderr independently, avoiding a stray file in the working directory.
+- A stale Ajax cash-out snapshot could unlink a record after another process
+  published a sticky unjudged census or retained child pair. Record consumption
+  now reloads and judges the current generation under the sibling publisher
+  lock, and empty process-tree results latch uncertainty on both census paths.
+- An all-scope restart could pass a stopped manual collector as an explicit
+  start, bypassing the on-demand schedule filter. Automatic restart selection
+  now keeps manual jobs out and preserves the existing standing-collector
+  result.
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card
