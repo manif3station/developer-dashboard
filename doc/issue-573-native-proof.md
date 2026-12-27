@@ -1,7 +1,7 @@
 # Issue 573 Native Proof
 
 The focused session-revocation proof is `t/1180-issue573-session-revocation.t`.
-Run it with `d2 exec prove -b -j 10 t/1180-issue573-session-revocation.t` while
+Run it with `prove -b -j 10 t/1180-issue573-session-revocation.t` while
 working on issue 573. The GitHub workflow runs the same file on Linux AMD64,
 Linux ARM64, macOS ARM64 and Windows AMD64, requiring the live WebSocket cells
 instead of accepting their local-environment skips.

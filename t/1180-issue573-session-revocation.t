@@ -4795,20 +4795,20 @@ uses.
 
 Example 1:
 
-  d2 exec prove -j 10 -blv t/1180-issue573-session-revocation.t
+  prove -j 10 -blv t/1180-issue573-session-revocation.t
 
 Run the revocation pins standalone while changing the session check.
 
 Example 2:
 
-  d2 exec prove -j 10 -blv t/1180-issue573-session-revocation.t
+  prove -j 10 -blv t/1180-issue573-session-revocation.t
 
 Run the same focused test when validating helper account, session and
 CLI changes with the compiled checkout libraries selected first.
 
 Example 3:
 
-  d2 exec prove -j 10 -blv t/1180-issue573-session-revocation.t
+  prove -j 10 -blv t/1180-issue573-session-revocation.t
 
 Run the same ticket test after a WebSocket drain or session-sweep change;
 it exercises the live socket cells and deterministic backpressure pin.
