@@ -1,0 +1,158 @@
+name: Issue 595 native pins
+
+on:
+  pull_request:
+    branches: [revolution]
+    paths:
+      - '.github/workflows/issue-595-native-pins.yml'
+      - 'bin/**'
+      - 'lib/Developer/Dashboard/**'
+      - 't/lib/**'
+      - 'cpanfile'
+      - 'dist.ini'
+      - 'Makefile.PL'
+      - 'app.psgi'
+      - 't/1242-issue595-websocket-launcher.t'
+      - 't/1243-issue595-companion-identity-linux.t'
+      - 't/1244-issue595-companion-parent-crash.t'
+      - 't/1245-issue595-control-pipe.t'
+      - 't/1246-issue595-websocket-plain-go.t'
+      - 't/1247-issue595-threadless-realtime-roundtrip.t'
+      - 't/1248-issue595-held-port-foreign-owner.t'
+      - 't/1249-issue595-websocket-restart.t'
+      - 't/1250-issue595-restart-identity-linux.t'
+      - 't/1251-issue595-public-serve-identity.t'
+      - 't/1252-issue595-public-session-revocation.t'
+      - 't/1253-issue595-threadless-https-serve.t'
+      - 't/1254-issue595-control-protocol.t'
+      - 't/1255-issue595-parent-crash-native.t'
+  push:
+    branches: [codex/issue-595]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-pins:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.ref == 'codex/issue-595'
+    name: Issue 595 pins - ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux amd64
+            os: ubuntu-24.04
+          - name: Linux arm64
+            os: ubuntu-24.04-arm
+          - name: macOS
+            os: macos-15
+          - name: Windows
+            os: windows-2025
+    steps:
+      - name: Check out the Issue 595 branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install port-owner inspection tool on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes lsof
+
+      - name: Set up Perl and dependencies on Unix
+        if: runner.os != 'Windows'
+        uses: shogo82148/actions-setup-perl@731a1cc491e84727c03a267e9450d079595b6bf3 # v1
+        with:
+          perl-version: '5.40'
+          install-modules-with: cpanm
+          install-modules-args: --with-develop --with-configure
+
+      - name: Build and select genuine threadless Perl 5.40 on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          perl_source="$RUNNER_TEMP/perl-5.40.4"
+          perl_prefix="$RUNNER_TEMP/perl-5.40.4-threadless"
+          curl --fail --location --silent --show-error https://www.cpan.org/src/5.0/perl-5.40.4.tar.gz --output "$RUNNER_TEMP/perl-5.40.4.tar.gz"
+          tar -xzf "$RUNNER_TEMP/perl-5.40.4.tar.gz" -C "$RUNNER_TEMP"
+          cd "$perl_source"
+          sh Configure -des -Uuseithreads -Dprefix="$perl_prefix"
+          make -j10
+          make install
+          echo "$perl_prefix/bin" >> "$GITHUB_PATH"
+          "$perl_prefix/bin/perl" -MConfig -e 'die "threadless Perl 5.40+ required\n" unless $] >= 5.040 && !$Config{useithreads}; printf "Perl %s, useithreads=%s\n", $], $Config{useithreads} // "undef"'
+          cpanm_path="$(command -v cpanm)"
+          "$perl_prefix/bin/perl" "$cpanm_path" --with-develop --with-configure --installdeps --notest "$GITHUB_WORKSPACE"
+
+      - name: Set up Perl and dependencies on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PERL_MM_USE_DEFAULT: '1'
+        run: |
+          perl -V
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $expatInclude = Join-Path $strawberryRoot 'c\include'
+          $expatLibrary = Join-Path $strawberryRoot 'c\lib'
+          if (-not (Test-Path (Join-Path $expatInclude 'expat.h'))) { throw 'Strawberry Expat header is missing' }
+          $env:EXPATINCPATH = $expatInclude
+          $env:EXPATLIBPATH = $expatLibrary
+          $env:PATH = (Join-Path $strawberryRoot 'c\bin') + ';' + $env:PATH
+          if (-not (Get-Command cpanm -ErrorAction SilentlyContinue)) {
+            cpan App::cpanminus
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to install cpanm' }
+          }
+          cpanm --verbose --installdeps --notest .
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to install declared dependencies' }
+
+      - name: Build native XS extension on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          perl Makefile.PL
+          make -j10
+
+      - name: Build native XS extension on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $env:PATH = (Join-Path $strawberryRoot 'c\bin') + ';' + $env:PATH
+          perl Makefile.PL
+          if ($LASTEXITCODE -ne 0) { throw 'Makefile.PL failed' }
+          gmake -j10
+          if ($LASTEXITCODE -ne 0) { throw 'Native XS build failed' }
+
+      - name: Run only the Issue 595 pin files on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: >-
+          prove -j 10 -blv
+          t/1242-issue595-websocket-launcher.t
+          t/1243-issue595-companion-identity-linux.t
+          t/1244-issue595-companion-parent-crash.t
+          t/1245-issue595-control-pipe.t
+          t/1246-issue595-websocket-plain-go.t
+          t/1248-issue595-held-port-foreign-owner.t
+          t/1249-issue595-websocket-restart.t
+          t/1250-issue595-restart-identity-linux.t
+          t/1251-issue595-public-serve-identity.t
+          t/1252-issue595-public-session-revocation.t
+          t/1254-issue595-control-protocol.t
+          t/1255-issue595-parent-crash-native.t
+
+      - name: Run the decisive threadless realtime pin on macOS only
+        if: runner.os == 'macOS'
+        shell: bash
+        run: prove -j 10 -blv t/1247-issue595-threadless-realtime-roundtrip.t t/1253-issue595-threadless-https-serve.t
+
+      - name: Run only the Issue 595 pin files on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          prove -j 10 -blv t/1242-issue595-websocket-launcher.t t/1243-issue595-companion-identity-linux.t t/1244-issue595-companion-parent-crash.t t/1245-issue595-control-pipe.t t/1246-issue595-websocket-plain-go.t t/1248-issue595-held-port-foreign-owner.t t/1249-issue595-websocket-restart.t t/1250-issue595-restart-identity-linux.t t/1251-issue595-public-serve-identity.t t/1252-issue595-public-session-revocation.t t/1254-issue595-control-protocol.t t/1255-issue595-parent-crash-native.t
+          if ($LASTEXITCODE -ne 0) { throw 'Issue 595 pins failed on native Windows' }

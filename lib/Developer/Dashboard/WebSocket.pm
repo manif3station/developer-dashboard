@@ -7,8 +7,10 @@ our $VERSION = '6.59';
 use Digest::SHA qw(sha1);
 use Encode ();
 use Errno ();
+use File::Basename qw(dirname);
 use Fcntl qw(O_NONBLOCK O_RDWR O_WRONLY);
 use File::Spec;
+use File::Temp qw(tempfile);
 use IO::Select;
 use IO::Socket::INET;
 use MIME::Base64 qw(encode_base64);
@@ -17,7 +19,7 @@ use Time::HiRes ();
 
 use Developer::Dashboard::Config;
 use Developer::Dashboard::EnvLoader;
-use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn process_exited terminate_process wait_process write_stdin close_stdin);
+use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn process_exited terminate_process wait_process write_stdin close_stdin stdin_eof);
 use Developer::Dashboard::JSON qw(json_encode json_encode_with_options);
 use Developer::Dashboard::Platform qw(is_windows);
 use POSIX ();
@@ -125,18 +127,8 @@ sub start {
     my $settings = $config->web_settings;
     my $host     = $settings->{host};
     my $port     = $settings->{websocket_port};
-    my $listener = IO::Socket::INET->new(
-        LocalAddr => $host,
-        LocalPort => $port,
-        Listen    => 32,
-        Proto     => 'tcp',
-        ReuseAddr => 1,
-    ) or die "Unable to bind the websocket listener on $host:$port: $!\n";
-    $self->{listener} = $listener;
     $self->{host}     = $host;
-    $self->{port}     = $listener->sockport;
-    my $wg_added = 0;
-    my $launched = 0;
+    $self->{port}     = undef;
     my $started  = eval {
         $self->{producer_map} = {};
         $self->_drain_registry;
@@ -148,41 +140,41 @@ sub start {
         $self->{generation}++;
         $self->{ctx_run} = "ws:$self->{id}:run:g$self->{generation}";
         my $chan_setup = "ws:$self->{id}:setup:g$self->{generation}";
-        channel( slot => $chan_setup, 1 );
-
-        # Issue 479: the teardown's verdict channel, per
-        # generation as the setup one is. The serving routine
-        # is the only witness to whether its producers
-        # stopped, and the waitgroup says only that the
-        # routine ended - a routine whose loop threw, or whose
-        # KILL left a family standing, ended exactly the same
-        # way, and stop() returned success over both.
         $self->{chan_stop} = "ws:$self->{id}:stop:g$self->{generation}";
         $self->{stop_error} = undef;
-        channel( slot => $self->{chan_stop}, 64 );
-        context( background  => $self->{ctx_root} );
-        context( with_cancel => $self->{ctx_run}, parent => $self->{ctx_root} );
-        waitgroup( add => $self->{wg}, 1 );
-        $wg_added = 1;
+        my $paths = $self->{paths};
+        my ( $registry_fh, $registry_file ) = tempfile(
+            'dd-ws-registry-XXXXXXXX',
+            DIR    => $paths->temp_root,
+            UNLINK => 0,
+        );
+        close $registry_fh or die "cannot close WebSocket registry placeholder: $!\n";
+        unlink $registry_file or die "cannot prepare WebSocket registry path: $!\n";
+        $self->{registry_file} = $registry_file;
         my $cfg = {
-            paths        => $self->{paths},
+            paths        => {
+                home            => $paths->home,
+                app_name        => $paths->app_name,
+                cwd             => $paths->{cwd},
+                workspace_roots => [ $paths->workspace_roots ],
+                project_roots   => [ $paths->project_roots ],
+                named_paths     => $paths->named_paths,
+            },
             host         => $host,
+            port         => $port,
             wide_open    => $host eq '0.0.0.0' ? 1 : 0,
             windows      => is_windows() ? 1 : 0,
             idle_seconds => $self->{idle_seconds},
             handshake_seconds => $self->{handshake_seconds},
             liveness_seconds => $self->{liveness_seconds},
-            listener_fd  => fileno($listener),
-            chan_registry => $self->{chan_registry},
-            chan_setup    => $chan_setup,
-            chan_stop     => $self->{chan_stop},
-            ctx_run       => $self->{ctx_run},
-            wg            => $self->{wg},
+            ready_dir     => $paths->temp_root,
+            registry_file => $registry_file,
         };
+        require Developer::Dashboard::WebSocket::Companion;
+        $self->{companion} = Developer::Dashboard::WebSocket::Companion->new;
         $self->{running} = 1;
-        go sub { _serve($cfg) };
-        $launched = 1;
-        $self->_await_setup($cfg);
+        $self->{companion}->start($cfg);
+        $self->{port} = $self->{companion}->wait_ready( $self->{setup_seconds} );
         1;
     };
     if ( !$started ) {
@@ -194,28 +186,20 @@ sub start {
         # waitgroup done itself; one that never returns holds that
         # count, the known limit). A waitgroup count added for a
         # routine that never launched is balanced here.
-        if ($launched) {
-            eval { context( cancel => $self->{ctx_run} ) };
-        }
-        elsif ($wg_added) {
-            waitgroup( done => $self->{wg} );
+        my $cleanup_error;
+        if ( $self->{companion} ) {
+            eval { $self->{companion}->stop; 1 } or $cleanup_error = $@ || 'unknown companion cleanup error';
         }
         $self->{running} = 0;
-        if ( $self->{listener} ) {
-            # The shutdown matters, not just the close: the
-            # serving routine's interpreter was cloned at go time
-            # and holds a duplicate of this descriptor, so closing
-            # this handle alone leaves the socket bound and
-            # accepting for as long as that routine lives - the
-            # exact state this cleanup exists to prevent.
-            # shutdown acts on the socket itself, for every
-            # descriptor that refers to it.
-            eval { shutdown( $self->{listener}, 2 ) };
-            close $self->{listener};
-            $self->{listener} = undef;
-        }
         $self->{port}         = undef;
         $self->{producer_map} = {};
+        if ( defined $self->{registry_file} && -e $self->{registry_file} ) {
+            unlink $self->{registry_file}
+              or $cleanup_error ||= "cannot remove WebSocket registry file: $!\n";
+        }
+        delete $self->{registry_file};
+        $error .= "WebSocket startup cleanup also failed: $cleanup_error"
+          if defined $cleanup_error && $cleanup_error ne '';
         die $error;
     }
     return 1;
@@ -232,25 +216,10 @@ sub start {
 # Output: true value.
 sub _await_setup {
     my ( $self, $cfg ) = @_;
-    my $deadline = Time::HiRes::time() + $self->{setup_seconds};
-    while (1) {
-        my $outcome;
-        my $which = choose(
-            { receive => $cfg->{chan_setup}, into => \$outcome },
-            { default => 1 },
-        );
-        if ( $which >= 0 ) {
-            return 1 if ref $outcome eq 'ARRAY' && $outcome->[0] eq 'ok';
-            my $error = ref $outcome eq 'ARRAY' && defined $outcome->[1]
-              ? $outcome->[1]
-              : 'unknown error';
-            $error .= "\n" if $error !~ /\n\z/;
-            die $error;
-        }
-        die "websocket serving setup did not complete within $self->{setup_seconds} seconds\n"
-          if Time::HiRes::time() >= $deadline;
-        Time::HiRes::sleep(0.005);
-    }
+    die "WebSocket companion is not available for setup wait\n"
+      if !$self->{companion};
+    $self->{port} = $self->{companion}->wait_ready( $self->{setup_seconds} );
+    return 1;
 }
 
 # stop()
@@ -272,30 +241,25 @@ sub stop {
     my ($self) = @_;
     die $self->{stop_error} if !$self->{running} && $self->{stop_error};
     return 1 if !$self->{running};
-    context( cancel => $self->{ctx_run} );
-    waitgroup( wait => $self->{wg} );
+    my $stopped = eval { $self->{companion}->stop };
+    my $stop_error = $@;
+    $self->_drain_registry if defined $self->{registry_file} && -e $self->{registry_file};
     $self->{running} = 0;
-    my @failures;
-    while ( $self->{chan_stop} ) {
-        my $failure;
-        my $which = choose(
-            { receive => $self->{chan_stop}, into => \$failure },
-            { default => 1 },
-        );
-        last if $which < 0;
-        push @failures, $failure if defined $failure && $failure ne '';
-    }
-    if ( $self->{listener} ) {
-        push @failures, "the websocket listener did not close: $!"
-          if !close $self->{listener};
-        $self->{listener} = undef;
-    }
-    if (@failures) {
-        $self->{stop_error} =
-          "websocket server did not stop cleanly; record retained: "
-          . join( '; ', @failures ) . "\n";
+    $self->{listener} = undef;
+    if ( !$stopped ) {
+        $self->{stop_error} = $stop_error || "WebSocket companion did not stop cleanly\n";
+        if ( defined $self->{registry_file} && -e $self->{registry_file} ) {
+            unlink $self->{registry_file}
+              or $self->{stop_error} .= "cannot remove WebSocket registry file: $!\n";
+        }
+        delete $self->{registry_file};
         die $self->{stop_error};
     }
+    if ( defined $self->{registry_file} && -e $self->{registry_file} ) {
+        unlink $self->{registry_file}
+          or die "cannot remove WebSocket registry file: $!\n";
+    }
+    delete $self->{registry_file};
     $self->{producer_map} = {};
     return 1;
 }
@@ -312,8 +276,9 @@ sub stop {
 # Output: nothing.
 sub _report_stop_failure {
     my ( $cfg, $failure ) = @_;
-    return if !$cfg->{chan_stop};
     chomp $failure;
+    $cfg->{stop_failure} ||= $failure;
+    return if !$cfg->{chan_stop};
     choose( { send => [ $cfg->{chan_stop}, $failure ] }, { default => 1 } );
     return;
 }
@@ -324,6 +289,23 @@ sub _report_stop_failure {
 sub port {
     my ($self) = @_;
     return $self->{port};
+}
+
+# _run_companion($cfg)
+# Runs the WebSocket supervisor in its dedicated companion process.
+# Input: decoded startup configuration with reconstructed PathRegistry and
+# private control/readiness paths. Output: nothing; the routine returns only
+# after EOF-driven listener and producer teardown.
+sub _run_companion {
+    my ($cfg) = @_;
+    die "WebSocket companion configuration must be a hash reference\n"
+      if ref $cfg ne 'HASH';
+    die "WebSocket companion paths must be a PathRegistry object\n"
+      if !ref $cfg->{paths} || !$cfg->{paths}->isa('Developer::Dashboard::PathRegistry');
+    die "WebSocket companion readiness file is required\n"
+      if !defined $cfg->{ready_file} || ref $cfg->{ready_file};
+    _serve($cfg);
+    return;
 }
 
 # producer_count($identity?)
@@ -367,6 +349,20 @@ sub producer_count {
 # Output: nothing.
 sub _drain_registry {
     my ($self) = @_;
+    if ( $self->{running} && defined $self->{registry_file} && -e $self->{registry_file} ) {
+        open my $fh, '<:raw', $self->{registry_file}
+          or die "cannot read WebSocket producer registry: $!\n";
+        my %current;
+        while ( my $line = <$fh> ) {
+            die "WebSocket producer registry contains an invalid identity record\n"
+              if $line !~ /\A(?:[0-9a-f]{2})+\n\z/;
+            my $bytes = pack 'H*', substr( $line, 0, -1 );
+            $current{ Encode::decode( 'UTF-8', $bytes, Encode::FB_DEFAULT() ) } = 1;
+        }
+        close $fh or die "cannot close WebSocket producer registry: $!\n";
+        $self->{producer_map} = \%current;
+        return;
+    }
     while (1) {
         my $snapshot;
         my $which = choose(
@@ -932,7 +928,9 @@ sub _serve {
             my $err = $@ || 'unknown error';
             chomp $err;
             if ($first) {
-                channel( send => $cfg->{chan_setup}, [ 'failed', $err ] );
+                Developer::Dashboard::WebSocket::Companion::publish_ready(
+                    $cfg->{ready_file}, { ok => 0, error => $err } )
+                  if $cfg->{ready_file};
                 last;
             }
             $setup_failures++;
@@ -954,7 +952,9 @@ sub _serve {
             last;
         }
         if ($first) {
-            channel( send => $cfg->{chan_setup}, ['ok'] );
+            Developer::Dashboard::WebSocket::Companion::publish_ready(
+                $cfg->{ready_file}, { ok => 1, port => $state->{listener}->sockport } )
+              if $cfg->{ready_file};
             $first = 0;
         }
         my $finished = eval { _serve_loop( $cfg, $state ); 1 };
@@ -1084,8 +1084,21 @@ sub _serve_setup {
     # that as this generation's exit (see _serve).
     return undef
       if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
-    my $listener    = IO::Socket::INET->new_from_fd( $cfg->{listener_fd}, 'r+' )
-      or die "Unable to adopt the websocket listener: $!\n";
+    my $listener;
+    if ( defined $cfg->{listener_fd} ) {
+        $listener = IO::Socket::INET->new_from_fd( $cfg->{listener_fd}, 'r+' )
+          or die "Unable to adopt the websocket listener: $!\n";
+    }
+    else {
+        $listener = IO::Socket::INET->new(
+            LocalAddr => $cfg->{host},
+            LocalPort => $cfg->{port},
+            Listen    => 32,
+            Proto     => 'tcp',
+            ReuseAddr => 1,
+        ) or die "Unable to bind the websocket listener on $cfg->{host}:$cfg->{port}: $!\n";
+    }
+    $cfg->{port} = $listener->sockport;
     $listener->blocking(0);
 
     return {
@@ -1128,6 +1141,7 @@ sub _serve_loop {
     my $listener   = $state->{listener};
 
     while (1) {
+        last if $cfg->{control_pipe} && stdin_eof();
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         last if -e $state->{force_exit};
 
@@ -1199,11 +1213,14 @@ sub _serve_loop {
     # the teardown refused, threw or left anyone standing, the
     # record stands as it was and nothing publishes it away;
     # stop() dies over the channel's verdict beside it.
-    if ( !@failures ) {
+    if ( !@failures && !$cfg->{stop_failure} ) {
         $state->{producers} = {};
         $state->{dying}     = [];
         _publish_registry( $cfg, $state );
     }
+    die "websocket companion teardown failed: "
+      . ( $cfg->{stop_failure} || join( '; ', @failures ) ) . "\n"
+      if $cfg->{stop_failure} || @failures;
     return;
 }
 
@@ -4395,6 +4412,24 @@ sub _publish_registry {
     # _spawn_bytes leaves an unflagged key as it stands, so no
     # byte identity is ever encoded twice.
     my $snapshot = { map { _spawn_bytes($_) => 1 } keys %{ $state->{producers} } };
+    if ( defined $cfg->{registry_file} ) {
+        my $contents = join q{}, map { unpack( 'H*', $_ ) . "\n" } keys %{$snapshot};
+        my ( $fh, $temporary ) = tempfile(
+            'dd-ws-registry-update-XXXXXXXX',
+            DIR    => dirname( $cfg->{registry_file} ),
+            UNLINK => 0,
+        );
+        print {$fh} $contents
+          or die "cannot write WebSocket producer registry: $!\n";
+        close $fh or die "cannot close WebSocket producer registry update: $!\n";
+        if ( is_windows() && -e $cfg->{registry_file} ) {
+            unlink $cfg->{registry_file}
+              or die "cannot replace WebSocket producer registry: $!\n";
+        }
+        rename $temporary, $cfg->{registry_file}
+          or die "cannot publish WebSocket producer registry: $!\n";
+        return 1;
+    }
     my $which = choose( { send => [ $cfg->{chan_registry}, $snapshot ] }, { default => 1 } );
     return $which == 0;
 }
