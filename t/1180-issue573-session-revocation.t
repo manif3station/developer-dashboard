@@ -3295,22 +3295,28 @@ SEAM
             ok( !$login_ok || ( $login_result[0] || 0 ) != 302,
                 '(25) login never falls through a layer discovery cannot judge to the deeper password' )
               or diag( "login " . ( $login_result[0] || 0 ) . ", crash: $login_crash" );
+            my $rev_mark = length $seam_notes->();
             my ( $rev_out, $rev_exit ) = $seamed->( '', '', sub {
                 return run_d2_cmd( 'auth', 'revoke-sessions', 'disc_user' );
             }, $layer_dir );
+            my $rev_notes = $notes_since->($rev_mark);
             ok( $rev_exit != 0 && $rev_out =~ /[A-Za-z]/,
                 '(25) a revoke beside an unjudgeable discovered layer is loud, never exit 0 certifying a shadow it never saw' )
               or diag("exit $rev_exit, output: $rev_out");
+            ok( $rev_notes =~ /\Qrefused stat $layer_dir\E/,
+                'premise: the named revoke child saw the exact refused layer stat' )
+              or diag("named revoke seam notes: $rev_notes");
+            my $all_mark = length $seam_notes->();
             my ( $all_out, $all_exit ) = $seamed->( '', '', sub {
                 return run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
             }, $layer_dir );
+            my $all_notes = $notes_since->($all_mark);
             ok( $all_exit != 0 && $all_out =~ /[A-Za-z]/,
                 '(25) --all beside an unjudgeable discovered layer is loud likewise' )
               or diag("exit $all_exit, output: $all_out");
-            my $notes = $seam_notes->();
-            ok( $notes =~ /\Qrefused stat $layer_dir\E/,
-                'premise: the native CLI child saw the exact refused layer stat' )
-              or diag("seam notes: $notes");
+            ok( $all_notes =~ /\Qrefused stat $layer_dir\E/,
+                'premise: the --all child saw the exact refused layer stat' )
+              or diag("--all seam notes: $all_notes");
         }
         is( ordinary( $rt, $proj_cookie ), 200,
             '(25) guard: the shadow was really at risk - restored, the project session stands, which is why the loudness was owed' );
