@@ -2206,8 +2206,16 @@ sub _tick_liveness {
 # Output: boolean.
 sub _client_session_stands {
     my ( $state, $client ) = @_;
-    my $session = $state->{sessions}->from_cookie( $client->{cookie},
-        remote_addr => $client->{peer} );
+    my $session = eval {
+        $state->{sessions}->from_cookie( $client->{cookie},
+            remote_addr => $client->{peer} );
+    };
+    if ($@) {
+        my $error = $@;
+        $error =~ s/[\r\n]+/ /g;
+        warn "WebSocket session recheck failed; closing the affected connection: $error\n";
+        return 0;
+    }
     return 0 if !$session;
     return $state->{auth}->session_stands($session) ? 1 : 0;
 }
@@ -2224,8 +2232,8 @@ sub _client_session_stands {
 # or appending a second refusal after the close. Where delivered, the bridge
 # takes the ordinary subscription-refusal
 # road. No command output is queued after the refusal.
-# Input: configuration, serving state, client record, and optional remaining
-#        seconds in the revocation-close budget.
+# Input: configuration, serving state, client record, and an optional remaining
+#        budget in seconds or absolute monotonic deadline.
 # Output: nothing.
 sub _drop_revoked_client {
     my ( $cfg, $state, $client, $remaining_bound ) = @_;
@@ -2236,7 +2244,10 @@ sub _drop_revoked_client {
         # disconnect. Revocation only shortens its deadline, never extends
         # an earlier close budget or restarts the queued frame.
         my $now = _monotonic_now();
-        my $drain_bound = defined $remaining_bound ? $remaining_bound : 9;
+        my $remaining_drain = ref($remaining_bound) eq 'HASH'
+          ? $remaining_bound->{deadline} - $now
+          : $remaining_bound;
+        my $drain_bound = defined $remaining_drain ? $remaining_drain : 9;
         $drain_bound = 0 if $drain_bound < 0;
         my $liveness_bound = ( $state->{cfg} || {} )->{liveness_seconds};
         $drain_bound = $liveness_bound
@@ -2266,7 +2277,11 @@ sub _drop_revoked_client {
     # its actual delay. A direct send check uses the full 9-second drain
     # budget because it detects revocation synchronously. A shorter configured
     # liveness interval still wins; it never expands the security deadline.
-    my $drain_bound = defined $remaining_bound ? $remaining_bound : 9;
+    my $now = _monotonic_now();
+    my $remaining_drain = ref($remaining_bound) eq 'HASH'
+      ? $remaining_bound->{deadline} - $now
+      : $remaining_bound;
+    my $drain_bound = defined $remaining_drain ? $remaining_drain : 9;
     if ( $drain_bound <= 0 ) {
         _drop_client( $cfg, $state, $client );
         return;
@@ -2279,7 +2294,7 @@ sub _drop_revoked_client {
         ( $close_code, $close_reason, $server_priority ) = ( 4002, 'd2-overflow', 1 );
     }
     _begin_draining_close( $state, $client, $close_code, $close_reason,
-        $drain_bound, _monotonic_now(), $server_priority );
+        $drain_bound, $now, $server_priority );
     _flush_client( $state, $client );
     return;
 }
@@ -2301,9 +2316,7 @@ sub _sweep_session_bound {
     my $previous_sweep = $state->{session_sweep_at} // 0;
     return if $now - $previous_sweep < 1;
     $state->{session_sweep_at} = $now;
-    my $sweep_delay = $previous_sweep > 0 ? $now - $previous_sweep : 0;
-    $sweep_delay = 0 if $sweep_delay < 0;
-    my $remaining_bound = 10 - $sweep_delay;
+    my $revocation_deadline = $previous_sweep > 0 ? $previous_sweep + 10 : $now + 10;
     # A snapshot list, never the hash itself: dropping a client deletes
     # its entry, and mutating a hash while iterating it can skip or
     # revisit entries - a revoked connection left standing by the sweep
@@ -2312,7 +2325,7 @@ sub _sweep_session_bound {
     for my $client (@clients) {
         next if !$client->{session_bound};
         next if _client_session_stands( $state, $client );
-        _drop_revoked_client( $cfg, $state, $client, $remaining_bound );
+        _drop_revoked_client( $cfg, $state, $client, { deadline => $revocation_deadline } );
     }
     return;
 }

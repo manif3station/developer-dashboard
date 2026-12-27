@@ -532,8 +532,8 @@ reused. See
 ## Session
 
 A helper session is file-backed, bound to the originating remote address,
-and expires automatically; logging out removes both the session and that
-helper account. Operators can inspect standing sessions with
+and expires automatically; logging out ends only the presented session and
+keeps the helper account and other sessions. Operators can inspect standing sessions with
 `d2 auth list-sessions` and revoke them without removing the account with
 `d2 auth revoke-sessions <username>` or `d2 auth revoke-sessions --all`.
 The listing exposes only an eight-character id prefix. If revocation reports

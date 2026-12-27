@@ -92,7 +92,8 @@ jobs:
           $env:EXPATLIBPATH = $expatLibrary
           $currentPerl5Lib = $env:PERL5LIB
           $env:PERL5LIB = if ($currentPerl5Lib) { "$sitePerlLib;$currentPerl5Lib" } else { $sitePerlLib }
-          $env:PERL5OPT = '-MSocket'
+          $currentPerl5Opt = $env:PERL5OPT
+          $env:PERL5OPT = if ($currentPerl5Opt) { "-I$sitePerlLib $currentPerl5Opt" } else { "-I$sitePerlLib" }
           "EXPATINCPATH=$expatInclude" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "EXPATLIBPATH=$expatLibrary" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "PERL5LIB=$env:PERL5LIB" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -101,6 +102,8 @@ jobs:
           Write-Host "Native compiler: $((Get-Command gcc).Source)"
           cpanm --verbose --installdeps --notest .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          perl -MSocket -e 'print "$Socket::VERSION $INC{q{Socket.pm}}`n"; exit($Socket::VERSION < 2.041 ? 1 : 0)'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows focused tests require the installed Strawberry Socket 2.041 or newer from site lib' }
           if (!(Test-Path (Join-Path $sitePerlLib 'auto\Socket\Socket.xs.dll'))) {
             throw "Strawberry Perl Socket XS missing: $sitePerlLib\auto\Socket\Socket.xs.dll"
           }

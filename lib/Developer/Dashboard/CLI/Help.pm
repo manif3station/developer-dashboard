@@ -241,7 +241,7 @@ my %COMMANDS = (
 my %ACTION_ORDER = (
     action              => [qw(run)],
     api                 => [qw(ls add rm)],
-    auth                => [qw(add-user list-users remove-user)],
+    auth                => [qw(add-user list-users list-sessions remove-user revoke-sessions)],
     collector           => [qw(write-result status list job output inspect log run start stop restart)],
     config              => [qw(init show)],
     docker              => [qw(compose list enable disable development)],
@@ -430,13 +430,13 @@ sub help_request {
         my @path = _leading_action_path(\@before);
         return _help_path( _canonical_command($command), \@path );
     }
-    return () if defined $separator_index;
     return () if !@args;
     if ( $args[0] eq 'help' ) {
         my @after_help = @args[ 1 .. $#args ];
         my @path = _leading_action_path(\@after_help);
         return _help_path( _canonical_command($command), \@path );
     }
+    return () if defined $separator_index;
     return () if $args[-1] ne 'help';
     return () if _delegated_cli_owns_help( _canonical_command($command), \@args, $#args );
     my @before = @args[ 0 .. $#args - 1 ];

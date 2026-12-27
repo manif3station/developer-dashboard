@@ -681,6 +681,7 @@ BEGIN {
 
 use Capture::Tiny qw(capture);
 use Config ();
+use Cwd qw(abs_path);
 use Digest::SHA qw(sha256_hex);
 use File::Basename qw(dirname);
 use File::Path qw(make_path);
@@ -700,6 +701,7 @@ use lib File::Spec->catdir( $Bin, 'lib' );
 
 use Developer::Dashboard::ActionRunner;
 use Developer::Dashboard::Auth;
+use Developer::Dashboard::CLI::Help ();
 use Developer::Dashboard::Config;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::IndicatorStore;
@@ -713,6 +715,7 @@ use Developer::Dashboard::WebSocket ();
 use Local::WebSocketProbe;
 
 my $REPO = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+my $SOURCE_CHECKOUT = -e File::Spec->catfile( $REPO, '.git' );
 my $JSON = JSON::XS->new->allow_nonref->canonical;
 
 # Child processes this file causes - the saved Ajax handler
@@ -737,6 +740,157 @@ my $WS_BOUND    = 10;
 {
     package Local::Issue573::RevokedSessionStore;
     sub from_cookie { return; }
+}
+
+{
+    package Local::Issue573::ThrowingSessionStore;
+    sub from_cookie {
+        my ($self) = @_;
+        $self->{calls}++;
+        die "stored expiry cannot be parsed\n";
+    }
+}
+
+{
+    package Local::Issue573::SlowSessionStore;
+    sub from_cookie {
+        my ($self) = @_;
+        ${ $self->{clock} } += $self->{delay};
+        return;
+    }
+}
+
+{
+    package Local::Issue573::AliasPathRegistry;
+    sub users_roots { return @{ $_[0]->{roots} } }
+}
+
+{
+    my @actions = Developer::Dashboard::CLI::Help::actions_for('auth');
+    ok( ( grep { $_ eq 'list-sessions' } @actions )
+          && ( grep { $_ eq 'revoke-sessions' } @actions ),
+        '(7) auth action inventory includes both session commands' );
+    my @help_request = Developer::Dashboard::CLI::Help::help_request(
+        command => 'auth', args => [ 'help', '--' ],
+    );
+    is_deeply( \@help_request, [ 'auth', undef ],
+        'auth help before the separator remains a help request' );
+}
+
+{
+    my $base = tempdir( CLEANUP => 1 );
+    my $home_users = File::Spec->catdir( $base, 'home', 'config', 'auth', 'users' );
+    my $project_users = File::Spec->catdir( $base, 'project', 'config', 'auth', 'users' );
+    my $paths = bless {
+        roots => [ $home_users, $project_users, $home_users ],
+    }, 'Local::Issue573::AliasPathRegistry';
+    my $auth = bless { paths => $paths }, 'Developer::Dashboard::Auth';
+    my @candidates = $auth->_user_file_candidates('overlay_user');
+    is( scalar @candidates, 2,
+        'overlay alias keeps one effective account path per physical root' );
+    my @lock_roots;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Auth::_try_account_lock = sub {
+            push @lock_roots, $_[1];
+            return 'lock-held';
+        };
+        $auth->_account_write_locks( \@candidates );
+    }
+    is( $lock_roots[0], $home_users,
+        'overlay alias selects the true home-end lock root from the undiscarded root order' );
+}
+
+{
+    my $auth = bless {}, 'Developer::Dashboard::Auth';
+    my $session = {
+        username      => 'strict_reader',
+        session_epoch => 'epoch-for-strict-reader',
+    };
+    my $read_count = 0;
+    no warnings 'redefine';
+    local *Developer::Dashboard::Auth::get_user = sub {
+        $read_count++;
+        die "account record became unreadable\n";
+    };
+    my $ok = eval { $auth->session_stands( $session, strict => 1 ); 1 };
+    ok( !$ok && $@ =~ /account record became unreadable/,
+        'list-sessions strict standing checks expose an account read failure' );
+}
+
+{
+    my @clients;
+    my @files;
+    for my $index ( 1 .. 2 ) {
+        my ( $fh, $path ) = tempfile();
+        push @files, $path;
+        push @clients, {
+            fd                       => 573100 + $index,
+            sock                     => $fh,
+            phase                    => 'open',
+            session_bound            => 1,
+            session_bound_identity   => "ws:malformed-expiry-$index",
+            cookie                   => "dashboard_session=malformed-expiry-$index",
+            peer                     => '203.0.113.5',
+            subs                     => {},
+            out                      => '',
+        };
+    }
+    my $store = bless { calls => 0 }, 'Local::Issue573::ThrowingSessionStore';
+    my $state = {
+        clients => { map { $_->{fd} => $_ } @clients },
+        sessions => $store,
+        auth => bless( {}, 'Local::Issue573::RevokedAuth' ),
+        session_sweep_at => 90,
+        producers => {},
+        cfg => { liveness_seconds => 45 },
+    };
+    my $now = 91;
+    my @warnings;
+    my $sweep = Developer::Dashboard::WebSocket->can('_sweep_session_bound');
+    {
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        local *Developer::Dashboard::WebSocket::_monotonic_now = sub { return $now };
+        my $completed = eval { $sweep->( {}, $state ); 1 };
+        ok( $completed && $store->{calls} == 2
+              && !( grep { ( $_->{phase} // '' ) ne 'draining' } @clients )
+              && @warnings == 2,
+            'malformed stored expiry fails closed for every client in the same WebSocket sweep' );
+    }
+    close $_->{sock} for @clients;
+    unlink $_ for grep { -e $_ } @files;
+}
+
+{
+    my ( $fh, $path ) = tempfile();
+    my $now = 101;
+    my $client = {
+        fd                     => 573120,
+        sock                   => $fh,
+        phase                  => 'open',
+        session_bound          => 1,
+        session_bound_identity => 'ws:slow-revocation-lookup',
+        cookie                 => 'dashboard_session=slow-revocation-lookup',
+        peer                   => '203.0.113.5',
+        subs                   => {},
+        out                    => '',
+    };
+    my $state = {
+        clients => { $client->{fd} => $client },
+        sessions => bless( { clock => \$now, delay => 3 }, 'Local::Issue573::SlowSessionStore' ),
+        session_sweep_at => 100,
+        producers => {},
+        cfg => { liveness_seconds => 45 },
+    };
+    my $sweep = Developer::Dashboard::WebSocket->can('_sweep_session_bound');
+    {
+        local *Developer::Dashboard::WebSocket::_monotonic_now = sub { return $now };
+        $sweep->( {}, $state ) if $sweep;
+    }
+    ok( $sweep && $client->{phase} eq 'draining' && $client->{drain_deadline} <= 110,
+        'session lookup time does not extend the absolute ten-second revocation deadline' );
+    close $fh if defined fileno $fh;
+    unlink $path if -e $path;
 }
 
 {
@@ -2530,7 +2684,9 @@ SEAM
         chdir $inner or die "Unable to enter the nested project: $!";
         my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
         my $warm = $paths->current_project_root;
-        ok( defined $warm && File::Spec->canonpath($warm) eq File::Spec->canonpath($outer),
+        my $warm_identity  = defined $warm ? abs_path($warm) : undef;
+        my $outer_identity = abs_path($outer);
+        ok( defined $warm_identity && defined $outer_identity && $warm_identity eq $outer_identity,
             'premise: the path registry caches the outer project before an inner marker appears' );
         my $inner_git = File::Spec->catdir( $inner, '.git' );
         $make_loop->($inner_git) or die "Unable to stage the inner project marker loop: $!";
@@ -2541,6 +2697,30 @@ SEAM
             '(25) bulk root fallback refreshes the project boundary and cannot revoke the cached outer project' )
           or diag( 'failure: ' . ( $failure // '' ) . '; roots: ' . join( ', ', @{$reachable} ) );
         chdir $REPO or die "Unable to return to repository after project-cache test: $!";
+    }
+    {
+        my $base = tempdir( CLEANUP => 1 );
+        my $home = File::Spec->catdir( $base, 'home-fresh-573' );
+        my $outer = File::Spec->catdir( $base, 'outer-fresh-573' );
+        my $inner = File::Spec->catdir( $outer, 'inner-fresh-573' );
+        make_path(
+            File::Spec->catdir( $home, '.developer-dashboard' ),
+            File::Spec->catdir( $outer, '.git' ),
+            $inner,
+        );
+        local $ENV{HOME} = $home;
+        chdir $inner or die "Unable to enter the fresh-discovery project: $!";
+        my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+        local $paths->{_runtime_layer_candidate_scope} = {};
+        my @warm = $paths->runtime_layers;
+        my $new_layer = File::Spec->catdir( $inner, '.developer-dashboard' );
+        make_path($new_layer);
+        my @fresh = $paths->runtime_layers( fresh => 1 );
+        my $new_layer_identity = abs_path($new_layer);
+        ok( @warm && defined $new_layer_identity
+              && grep { defined abs_path($_) && abs_path($_) eq $new_layer_identity } @fresh,
+            'fresh layer discovery bypasses the nested operation-scope directory cache' );
+        chdir $REPO or die "Unable to return to repository after fresh-discovery test: $!";
     }
     my $layer_over = sub {
         my ( $home, $proj_name ) = @_;
@@ -4087,7 +4267,6 @@ sub lan_ip {
 }
 
 for my $public_doc (
-    [ File::Spec->catfile( $REPO, 'README.md' ), 'README' ],
     [ File::Spec->catfile( $REPO, 'lib', 'Developer', 'Dashboard.pm' ), 'module POD' ],
     [ File::Spec->catfile( $REPO, 'lib', 'Developer', 'Dashboard', 'CLI', 'Ask.pm' ), 'Ask onboarding POD' ],
 ) {
@@ -4103,10 +4282,40 @@ for my $public_doc (
         "$name documents revocation and presented-session logout" );
 }
 
-for my $wiki_doc (
-    [ File::Spec->catfile( $REPO, 'docs', 'wiki', 'HTTP-API.md' ), 'HTTP API Wiki' ],
-    [ File::Spec->catfile( $REPO, 'docs', 'wiki', 'All-Functionality.md' ), 'functionality Wiki' ],
-) {
+SKIP: {
+    skip 'README is a source checkout document and is not shipped in the release archive', 1
+      if !$SOURCE_CHECKOUT;
+    my $path = File::Spec->catfile( $REPO, 'README.md' );
+    open my $doc_fh, '<:raw', $path or die "Unable to read $path: $!";
+    local $/;
+    my $content = <$doc_fh>;
+    close $doc_fh or die "Unable to close $path: $!";
+    $content =~ s/\s+/ /g;
+    ok( $content =~ /Logging out ends only the presented session and keeps the helper account\./
+          && $content =~ /Rotating the helper password or removing the account invalidates its issued sessions\./
+          && index( $content, 'Logging out removes both the helper session and that helper account.' ) < 0,
+        'README documents revocation and presented-session logout' );
+}
+
+SKIP: {
+    my @wiki_docs = (
+        [ File::Spec->catfile( $REPO, 'docs', 'wiki', 'HTTP-API.md' ), 'HTTP API Wiki' ],
+        [ File::Spec->catfile( $REPO, 'docs', 'wiki', 'All-Functionality.md' ), 'functionality Wiki' ],
+        [ File::Spec->catfile( $REPO, 'docs', 'wiki', 'Setup.md' ), 'Setup Wiki' ],
+        [ File::Spec->catfile( $REPO, 'docs', 'wiki', 'Dictionary.md' ), 'Dictionary Wiki' ],
+    );
+    skip 'Wiki sources are not shipped in the release archive', 5
+      if !-d File::Spec->catdir( $REPO, 'docs', 'wiki' );
+    my $coverage_path = File::Spec->catfile( $REPO, 'docs', 'coverage', 'routes-features.md' );
+    open my $coverage_fh, '<:raw', $coverage_path
+      or die "Unable to read $coverage_path: $!";
+    local $/;
+    my $coverage = <$coverage_fh>;
+    close $coverage_fh or die "Unable to close $coverage_path: $!";
+    $coverage =~ s/\s+/ /g;
+    ok( $coverage =~ m{\| 2 \| GET, HEAD \| `/logout` \| Pre-authentication, direct Dancer route; ends only the presented session, keeps the helper account and other sessions; a refused deletion returns 500; Origin wins over Referer\.},
+        'route coverage documents presented-session logout and checked deletion' );
+    for my $wiki_doc (@wiki_docs) {
     my ( $path, $name ) = @{$wiki_doc};
     open my $wiki_fh, '<:raw', $path or die "Unable to read $path: $!";
     local $/;
@@ -4119,13 +4328,25 @@ for my $wiki_doc (
               && index( $content, 'Deletion results are not checked' ) < 0,
             'HTTP API Wiki documents presented-session logout and checked deletion' );
     }
-    else {
+    elsif ( $name eq 'functionality Wiki' ) {
         ok( $content =~ /\| Helper sessions \|.*?logout ends only the presented session and keeps the account; password rotation and account removal revoke issued sessions/s
               && $content =~ /\| Logout \|.*?ends only the presented session, keeps the helper account and any other sessions.*?refused deletion returns 500/s
               && $content =~ /\| Password rotation \|.*?invalidates previously issued sessions/s
               && index( $content, 'logout ends that one session and deletes the named account record' ) < 0
               && index( $content, '/logout deletes the helper session and account' ) < 0,
             'functionality Wiki documents revocation and presented-session logout' );
+    }
+    elsif ( $name eq 'Setup Wiki' ) {
+        ok( $content =~ /d2 auth remove-user` removes the account record and revokes its issued sessions\./
+              && $content =~ /Logging out ends only the presented session and keeps the helper account and its other sessions\./
+              && index( $content, 'Logging out ends that one session and deletes the account record named by it' ) < 0,
+            'Setup Wiki documents account-preserving logout and account-removal revocation' );
+    }
+    else {
+        ok( $content =~ /logging out ends only the presented session and keeps the helper account and other sessions\./
+              && index( $content, 'logging out removes both the session and that helper account' ) < 0,
+            'Dictionary Wiki documents account-preserving logout' );
+    }
     }
 }
 

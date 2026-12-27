@@ -1007,7 +1007,7 @@ elsif ( $cmd eq 'auth' ) {
             my $account = eval { $auth->get_user($username) };
             die "The account record for $username is corrupt or unreadable: the session listing would be incomplete\n"
               if $@;
-            next if ref($account) ne 'HASH' || !$auth->session_stands($session);
+            next if ref($account) ne 'HASH' || !$auth->session_stands( $session, strict => 1 );
             push @standing_sessions,
               {
                 username          => $username,

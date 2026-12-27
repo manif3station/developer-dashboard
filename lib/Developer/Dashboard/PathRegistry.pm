@@ -330,11 +330,10 @@ sub _existing_layer_dirs_for {
     my ( $self, $parent, %args ) = @_;
     die "Runtime layer parent path is required\n"
       if !defined $parent || ref($parent) || $parent eq '';
-    # Issue 573: a strict scan reads and writes no scope snapshot. The
-    # snapshot a tolerant scan earlier in the same request left behind
-    # omits exactly the layer it could not judge, so reusing it would
-    # hand auth the bypass the strict scan exists to close.
-    my $scope = $args{strict} ? undef : $self->{_runtime_layer_candidate_scope};
+    # Issue 573: strict and fresh scans read and write no scope snapshot.
+    # A tolerant scan earlier in this operation may omit an unjudgeable
+    # layer, and a fresh scan must see layers created after that snapshot.
+    my $scope = ( $args{strict} || $args{fresh} ) ? undef : $self->{_runtime_layer_candidate_scope};
     if ( ref($scope) eq 'HASH' ) {
         my $key = 'S' . $parent;
         my $snapshots = $scope->{existing_layer_dirs} ||= {};
@@ -441,7 +440,8 @@ sub runtime_layers {
 
     my @roots;
     my %seen;
-    my @home_layers = $self->_existing_layer_dirs_for( $self->home, strict => $args{strict} );
+    my @home_layers = $self->_existing_layer_dirs_for(
+        $self->home, strict => $args{strict}, fresh => $args{fresh} );
     @home_layers = reverse @home_layers;
     # Issue 573: a read-only resolution (the session recheck path) names
     # the home layer without ensuring it - on Windows every ensure is an
@@ -2524,7 +2524,10 @@ sub _ancestor_runtime_layers {
     return () if $cwd eq $home;
     my %home_runtime;
     my %seen_home_runtime_path;
-    for my $runtime_path ( $self->home_runtime_path, $self->_existing_layer_dirs_for( $home, strict => $args{strict} ) ) {
+    for my $runtime_path (
+        $self->home_runtime_path,
+        $self->_existing_layer_dirs_for( $home, strict => $args{strict}, fresh => $args{fresh} )
+      ) {
         next if $seen_home_runtime_path{$runtime_path}++;
         $home_runtime{ _identity_comparison_key( $self->_path_identity($runtime_path) ) } = 1;
     }
@@ -2577,7 +2580,9 @@ sub _ancestor_runtime_layers {
         # MSWin32 only) and extended-length UNC stays unjudged,
         # falling through as before.
         last if !Developer::Dashboard::PathIdentity::_ancestor_walk_examinable($dir);
-        for my $candidate ( $self->_existing_layer_dirs_for( $dir, strict => $args{strict} ) ) {
+        for my $candidate (
+            $self->_existing_layer_dirs_for( $dir, strict => $args{strict}, fresh => $args{fresh} )
+          ) {
             next if $home_runtime{ _identity_comparison_key( $self->_path_identity($candidate) ) };
             my $visible_candidate = $self->_display_path($candidate);
             unshift @layers, $visible_candidate;

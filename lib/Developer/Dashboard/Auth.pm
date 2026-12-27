@@ -430,11 +430,11 @@ sub _account_write_locks {
         push @copies, $copy;
     }
     return ( [], \@copies, [], undef ) if !@{$candidates};
-    # The home end is the last candidate as discovered, never the
-    # last left after deduplication: an overlay naming the home
-    # layer itself deduplicates the home copy to the front, and
-    # the lock must still stand where it always stood.
-    my $home_root = dirname( $candidates->[-1] );
+    # The home end is the deepest configured users root, even when an
+    # overlay aliases that root earlier and candidate deduplication removes
+    # its later spelling. The lock must stay at the same home-end seat.
+    my @roots = $self->{paths}->users_roots( read_only => 1 );
+    my $home_root = @roots ? $roots[-1] : dirname( $candidates->[-1] );
     my $home_root_identity = _account_path_identity($home_root);
     my $home_lock = $self->_try_account_lock($home_root);
     if ( ref $home_lock ne 'HASH' ) {
@@ -991,19 +991,24 @@ sub _ensure_session_epoch {
 # part of it, the filename governs, cell 81 - a
 # legacy session without an epoch, a removed account, a rotated or reissued
 # username, a revoked user and an unreadable record all read the same: the
-# session does not stand. Never dies, so a corrupt record is an invalid
-# session and never an exception out of a request.
-# Input: session hash reference or anything else.
+# session does not stand. It never dies on request checks; strict operator
+# listings expose an unreadable account instead of silently omitting a row.
+# Input: session hash reference or anything else, optional strict boolean.
 # Output: boolean.
 sub session_stands {
-    my ( $self, $session ) = @_;
+    my ( $self, $session, %args ) = @_;
     return 0 if ref($session) ne 'HASH';
     my $username = $session->{username};
     my $epoch    = $session->{session_epoch};
     return 0 if !defined $username || ref $username || $username eq '';
     return 0 if !defined $epoch    || ref $epoch    || $epoch eq '';
     my $user = eval { $self->get_user($username) };
-    return 0 if $@ || ref($user) ne 'HASH';
+    if ( $@ ) {
+        my $error = $@;
+        die "Unable to check whether the session account stands: $error" if $args{strict};
+        return 0;
+    }
+    return 0 if ref($user) ne 'HASH';
     my $standing = $user->{session_epoch};
     return 0 if !_valid_session_epoch($standing);
     return _secure_compare( $epoch, $standing );
@@ -1033,7 +1038,13 @@ sub revoke_sessions {
     my @failures;
     # Issue 573: the bulk seat may hand in the reachable roots it
     # discovered best effort; a named revoke discovers strict, as always.
-    my @candidates = $self->_user_file_candidates( $username, $args{roots} );
+    my @candidate_paths = $self->_user_file_candidates( $username, $args{roots} );
+    my $home_lock_root = @candidate_paths ? dirname( $candidate_paths[-1] ) : undef;
+    my ( @candidates, %seen_candidate );
+    for my $candidate (@candidate_paths) {
+        next if $seen_candidate{ _account_path_identity($candidate) }++;
+        push @candidates, $candidate;
+    }
     # Issue 573, Ryan's lock fallback: the one lock stands at the
     # home end, so a home auth directory storage cannot judge or
     # open used to abandon every reachable account in --all at the
@@ -1048,7 +1059,7 @@ sub revoke_sessions {
     my $account_lock;
     if (@candidates) {
         if ( $args{roots} ) {
-            $account_lock = eval { $self->_account_lock( dirname( $candidates[-1] ) ) };
+            $account_lock = eval { $self->_account_lock($home_lock_root) };
             if ( !$account_lock ) {
                 my $error = $@ || 'unknown lock failure';
                 chomp $error;
@@ -1058,7 +1069,7 @@ sub revoke_sessions {
             }
         }
         else {
-            $account_lock = $self->_account_lock( dirname( $candidates[-1] ) );
+            $account_lock = $self->_account_lock($home_lock_root);
         }
     }
     for my $file (@candidates) {
@@ -1621,6 +1632,9 @@ and backfilled into a legacy record at its next successful login, the login
 refused if that write fails, and copied into each session at issue; C<session_stands> judges a session against the account as it
 stands now and fails closed on a missing account or epoch or a corrupt record - the name the record was read from is its identity, the username written inside it ignored on every read and repaired by none, so a hand-edited record naming another helper, or none, logs in as its own name on its own password and never mints a session born dead - so rotation,
 removal and username reuse cut issued sessions on their next request.
+C<session_stands> fails closed for request checks; its optional C<strict>
+argument makes an unreadable account error visible to the session-listing
+command instead of silently omitting a row.
 C<revoke_sessions> cuts one user by bumping every visible layered copy of
 the account in place, each with its own fresh epoch and the password
 unchanged, so a project-context revoke cuts the inherited session at home
