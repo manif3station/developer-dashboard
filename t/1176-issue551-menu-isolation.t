@@ -3202,7 +3202,8 @@ SKIP: {
             die "fork controlled watcher: $!" if !defined $pid;
             if ( !$pid ) {
                 sleep 300;
-                exit 0;
+                require POSIX;
+                POSIX::_exit(0);
             }
             $watcher_pid = $pid;
             return $watcher_pid;

@@ -2285,6 +2285,7 @@ sub _end_own_orphan {
             }
             # A readable mismatch proves pid reuse. Do not signal
             # the stranger; continue to token-check the saved family.
+            $pid = undef if $row->{start_token} ne $token;
         }
     }
     # Recheck between note and any signal (551): identity that
