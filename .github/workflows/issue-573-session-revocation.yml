@@ -84,9 +84,6 @@ jobs:
           if (!(Test-Path (Join-Path $expatInclude 'expat.h')) -or !(Test-Path $expatLibrary)) {
             throw "Strawberry Perl Expat development files missing: $expatInclude / $expatLibrary"
           }
-          if (!(Test-Path (Join-Path $sitePerlLib 'auto\Socket\Socket.xs.dll'))) {
-            throw "Strawberry Perl Socket XS missing: $sitePerlLib\auto\Socket\Socket.xs.dll"
-          }
           if (!(Test-Path (Join-Path $strawberryTools 'gcc.exe'))) {
             throw "Strawberry Perl compiler missing: $strawberryTools\gcc.exe"
           }
@@ -104,6 +101,9 @@ jobs:
           Write-Host "Native compiler: $((Get-Command gcc).Source)"
           cpanm --verbose --installdeps --notest .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path (Join-Path $sitePerlLib 'auto\Socket\Socket.xs.dll'))) {
+            throw "Strawberry Perl Socket XS missing: $sitePerlLib\auto\Socket\Socket.xs.dll"
+          }
 
       - name: Build XS and native targets on Unix
         if: runner.os != 'Windows'
