@@ -4696,7 +4696,12 @@ for my $case (
 {
     my $r = _run( 'lateclear', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
     is( $r->{result}, 'clean', 'lateclear normal road: clear watch stays clean' );
-    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 3.5,
+    # Native macOS CI measured 3.86 seconds for these 20 clear
+    # polls; keep the same 2 second quiet window with measured
+    # platform slack, and keep the tighter bound on other legs.
+    my $lateclear_ceiling = $^O eq 'darwin' ? 4.5 : 3.5;
+    ok( $r->{finished} && defined $r->{inside}
+          && $r->{inside} < $lateclear_ceiling,
         'lateclear normal road: inside its own quiet window plus slack, no longer sleep' )
       or diag _evidence($r);
 }
