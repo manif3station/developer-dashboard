@@ -26,3 +26,6 @@ d2 exec prove -j 10 -lv t/1176-issue551-menu-isolation.t
 The test covers serving during menu failures, worker and watcher recovery,
 bounded restart behavior, payload limits, root-name collisions, shutdown
 cleanup, and the accepted native process behavior documented in Issue 551.
+The `Issue 551 native platform proof` workflow runs this pin on native Linux
+AMD64, Linux ARM64, macOS ARM64, and Windows AMD64 runners. Windows cells that
+stage POSIX-only menu shapes are reported as named skips by the test.

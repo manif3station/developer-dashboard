@@ -1064,7 +1064,9 @@ root normally uses the visible name C<D2>; when a collector takes that name,
 the root receives a collision-free internal identity that stays consistent
 across projection, wire updates, and refreshes. Collector names and icons
 remain unchanged. The menu worker uses processes and does not require Perl
-interpreter threads.
+interpreter threads. The C<Issue 551 native platform proof> workflow runs the
+ticket pin on native Linux AMD64, Linux ARM64, macOS ARM64, and Windows AMD64
+runners; Windows cells that stage POSIX-only menu shapes are named skips.
 
 =head1 RENDERED PAGE PRINTING
 
