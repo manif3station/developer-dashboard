@@ -80,8 +80,12 @@ jobs:
           $strawberryTools = Join-Path $strawberryRoot 'c\bin'
           $expatInclude = Join-Path $strawberryRoot 'c\include'
           $expatLibrary = Join-Path $strawberryRoot 'c\lib'
+          $sitePerlLib = Join-Path $strawberryRoot 'perl\site\lib'
           if (!(Test-Path (Join-Path $expatInclude 'expat.h')) -or !(Test-Path $expatLibrary)) {
             throw "Strawberry Perl Expat development files missing: $expatInclude / $expatLibrary"
+          }
+          if (!(Test-Path (Join-Path $sitePerlLib 'auto\Socket\Socket.xs.dll'))) {
+            throw "Strawberry Perl Socket XS missing: $sitePerlLib\auto\Socket\Socket.xs.dll"
           }
           if (!(Test-Path (Join-Path $strawberryTools 'gcc.exe'))) {
             throw "Strawberry Perl compiler missing: $strawberryTools\gcc.exe"
@@ -89,8 +93,13 @@ jobs:
           $env:PATH = "$strawberryTools;$env:PATH"
           $env:EXPATINCPATH = $expatInclude
           $env:EXPATLIBPATH = $expatLibrary
+          $currentPerl5Lib = $env:PERL5LIB
+          $env:PERL5LIB = if ($currentPerl5Lib) { "$sitePerlLib;$currentPerl5Lib" } else { $sitePerlLib }
+          $env:PERL5OPT = '-MSocket'
           "EXPATINCPATH=$expatInclude" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "EXPATLIBPATH=$expatLibrary" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PERL5LIB=$env:PERL5LIB" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PERL5OPT=$env:PERL5OPT" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $strawberryTools | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           Write-Host "Native compiler: $((Get-Command gcc).Source)"
           cpanm --verbose --installdeps --notest .
