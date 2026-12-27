@@ -92,11 +92,32 @@ other operating systems or architectures, so this contract keeps those proofs
 on matching hosted runners and prevents silent substitution with a full-suite
 or emulated job.
 
-=head1 USAGE
+=head1 WHY IT EXISTS
+
+Without this contract, a workflow edit could silently drop a native platform,
+stop building the XS extension, or run a different test command while still
+appearing to provide Issue 546 platform evidence. The checks make those
+delivery assumptions reviewable in the source tree.
+
+=head1 WHEN TO USE
+
+Run this test when changing the Issue 546 native workflow, its runner matrix,
+the acceptance command, or the distribution exclusions for this repository-
+only contract test. The hosted workflow itself runs the companion Issue 546
+acceptance test on each supported native runner.
+
+=head1 HOW TO USE
 
 Run the workflow-contract test from the repository root with:
 
     prove -Ilib -Iblib/lib -Iblib/arch t/1176-issue546-native-proof-workflow.t
+
+=head1 WHAT USES IT
+
+Contributors use this test to validate the workflow source before pushing a
+change. The Issue 546 GitHub Actions workflow separately runs
+C<t/1175-issue546-readonly-gate.t> on native Linux amd64, Linux ARM64, macOS
+ARM64 and Windows AMD64 runners.
 
 =head1 EXAMPLES
 
