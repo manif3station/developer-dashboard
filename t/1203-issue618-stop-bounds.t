@@ -445,9 +445,10 @@ BEGIN { _mark618('boot') }
 # any product module compiles, and only in the reap cells,
 # so no other cell rides it. POSIX maps the product's real
 # ending signal to -1 after sending the real signal. Windows
-# maps an actually reaped root to -1 only after native
-# taskkill has run; until then the real waitpid keeps the
-# root grace and fallback kill intact. In the reap shape
+# maps a reaped root, or a root native waitpid reports as
+# no longer waitable, to -1 only after taskkill completes
+# successfully; until then the real waitpid keeps the root
+# grace and fallback kill intact. In the reap shape
 # TERM alone holds POSIX waitpid at 0 through the grace and
 # only KILL turns it -1, so the grace and reap loops are
 # judged on their own lines. Every -1 is counted: a loop
@@ -521,8 +522,22 @@ BEGIN {
                     $? = -1;
                     return -1;
                 }
-                if ( $result < 0 && $main::WAIT618{native_fallback} ) {
-                    $main::WAIT618{fallback_ended} = 1;
+                if ( $result < 0 ) {
+                    if ( $main::WAIT618{native_fallback} ) {
+                        $main::WAIT618{fallback_ended} = 1;
+                    }
+                    elsif ( $main::WAIT618{helper_wait_finished}
+                        && defined $main::WAIT618{taskkill_status}
+                        && $main::WAIT618{taskkill_status} == 0 )
+                    {
+                        # Native Windows waitpid can report that an
+                        # externally terminated child is no longer
+                        # waitable instead of returning its pid. The
+                        # successful, already-reaped taskkill helper is
+                        # the evidence that this is its tree-end result.
+                        $main::WAIT618{tree_end} = 1;
+                    }
+                    $main::WAIT618{minus}++;
                 }
                 return $result;
             }
