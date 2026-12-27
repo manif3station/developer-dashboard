@@ -5304,7 +5304,7 @@ SKIP: {
 # the singleton still yields to the successor, and an own
 # dead record never latches the next contender.
 SKIP: {
-    skip 'successor record cells need POSIX', 15 if $^O eq 'MSWin32';
+    skip 'successor record cells need POSIX', 18 if $^O eq 'MSWin32';
     my $sleeper = sub {
         my ($code) = @_;
         open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" >/dev/null 2>&1 & echo $!',
@@ -5427,6 +5427,22 @@ SKIP: {
         is( _slurp($lock), "$succ $tok\n",
             'successor record: a tokenless note clears nothing' );
         kill 'KILL', $succ;
+    }
+    {    # live worker with a blank token: no cleanup is confirmed
+        my ( $dir, undef, $w, $worker ) = $stage->();
+        my $items = File::Spec->catfile( $dir, 'worker-items' );
+        $put->( $w->{worker}, "$worker \n" );
+        $put->( $w->{worker} . '.items', "$items\n" );
+        $put->( $items, "owned items\n" );
+        ok( $worker && kill( 0, $worker ),
+            'blank worker token premise: live worker has no provable identity' );
+        my $stopped = _runner( [ $^X, '-e', '1' ] )
+          ->_end_own_orphan( $w->{worker} );
+        is( $stopped, 0,
+            'blank worker token: orphan cleanup refuses an unproven live pid' );
+        ok( -e $items && -e $w->{worker} . '.items',
+            'blank worker token: diagnostic and worker items stay for retry' );
+        kill 'KILL', $worker;
     }
     {    # own dead record never latches the next contender
         my $dir  = tempdir( CLEANUP => 1 );
