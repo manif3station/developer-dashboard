@@ -15,6 +15,12 @@ architecture-specific directory through `DEVELOPER_DASHBOARD_PERL5LIB_PREPEND`
 so each fixture child keeps the module and native bootstrap together ahead of
 older core XS copies after normalisation.
 
+The POSIX background certificate-failure proof checks each candidate port for
+an existing listener and retries up to sixteen candidates. It checks both
+ports immediately before the expired-certificate start and fails visibly if
+it cannot find an unoccupied pair. This keeps an unrelated local listener
+from invalidating the proof's initial-free premise.
+
 The workflow assertions in `t/1174-issue547-wss-bridge.t` run in Git
 checkouts and fail if the workflow file is missing. Distribution archives
 omit Git metadata and `.github`, so the test names those repository-only

@@ -10,6 +10,10 @@
   copies during Perl environment normalisation. Its repository-only contract
   test skips only outside Git checkouts with no workflow file and fails in a
   checkout if the workflow file is missing.
+- The Issue 547 background TLS failure proof could select ports already owned
+  by another local process, making its initial-free premise and later
+  listener-cleanup assertions unreliable. The test now retries occupied
+  candidates with a bounded attempt count and reports exhaustion visibly.
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card

@@ -5,6 +5,10 @@ Unreleased
     for the same-step XS probe. Its workflow contract test skips only for
     distribution archives and fails in a checkout if the workflow is missing.
     The fixture child preserves the staged XS path ahead of older core copies.
+    The background WSS proof now rejects already-listening port candidates
+    before checking certificate-failure and cleanup behaviour, and reports
+    bounded port-selection exhaustion instead of proceeding on an occupied
+    port.
 
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product

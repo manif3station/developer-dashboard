@@ -204,6 +204,24 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
           && $socket_pair_index < $perl_core_index,
         'issue 547: fixture child keeps the staged Socket pair ahead of core Perl XS paths' );
 }
+{
+    my @candidates = ( 45231, 45232, 45233 );
+    my %occupied = ( 45231 => 1, 45232 => 1 );
+    is(
+        _issue547_pick_free_port(
+            sub { shift @candidates },
+            sub { $occupied{ $_[0] } ? 1 : 0 },
+        ),
+        45233,
+        'issue 547: port selection retries occupied candidates before starting a failure proof'
+    );
+    my $error = eval {
+        _issue547_pick_free_port( sub { 45234 }, sub { 1 } );
+        '';
+    };
+    like( $@, qr/could not select a free local port after 16 attempts/,
+        'issue 547: port selection reports exhaustion instead of using an occupied port' );
+}
 ok( !_issue547_should_skip_workflow_contract( 1, 0 ),
     'issue 547 workflow gate: a Git checkout cannot skip a missing workflow' );
 ok( !_issue547_should_skip_workflow_contract( 0, 1 ),
@@ -754,9 +772,47 @@ if ( !$cert_made ) {
 
 my @servers;
 
+# _issue547_pick_free_port($allocate_port, $is_listening)
+# Chooses a local port that is not already accepting connections.
+# Input: allocator and listener-check code references.
+# Output: a free positive port, or dies after 16 occupied/invalid candidates.
+sub _issue547_pick_free_port {
+    my ( $allocate_port, $is_listening ) = @_;
+    die 'issue 547 port selection requires allocator and listener callbacks'
+      if ref $allocate_port ne 'CODE' || ref $is_listening ne 'CODE';
+    for ( 1 .. 16 ) {
+        my $port = $allocate_port->();
+        next if !defined $port || $port !~ /\A\d+\z/ || $port < 1;
+        return $port if !$is_listening->($port);
+    }
+    die "issue 547 could not select a free local port after 16 attempts\n";
+}
+
+# _issue547_port_is_listening($port)
+# Checks whether a local TCP listener currently accepts connections on a port.
+# Input: positive TCP port integer.
+# Output: true when a local connection succeeds, false when the port is closed.
+sub _issue547_port_is_listening {
+    my ($port) = @_;
+    my $sock = IO::Socket::INET->new(
+        PeerAddr => '127.0.0.1', PeerPort => $port,
+        Proto => 'tcp', Timeout => 0.2,
+    );
+    my $listening = $sock ? 1 : 0;
+    close $sock if $sock;
+    return $listening;
+}
+
+# _start_on(%args)
+# Starts one test WebSocket server on a currently-free local port.
+# Input: constructor arguments for Developer::Dashboard::WebSocket.
+# Output: server object, chosen port, start boolean and start error text.
 sub _start_on {
     my (%args) = @_;
-    my $port = Local::WebSocketProbe::free_port();
+    my $port = _issue547_pick_free_port(
+        sub { Local::WebSocketProbe::free_port() },
+        \&_issue547_port_is_listening,
+    );
     Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
     # The product default is five seconds for a cloned
     # interpreter to finish its whole setup; on a loaded
@@ -2806,11 +2862,6 @@ sub _ac3_failure_names_certificate {
             not_before => time() - 10 * 86400, not_after => time() - 86400 );
         $lay->( $cert_file, $slurp->($old_cert) );
         $lay->( $key_file,  $slurp->($old_key) );
-        my $web_port = Local::WebSocketProbe::free_port();
-        my $ws_port  = Local::WebSocketProbe::free_port();
-        $ws_port = Local::WebSocketProbe::free_port() while $ws_port == $web_port;
-        Local::WebSocketProbe::set_web_config( $config,
-            { websocket_port => $ws_port, ssl_validity_days => 37 } );
         my $manager = Developer::Dashboard::RuntimeManager->new(
             config => $config,
             files  => $files,
@@ -2823,6 +2874,16 @@ sub _ac3_failure_names_certificate {
         ok( defined $expired_at && $expired_at < time(),
             "premise: $label, the dashboard pair standing is truly expired, read back from its own file" )
           or diag 'not_after ' . ( $expired_at // 'unread' ) . ', now ' . time();
+        my $web_port = _issue547_pick_free_port(
+            sub { Local::WebSocketProbe::free_port() },
+            sub { $listening->( $_[0] ) },
+        );
+        my $ws_port = _issue547_pick_free_port(
+            sub { Local::WebSocketProbe::free_port() },
+            sub { $_[0] == $web_port || $listening->( $_[0] ) },
+        );
+        Local::WebSocketProbe::set_web_config( $config,
+            { websocket_port => $ws_port, ssl_validity_days => 37 } );
         ok( !$listening->($web_port) && !$listening->($ws_port),
             "premise: $label, both ports stand free before the expired start" );
         my $pid = eval {
@@ -3186,6 +3247,10 @@ steps. Fixture children add the staged architecture-specific
 directory ahead of Perl core paths so Socket.pm and its XS
 bootstrap remain the same pair after child environment
 normalisation.
+The background certificate-failure proof retries a bounded set of candidate
+ports when a local listener already owns one, then checks both selected ports
+immediately before the expired-certificate start. Exhaustion is a test error,
+not a reason to continue with an occupied port.
 The native prerequisite pin loads Socket's required inet_pton
 API as well as its Perl module, so a mismatched XS bootstrap
 fails before a fixture child can hide the dependency problem.
