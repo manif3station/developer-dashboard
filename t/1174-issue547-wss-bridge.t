@@ -168,18 +168,59 @@ sub _fixture_child_perl5lib {
     );
 }
 
+die 'DD_REQUIRE_ITHREADS is set but this Perl has no interpreter threads; t/1174 cannot be judged on this leg'
+  if $ENV{DD_REQUIRE_ITHREADS} && !$Config::Config{useithreads};
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
+my $native_workflow_path = File::Spec->catfile(
+    $Bin, '..', '.github', 'workflows', 'issue-547-native-wss.yml'
+);
+my $native_workflow_fh;
+my $native_workflow_open = open $native_workflow_fh, '<', $native_workflow_path;
+ok( $native_workflow_open,
+    'issue 547 workflow contract: the dedicated workflow file is readable' )
+  or diag "workflow path: $native_workflow_path; open error: $!";
+my $native_workflow = $native_workflow_open
+  ? do { local $/; <$native_workflow_fh> }
+  : '';
+if ($native_workflow_open) {
+    close $native_workflow_fh
+      or diag "workflow close error for $native_workflow_path: $!";
+}
+like( $native_workflow, qr/^name: Issue 547 native WSS proof\s*$/m,
+    'issue 547 workflow contract: a dedicated native WSS proof is defined' );
+for my $runner (qw(ubuntu-24.04 ubuntu-24.04-arm macos-26 windows-2025)) {
+    like( $native_workflow, qr/\Q$runner\E/,
+        "issue 547 workflow contract: native proof includes $runner" );
+}
+like( $native_workflow,
+    qr/prove\s+-j\s+10\s+-blv\s+t\/1174-issue547-wss-bridge\.t/,
+    'issue 547 workflow contract: each platform runs the focused ticket proof with -j 10' );
+like( $native_workflow, qr/DD_REQUIRE_NODE/,
+    'issue 547 workflow contract: Node-backed bridge cells cannot silently skip' );
+like( $native_workflow, qr/DD_REQUIRE_ITHREADS/,
+    'issue 547 workflow contract: threaded Perl is required for the ticket proof' );
+like( $native_workflow, qr/DD_JSDOM_NODE_MODULES/,
+    'issue 547 workflow contract: jsdom is staged for the real page cells' );
 # The required-node guard stands here, at the top, before the
 # certificate premise, any server and the collector loop: the
 # teardown in this file is inline at the end by design, with no
 # END block, so a bail deep in the node section leaked the
 # detached collector loop and the servers on a required leg
-# without node, and burned the whole TLS half first. The five
+# without node, and burned the whole TLS half first. The six
 # jsdom cells still skip on a required node leg when the jsdom
 # staging is absent - named in the t/1218 register, never judged.
 my $required_node = command_in_path_direct('node');
 BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !$required_node;
+if ( $ENV{DD_REQUIRE_NODE} ) {
+    my $required_jsdom_modules = $ENV{DD_JSDOM_NODE_MODULES};
+    my $required_jsdom = defined $required_jsdom_modules
+      && length $required_jsdom_modules
+      && -f File::Spec->catfile( $required_jsdom_modules, 'jsdom', 'package.json' );
+    ok( $required_jsdom,
+        'issue 547 native workflow: required jsdom package is staged for the real page cells' )
+      or diag 'DD_REQUIRE_NODE is set but DD_JSDOM_NODE_MODULES does not contain jsdom';
+}
 # IO::Socket::SSL is a product dependency (the SSL frontend
 # loads it), so its absence is a failure on every leg, never
 # a skip that reads as a pass.
@@ -3025,14 +3066,21 @@ library reconnect, and as the TDD pins for issue 547.
 
     prove -Ilib -Iblib/lib -Iblib/arch t/1174-issue547-wss-bridge.t
 
+The native platform proof is defined in
+.github/workflows/issue-547-native-wss.yml. It runs this
+focused file with -j 10 on Linux AMD64, Linux ARM64, macOS
+ARM64 and Windows AMD64, and stages Node plus jsdom so those
+cells cannot silently skip. A local run without Node or
+jsdom reports named skips and does not count as native proof.
+
 The TLS cells use the fixture home's own dashboard
 certificate and a real IO::Socket::SSL client with bounded
 timeouts; the companion is staged through RuntimeManager
 in the fixture home, and the page as the product renders
 it in jsdom (DD_JSDOM_NODE_MODULES, the t/1124 pattern;
-without that staging the five DOM cells skip by name). The backoff cells drive the bridge library in
+without that staging the six DOM cells skip by name). The backoff cells drive the bridge library in
 Node over a scripted transport with captured timers, so no
-wall clock is waited out; without Node they skip by name as seventeen cells. IO::Socket::SSL
+wall clock is waited out; without Node they skip by name as eighteen cells. IO::Socket::SSL
 is a product dependency, so its absence fails, never skips.
 The openssl executable is a prerequisite on every leg: the
 fixture dashboard certificate is made by the product's own
@@ -3042,7 +3090,9 @@ starts. The explicit and expired pairs alone are staged
 with IO::Socket::SSL::Utils. Criterion 3 stages the real
 background start whole, thirty cells a road: the POSIX
 road on a POSIX leg, the Windows road on the Windows leg,
-the other skipping by name, never a pass. An expired
+the other skipping by name, never a pass. On a POSIX leg
+the Windows road's thirty cells are named skips; the Windows
+native workflow judges them. An expired
 dashboard pair must fail the start naming the certificate
 and its expiry in the failure returned to the caller, with
 nothing plain on either port and no running record, and a
