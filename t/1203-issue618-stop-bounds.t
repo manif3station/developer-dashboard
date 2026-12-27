@@ -5924,6 +5924,7 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
     local $Issue618CleanupLock::ACTIVE = 0;
     local $Issue618CleanupLock::MARKED_UNDER_LOCK = 0;
     local $Issue618CleanupLock::RECORDED_UNDER_LOCK = 0;
+    local $Issue618CleanupLock::CLEARED_UNDER_LOCK = 0;
     my $cr = bless {
         collectors => bless {}, 'Issue618CleanupLock',
     }, 'Developer::Dashboard::CollectorRunner';
@@ -5938,6 +5939,78 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
         'alpha618', { state_absent => 1 }, 1, 1, 1 );
     ok( $clean && $Issue618CleanupLock::RECORDED_UNDER_LOCK,
         'user stop status is recorded while the loop publication lock remains held' );
+}
+{
+    no warnings qw(redefine once);
+    local $Issue618CleanupLock::ACTIVE = 0;
+    local $Issue618CleanupLock::CLEARED_UNDER_LOCK = 0;
+    my $cr = bless {
+        collectors => bless {}, 'Issue618CleanupLock',
+    }, 'Developer::Dashboard::CollectorRunner';
+    local *Developer::Dashboard::CollectorRunner::_with_loop_publication_lock = sub {
+        my ( $self, $name, $callback ) = @_;
+        local $Issue618CleanupLock::ACTIVE = 1;
+        return $callback->();
+    };
+    local *Developer::Dashboard::CollectorRunner::_statefile = sub { '/missing/alpha618.loop' };
+    local *Developer::Dashboard::CollectorRunner::_pidfile = sub { '/missing/alpha618.pid' };
+    my $clean = $cr->_cleanup_loop_files(
+        'alpha618', { state_absent => 1 }, 1, 1, 0 );
+    ok( $clean && $Issue618CleanupLock::CLEARED_UNDER_LOCK,
+        'internal stop clears stale running state under the publication lock without a user-stop timestamp' );
+}
+{
+    no warnings qw(redefine once);
+    my $dir = tempdir( CLEANUP => 1 );
+    my $pidfile = File::Spec->catfile( $dir, 'alpha618.pid' );
+    my $state_dir = File::Spec->catdir( $dir, 'alpha618' );
+    mkdir $state_dir or die "$state_dir: $!";
+    my $statefile = File::Spec->catfile( $state_dir, 'loop.json' );
+    _write( $pidfile, "618911\n" );
+    _write( $statefile, "{}\n" );
+    my $cr = bless {
+        collectors => bless {}, 'Issue618StatusFailureStore',
+    }, 'Developer::Dashboard::CollectorRunner';
+    local *Developer::Dashboard::CollectorRunner::_with_loop_publication_lock = sub {
+        my ( $self, $name, $callback ) = @_;
+        return $callback->();
+    };
+    local *Developer::Dashboard::CollectorRunner::_statefile = sub { $statefile };
+    local *Developer::Dashboard::CollectorRunner::_pidfile = sub { $pidfile };
+    local *Developer::Dashboard::CollectorRunner::loop_state = sub {
+        return {
+            name => 'alpha618', pid => 618911, runtime => 'root618', home => '/root618',
+            kind => 'collector', startticks => '123456', active_worker_pids => [],
+        };
+    };
+    my $warning = '';
+    local $SIG{__WARN__} = sub { $warning .= join '', @_ };
+    my $clean = eval {
+        $cr->_cleanup_loop_files(
+            'alpha618', {
+                name => 'alpha618', pid => 618911, runtime => 'root618', home => '/root618',
+                kind => 'collector', startticks => '123456',
+            }, 1, 1, 1 );
+    };
+    ok( !$clean && -f $pidfile && -f $statefile
+          && !$@ && $warning =~ /Unable to record collector 'alpha618' stopped status/,
+        'status write failure is unconfirmed and leaves both loop files intact' );
+}
+{
+    no warnings qw(redefine once);
+    my $dir = tempdir( CLEANUP => 1 );
+    my $paths = bless { dir => $dir }, 'Issue618CollectorLockPaths';
+    my $store = bless { paths => $paths }, 'Developer::Dashboard::Collector';
+    my $status = File::Spec->catfile( $dir, 'status.json' );
+    $store->_atomic_write_json( $status, {
+        name => 'alpha618', running => 1, active_runs => 3,
+        stopped_at => 'previous user stop',
+    } );
+    my $written = $store->clear_running('alpha618');
+    my $after = $store->_read_status_file($status);
+    ok( $written && !$after->{running} && !$after->{active_runs}
+          && $after->{stopped_at} eq 'previous user stop',
+        'internal stopped-state cleanup clears stale running fields without recording a user stop' );
 }
 {
     no warnings qw(redefine once);
@@ -6016,8 +6089,8 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
         return 1;
     };
     my $stopped = $cr->stop_loop( 'alpha618', { record_user_stop => 0 } );
-    ok( !defined $stopped && !$cleanup_args[3],
-        'internal restart does not record a user stop for an idle collector with no loop evidence' );
+    ok( !defined $stopped && $cleanup_args[3] && !$cleanup_args[4],
+        'internal restart reconciles idle status without recording a user stop' );
 }
 {
     no warnings qw(redefine once);
@@ -6069,7 +6142,7 @@ done_testing();
 
 {
     package Issue618CleanupLock;
-    our ( $ACTIVE, $MARKED_UNDER_LOCK, $RECORDED_UNDER_LOCK );
+    our ( $ACTIVE, $MARKED_UNDER_LOCK, $RECORDED_UNDER_LOCK, $CLEARED_UNDER_LOCK );
     sub mark_stopped {
         $MARKED_UNDER_LOCK = $ACTIVE ? 1 : 0;
         return 1;
@@ -6078,6 +6151,14 @@ done_testing();
         $RECORDED_UNDER_LOCK = $ACTIVE ? 1 : 0;
         return 1;
     }
+    sub clear_running {
+        $CLEARED_UNDER_LOCK = $ACTIVE ? 1 : 0;
+        return 1;
+    }
+}
+{
+    package Issue618StatusFailureStore;
+    sub record_stopped { die "status lock timeout\n" }
 }
 {
     package Issue618CollectorLockPaths;

@@ -2943,8 +2943,9 @@ sub stop_loop {
         $cleanup_snapshot = { state_absent => 1, pidfile_pid => $recorded_pid };
     }
     my @state_worker_pids = $self->_state_active_worker_pids($name);
-    my $mark_stopped = $record_user_stop || defined $pid || defined $recorded_pid
-      || @state_worker_pids ? 1 : 0;
+    # Reconcile stale running status after every confirmed cleanup. User
+    # stops write stopped_at; internal stops only clear running counters.
+    my $mark_stopped = 1;
     my $workers_stopped = 1;
     my $already_reaped = $pid ? $self->_reap_child_process($pid) : 0;
     my $same_namespace = $pid ? $self->_same_pid_namespace($pid) : 0;
@@ -4102,6 +4103,23 @@ sub _cleanup_loop_files {
             chomp $recorded if defined $recorded;
             return 0 if !defined $recorded || $recorded ne "$expected->{pidfile_pid}";
         }
+        if ($mark_stopped) {
+            my $recorded = eval {
+                if ($record_user_stop) {
+                    $self->{collectors}->record_stopped($name);
+                }
+                else {
+                    $self->{collectors}->clear_running($name);
+                }
+                1;
+            };
+            if ( !$recorded ) {
+                my $error = $@ || 'unknown status error';
+                chomp $error;
+                warn "Unable to record collector '$name' stopped status: $error\n";
+                return 0;
+            }
+        }
         my $cleanup_ok = 1;
         for my $file ( $state_file, $pidfile ) {
             next if !-e $file && !-l $file;
@@ -4117,14 +4135,6 @@ sub _cleanup_loop_files {
             warn "Unable to remove collector state file $file: $error\n";
             $cleanup_ok = 0;
             last;
-        }
-        if ( $cleanup_ok && $mark_stopped ) {
-            if ($record_user_stop) {
-                $self->{collectors}->record_stopped($name);
-            }
-            else {
-                $self->{collectors}->mark_stopped($name);
-            }
         }
         return $cleanup_ok ? 1 : 0;
     } );

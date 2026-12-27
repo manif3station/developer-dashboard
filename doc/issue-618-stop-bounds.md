@@ -40,8 +40,10 @@ automatic idle collectors for restart. It explicitly reports surviving
 supervisors and automatic restarts withheld by them.
 Collector status and log locks use the same deadline while stopping and keep
 their blocking behavior during normal operation. User-stop status writes stay
-inside the collector publication lock so a successor cannot be cleared after
-it starts.
+inside the collector publication lock and before loop-file removal, so a lock
+failure retains the loop evidence and a successor cannot be cleared after it
+starts. Internal cleanup clears stale running counters without writing a
+user-stop timestamp.
 
 The focused regression test is `t/1203-issue618-stop-bounds.t`:
 

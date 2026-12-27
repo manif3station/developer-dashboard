@@ -27,6 +27,8 @@ Unreleased
     shared stop deadline and retain state when lock acquisition expires.
     Collector status and log locks also use deadline-bounded acquisition during
     stop operations, while preserving blocking behavior outside a stop.
+    Stop status updates happen before loop-file removal, and internal cleanup
+    clears stale running counters without recording a user-stop timestamp.
     Unconfirmed collector-file cleanup remains an unclean stop result, and
     post-KILL confirmation uses the same deadline. Internal restart collects
     detailed stop results without recording idle collectors as user-stopped;

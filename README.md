@@ -963,7 +963,9 @@ absent process while still refusing timeouts and real scan errors.
 Web-state and collector publication locks poll nonblocking against the shared
 stop deadline and retain state when the lock cannot be acquired in time.
 Collector status and log locks use the same deadline during stop operations and
-keep their established blocking behavior outside a stop.
+keep their established blocking behavior outside a stop. Stop status updates
+run before loop-file removal, and internal cleanup clears stale running counters
+without recording a user-stop timestamp.
 Unconfirmed collector cleanup remains an unclean stop result. Post-KILL confirmation
 uses that same deadline. Internal restart returns
 detailed stop results without recording idle collectors as user-stopped.

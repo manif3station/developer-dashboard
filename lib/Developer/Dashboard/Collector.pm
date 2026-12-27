@@ -374,6 +374,25 @@ sub mark_stopped {
     return $self->record_stopped($name);
 }
 
+# clear_running($name)
+# Clears stale running counters without setting a user-stop timestamp.
+# Input: collector name string.
+# Output: written status file path, or undef when no status file exists.
+sub clear_running {
+    my ( $self, $name ) = @_;
+    die 'Missing collector name' if !defined $name || $name eq '';
+    my $paths = $self->collector_paths($name);
+    return if !-f $paths->{status};
+    return $self->update_status(
+        $name,
+        sub {
+            my ($current) = @_;
+            return { %{$current}, running => 0, active_runs => 0 };
+        },
+        $paths,
+    );
+}
+
 # record_stopped($name)
 # The command layer's stop record: the same field updates as
 # mark_stopped(), but a collector with no status file yet gains one
@@ -1050,6 +1069,17 @@ so a user stop of a never-run collector is recorded exactly like any other.
 Returns the written status file path.
 
   $collector->record_stopped('build');
+
+=head2 clear_running
+
+Clears stale C<running> and C<active_runs> status fields without writing a
+user-stop timestamp. Internal stop and restart cleanup uses this method so a
+completed manual collector is not mistaken for a user-stopped job. A missing
+status file remains absent and returns undef; otherwise the written status
+file path is returned. Lock acquisition follows the shared deadline during a
+stop.
+
+  $collector->clear_running('build');
 
 =head2 new_from_all_folders
 
