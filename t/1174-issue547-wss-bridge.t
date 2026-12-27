@@ -215,11 +215,13 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
         45233,
         'issue 547: port selection retries occupied candidates before starting a failure proof'
     );
-    my $error = eval {
+    my $died = !eval {
         _issue547_pick_free_port( sub { 45234 }, sub { 1 } );
-        '';
+        1;
     };
-    like( $@, qr/could not select a free local port after 16 attempts/,
+    my $exhaustion_error = $@;
+    ok( $died, 'issue 547: port selection dies when every candidate is occupied' );
+    like( $exhaustion_error, qr/could not select a free local port after 16 attempts/,
         'issue 547: port selection reports exhaustion instead of using an occupied port' );
 }
 ok( !_issue547_should_skip_workflow_contract( 1, 0 ),
