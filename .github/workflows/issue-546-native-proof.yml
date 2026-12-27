@@ -43,7 +43,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: issue-546-native-${{ github.ref }}
+  group: issue-546-native-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:

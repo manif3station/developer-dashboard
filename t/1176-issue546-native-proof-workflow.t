@@ -22,6 +22,8 @@ like( $source, qr/^name: Issue 546 native read-only proof$/m, 'the workflow is n
 like( $source, qr/branches:\s*\n\s+- revolution/m, 'pull requests target revolution' );
 like( $source, qr/^\s+workflow_dispatch:\s*$/m, 'the proof can be started manually' );
 like( $source, qr/github\.head_ref\s*==\s*'codex\/issue-546'/, 'pull-request proof is scoped to the ticket branch' );
+like( $source, qr/group:\s*issue-546-native-\$\{\{\s*github\.event\.pull_request\.head\.ref\s*\|\|\s*github\.ref_name\s*\}\}/,
+    'push and pull-request runs share a head-branch concurrency key' );
 
 for my $runner ( qw(ubuntu-24.04 ubuntu-24.04-arm macos-15 windows-2025) ) {
     like( $source, qr/runner:\s*\Q$runner\E\s*$/m, "$runner is a native proof runner" );
