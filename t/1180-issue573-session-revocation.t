@@ -2795,6 +2795,31 @@ SEAM
         $make_loop->($probe) && $indeterminate->($probe) ? 1 : 0;
     };
     SKIP: {
+        skip 'no symlink loop can be staged here, so production layer discovery cannot be exercised with ELOOP', 2
+          if !$loops_work;
+        my $base    = tempdir( CLEANUP => 1 );
+        my $home    = File::Spec->catdir( $base, 'home-layer-loop-573' );
+        my $project = File::Spec->catdir( $base, 'project-layer-loop-573' );
+        make_path( File::Spec->catdir( $home, '.developer-dashboard' ), $project );
+        make_path( File::Spec->catdir( $project, '.git' ) );
+        my $layer = File::Spec->catfile( $project, '.developer-dashboard' );
+        ok( $make_loop->($layer) && lstat $layer,
+            'classifier loop pin: a standing self-link is staged at the project layer name' )
+          or diag("could not stage standing project layer loop at $layer");
+        my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+        my $old_cwd = Cwd::getcwd();
+        chdir $project or die "Unable to chdir to project layer fixture: $!";
+        my $strict_error = '';
+        eval { $paths->runtime_layers( strict => 1, fresh => 1 ); 1 }
+          or $strict_error = $@ || 'strict scan failed without an error';
+        my @tolerant = $paths->runtime_layers(fresh => 1);
+        chdir $old_cwd or die "Unable to restore cwd after project layer loop fixture: $!";
+        ok( $strict_error =~ /Unable to judge the runtime layer/ && lstat $layer
+              && !( grep { File::Spec->canonpath($_) eq File::Spec->canonpath($layer) } @tolerant ),
+            'classifier loop pin: production strict scan rejects the standing loop and tolerant scan omits it' )
+          or diag("strict error: $strict_error; tolerant layers: @tolerant");
+    }
+    SKIP: {
         skip 'no symlink loop can be staged here, so the stale project-cache case', 2
           if !$loops_work;
         my $base  = tempdir( CLEANUP => 1 );
@@ -3265,6 +3290,50 @@ SEAM
 
         my $layer_dir = File::Spec->catdir( $home, 'proj573disc', '.developer-dashboard' );
         {
+            my $probe = <<'PERL';
+BEGIN {
+    require Errno;
+    *CORE::GLOBAL::stat = sub (*) {
+        my ($path) = @_;
+        if ( defined $path && $path eq $ENV{DD573_STAT_TARGET} ) {
+            print STDERR "STAT_REFUSED\n";
+            $! = Errno::EACCES();
+            return;
+        }
+        return CORE::stat($path);
+    };
+}
+use Developer::Dashboard::PathRegistry;
+use File::Spec;
+my ( $home, $project ) = @ARGV;
+chdir $project or die "Unable to chdir to project: $!\n";
+my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+my $strict_error = '';
+eval { $paths->runtime_layers( strict => 1, fresh => 1 ); 1 }
+  or $strict_error = $@ || 'strict scan failed without an error';
+my @tolerant = $paths->runtime_layers(fresh => 1);
+my $present = grep { File::Spec->canonpath($_) eq File::Spec->canonpath($ENV{DD573_STAT_TARGET}) } @tolerant;
+print "STRICT_DIED=" . ( $strict_error =~ /Unable to judge the runtime layer/ ? 1 : 0 ) . "\n";
+print "TOLERANT_OMITTED=" . ( $present ? 0 : 1 ) . "\n";
+PERL
+            my ( $probe_out, $probe_err, $probe_status );
+            {
+                local $ENV{DD573_STAT_TARGET} = $layer_dir;
+                ( $probe_out, $probe_err, $probe_status ) = capture {
+                    system $^X, '-I' . File::Spec->catdir( $REPO, 'lib' ), '-e', $probe,
+                      $home, File::Spec->catdir( $home, 'proj573disc' );
+                };
+            }
+            is( $probe_status, 0,
+                'classifier stat pin: child exits cleanly after a below-branch EACCES injection' )
+              or diag("child stderr: $probe_err");
+            like( $probe_err, qr/^STAT_REFUSED$/m,
+                'classifier stat pin: production stat reached the injected failing syscall' );
+            like( $probe_out, qr/^STRICT_DIED=1$/m,
+                'classifier stat pin: strict discovery itself rejects the unjudgeable layer' );
+            like( $probe_out, qr/^TOLERANT_OMITTED=1$/m,
+                'classifier stat pin: tolerant discovery omits the same unjudgeable layer' );
+
             my $existing = Developer::Dashboard::PathRegistry->can('_existing_layer_dirs_for');
             my $layer_identity = abs_path($layer_dir) // File::Spec->canonpath($layer_dir);
             local *Developer::Dashboard::PathRegistry::_existing_layer_dirs_for = sub {
