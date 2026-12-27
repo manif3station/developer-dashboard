@@ -40,6 +40,9 @@ unlike( $source, qr/^\s*push:\s*$/m,
 like( $source, qr/enable-modules-cache:\s*false/,
     'the Perl setup action does not enable a cache without a configured path' );
 like( $source,
+    qr/uses:\s*shogo82148\/actions-setup-perl\@5ea674d4659deeadfc66a192e90a239404c012f2\s+#\s*v1\.44\.6/,
+    'the Unix proof uses the verified v1.44.6 commit rather than the annotated v1 tag object' );
+like( $source,
     qr/- name: Verify threaded Perl and build XS on Windows\n\s+if: runner\.os == 'Windows'\n\s+shell: pwsh\n\s+run:\s*\|\n.*\$siteLib = Join-Path \$perlRoot 'site\\lib'.*PERL5LIB=.*PERL5OPT=.*GITHUB_ENV/s,
     'Windows child processes load the installed Strawberry site modules before tests' );
 like( $source, qr/\$env:PERL5OPT = "-I\$siteLib -MSocket"/,

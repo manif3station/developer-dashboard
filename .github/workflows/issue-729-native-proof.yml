@@ -65,7 +65,7 @@ jobs:
 
       - name: Set up threaded Perl and dependencies on Unix
         if: runner.os != 'Windows'
-        uses: shogo82148/actions-setup-perl@731a1cc491e84727c03a267e9450d079595b6bf3 # v1
+        uses: shogo82148/actions-setup-perl@5ea674d4659deeadfc66a192e90a239404c012f2 # v1.44.6
         with:
           perl-version: '5.40'
           multi-thread: true
