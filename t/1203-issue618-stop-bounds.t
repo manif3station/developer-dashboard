@@ -2403,13 +2403,14 @@ my $result = eval {
                 my ($pid) = @_;
                 my $killer = $end_tree->($pid);
                 $WAIT618{down}{$pid} = 1;
+                $WAIT618{tree_end} = 1 if defined $killer && $killer > 0;
                 return $killer;
               };
         }
         my $status =
           Developer::Dashboard::ProcessSupervision::_bounded_system($fake);
-        sprintf '%d/%d/%d', $status >> 8, $WAIT618{minus} || 0,
-          scalar keys %{ $WAIT618{seen} || {} } }
+        sprintf '%d/%d/%d/%d', $status >> 8, $WAIT618{minus} || 0,
+          scalar keys %{ $WAIT618{seen} || {} }, $WAIT618{tree_end} || 0 }
     elsif ( $cell eq 'censusresolver' ) {
         # Hostile read, item 2: the census hands the bare
         # name 'powershell' to the bounded road, so a .bat
@@ -5143,9 +5144,11 @@ SKIP: {
 {
     my $g = _run( 'reap618', FAKE618_MODE => 'hang',
         FAKE618_DEADLINE => 4, FAKE618_WAITPID618 => 'grace' );
-    my ( $code, $minus, $seen ) = split m{/}, $g->{result} || '';
-    ok( ( $minus || 0 ) >= 1 && ( $seen || 0 ) >= 1,
-        'reap -1 grace premise: the ending signal was sent and waitpid really answered -1' )
+    my ( $code, $minus, $seen, $tree_end ) = split m{/}, $g->{result} || '';
+    my $ending_premise = $win ? ( $tree_end || 0 ) >= 1
+      : ( $seen || 0 ) >= 1;
+    ok( ( $minus || 0 ) >= 1 && $ending_premise,
+        'reap -1 grace premise: the platform ending path ran and waitpid answered -1' )
       or diag _evidence($g);
     is( $code, 124, 'reap -1 grace: truthful timeout verdict, never success' )
       or diag _evidence($g);
@@ -5644,7 +5647,9 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
         'restart_all does not pass a stopped manual collector as an explicit start' );
     is( $result->{web_status}, 'restarted', 'manual restart pin keeps the web result' );
 }
-{
+SKIP: {
+    skip 'POSIX ps reader fixture; Windows uses native CIM and taskkill checks', 6
+      if $win;
     no warnings qw(redefine once);
     local $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE = time() + 2;
     my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
