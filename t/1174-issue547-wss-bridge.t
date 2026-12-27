@@ -205,10 +205,10 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
         'issue 547: fixture child keeps the staged Socket pair ahead of core Perl XS paths' );
 }
 {
-    my @candidates = ( undef, 0, 70000, 45233 );
+    my @candidates = ( undef, 0, 70000, 45232, 45233 );
     is(
-        _issue547_pick_free_port( sub { shift @candidates } ), 45233,
-        'issue 547: port selection retries invalid allocator results'
+        _issue547_pick_free_port( sub { shift @candidates }, 45232 ), 45233,
+        'issue 547: port selection retries invalid and reserved allocator results'
     );
     my $died = !eval {
         _issue547_pick_free_port( sub { undef } );
@@ -769,18 +769,20 @@ if ( !$cert_made ) {
 
 my @servers;
 
-# _issue547_pick_free_port($allocate_port)
-# Validates a port returned by the OS-backed ephemeral-port allocator.
-# Input: allocator code reference.
-# Output: a positive TCP port, or dies after 16 invalid allocator results.
+# _issue547_pick_free_port($allocate_port, @reserved)
+# Validates an OS-allocated port and avoids ports already selected by this fixture.
+# Input: allocator code reference and zero or more reserved TCP ports.
+# Output: an unreserved positive TCP port, or dies after 16 invalid candidates.
 sub _issue547_pick_free_port {
-    my ($allocate_port) = @_;
+    my ( $allocate_port, @reserved ) = @_;
     die 'issue 547 port selection requires an allocator callback'
       if ref $allocate_port ne 'CODE';
+    my %reserved = map { $_ => 1 } @reserved;
     for ( 1 .. 16 ) {
         my $port = $allocate_port->();
-        return $port
-          if defined $port && $port =~ /\A\d+\z/ && $port > 0 && $port <= 65535;
+        next
+          if !defined $port || $port !~ /\A\d+\z/ || $port < 1 || $port > 65535;
+        return $port if !$reserved{$port};
     }
     die "issue 547 could not allocate a valid local port after 16 attempts\n";
 }
@@ -2854,13 +2856,9 @@ sub _ac3_failure_names_certificate {
             "premise: $label, the dashboard pair standing is truly expired, read back from its own file" )
           or diag 'not_after ' . ( $expired_at // 'unread' ) . ', now ' . time();
         my $web_port = _issue547_pick_free_port(
-            sub { Local::WebSocketProbe::free_port() },
-            sub { $listening->( $_[0] ) },
-        );
+            sub { Local::WebSocketProbe::free_port() } );
         my $ws_port = _issue547_pick_free_port(
-            sub { Local::WebSocketProbe::free_port() },
-            sub { $_[0] == $web_port || $listening->( $_[0] ) },
-        );
+            sub { Local::WebSocketProbe::free_port() }, $web_port );
         Local::WebSocketProbe::set_web_config( $config,
             { websocket_port => $ws_port, ssl_validity_days => 37 } );
         ok( !$listening->($web_port) && !$listening->($ws_port),
