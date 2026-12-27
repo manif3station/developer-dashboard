@@ -2697,7 +2697,7 @@ sub _m7_win32_fake_dir {
             'keep_spawn_handle: a failed Open refuses to retain an untracked pid' );
         like( $failed_open_error, qr/unable to retain GoRoutine child process \d+ handle/,
             'keep_spawn_handle: a failed Open reports the handle capture error' );
-        is( Developer::Dashboard::GoRoutine::_process_running_wrapper( $reg_pid + 1 ),
+        is( Developer::Dashboard::GoRoutine::is_spawn_child( $reg_pid + 1 ),
             0, 'keep_spawn_handle: a failed Open does not record the pid' );
         $Win32::Process::M7_OPEN_MODE = 'ok';
         Developer::Dashboard::GoRoutine::_keep_spawn_handle($reg_pid);
