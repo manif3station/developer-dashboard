@@ -184,13 +184,20 @@ die 'DD_REQUIRE_ITHREADS is set but this Perl has no interpreter threads; t/1174
   if $ENV{DD_REQUIRE_ITHREADS} && !$Config::Config{useithreads};
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
+ok( !_issue547_should_skip_workflow_contract( 1, 0 ),
+    'issue 547 workflow gate: a Git checkout cannot skip a missing workflow' );
+ok( !_issue547_should_skip_workflow_contract( 0, 1 ),
+    'issue 547 workflow gate: an available workflow is always checked' );
+ok( _issue547_should_skip_workflow_contract( 0, 0 ),
+    'issue 547 workflow gate: a distribution without Git metadata and workflow skips' );
 my $repository_metadata = File::Spec->catfile( $Bin, '..', '.git' );
+my $native_workflow_path = File::Spec->catfile(
+    $Bin, '..', '.github', 'workflows', 'issue-547-native-wss.yml'
+);
 SKIP: {
     skip 'workflow contract is repository-only; distribution archives omit .github', 13
-      if !-e $repository_metadata;
-    my $native_workflow_path = File::Spec->catfile(
-        $Bin, '..', '.github', 'workflows', 'issue-547-native-wss.yml'
-    );
+      if _issue547_should_skip_workflow_contract(
+        -e $repository_metadata, -e $native_workflow_path );
     my $native_workflow_fh;
     my $native_workflow_open = open $native_workflow_fh, '<', $native_workflow_path;
     ok( $native_workflow_open,
@@ -3085,6 +3092,16 @@ sub _ac3_failure_names_certificate {
 # dies or hangs reds this file by name.
 $collector_runner->stop_loop('ws.issue547') if $collector_runner;
 for my $s (@servers) { $s->stop }
+
+# _issue547_should_skip_workflow_contract($has_git, $workflow_present)
+# Decides whether the repository-only workflow contract assertions should
+# skip. Input: booleans for Git metadata and the required workflow file.
+# Output: true only when neither repository metadata nor the workflow file
+# exists, which identifies an unpacked distribution archive.
+sub _issue547_should_skip_workflow_contract {
+    my ( $has_git, $workflow_present ) = @_;
+    return !$has_git && !$workflow_present ? 1 : 0;
+}
 
 done_testing();
 
