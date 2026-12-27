@@ -4228,11 +4228,12 @@ async function runcmdMain() {
   }
 
   // --- Phase 3: refusal attribution. ---------------------------
-  // A command subscription without the session is refused by
-  // the server; the refusal travels in an envelope naming the
-  // identity it answers (item 87), and the library delivers it
-  // to that subscription's handler alone - no other live
-  // handler sees it.
+  // A subscription for an unknown command is refused by the
+  // server on every peer, including loopback peers exempt from
+  // the helper-session gate. The refusal travels in an envelope
+  // naming the identity it answers (item 87), and the library
+  // delivers it to that subscription's handler alone - no other
+  // live handler sees it.
   {
     const a = [];
     const b = [];
@@ -4244,7 +4245,7 @@ async function runcmdMain() {
     lib.subscribe('ws:collector:flowB', recorder(b));
     lib.subscribe('ws:collectors', recorder(s));
     await waitFor(() => a.length >= 1 && b.length >= 1 && s.length >= 1, 6000);
-    lib.subscribe('ws:cmd@wsfixture.echo', recorder(cmd));
+    lib.subscribe('ws:cmd@wsfixture.missing', recorder(cmd));
     await waitFor(() => cmd.some((f) => /refused/i.test(f.raw)), 6000);
     const refused = (bucket) => bucket.some((f) => /refused/i.test(f.raw));
     obs({
@@ -4253,6 +4254,7 @@ async function runcmdMain() {
       b: refused(b),
       s: refused(s),
       cmd: refused(cmd),
+      cmdRaw: cmd.map((frame) => frame.raw),
     });
     // D2WS.send itself: the server has the send verb (item 85);
     // a send to a collector identity, which takes no input,

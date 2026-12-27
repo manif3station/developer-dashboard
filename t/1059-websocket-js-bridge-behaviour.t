@@ -114,7 +114,13 @@ my ( $lib_status, undef, $lib_body ) = $response ? @$response : ();
 is( $lib_status, 200, 'the bridge library serves for the behaviour run (J1 feed)' );
 
 my $server = $LOADED ? Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 2 ) : undef;
-my $started = $server && eval { $server->start; 1 };
+my $startup_error = $LOADED ? '' : ( $@ || 'WebSocket module did not load' );
+my $started = 0;
+if ($server) {
+    $started = eval { $server->start; 1 } ? 1 : 0;
+    $startup_error = $@ if !$started;
+}
+diag "WebSocket server startup failed: $startup_error" if !$started;
 SKIP: {
     skip 'this perl is built without interpreter threads', 1
       if !$Config::Config{useithreads};
@@ -153,9 +159,43 @@ my $dead_port = Local::WebSocketProbe::free_port();
 my %obs;
 SKIP: {
     BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
-    skip 'node is not available on this machine', 20 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 20 if !command_in_path('timeout');
-    skip 'library or server unavailable', 20 if $lib_status != 200 || !$started;
+    skip 'node is not available on this machine', 22 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 22
+      if $^O ne 'MSWin32' && !command_in_path('timeout');
+    skip 'library or server unavailable', 22 if $lib_status != 200 || !$started;
+
+    # Use Node itself as a portable process watchdog. Windows System32 also
+    # provides a command named timeout, but that command waits for a keypress
+    # and cannot launch the bridge driver as GNU coreutils timeout does.
+    my $bounded_node = <<'NODE';
+const childProcess = require('child_process');
+const timeoutMs = Number(process.argv[1]);
+const command = process.argv[2];
+const args = process.argv.slice(3);
+const child = childProcess.spawn(command, args, { stdio: 'inherit', windowsHide: true });
+const timer = setTimeout(() => {
+  process.stderr.write('bounded node launcher: child timed out\n');
+  child.kill('SIGKILL');
+  process.exit(124);
+}, timeoutMs);
+child.once('error', (error) => {
+  clearTimeout(timer);
+  process.stderr.write(`bounded node launcher: ${error.message}\n`);
+  process.exit(127);
+});
+child.once('exit', (code, signal) => {
+  clearTimeout(timer);
+  process.exit(Number.isInteger(code) ? code : (signal ? 128 : 1));
+});
+NODE
+
+    my ( $watchdog_out, $watchdog_err, $watchdog_status ) = capture {
+        system( 'node', '-e', $bounded_node, '50', 'node', '-e', 'setInterval(() => {}, 1000)' );
+    };
+    my $watchdog_exit = $watchdog_status >> 8;
+    is( $watchdog_exit, 124, 'portable Node launcher terminates a hung child at its bound' );
+    like( $watchdog_err, qr/bounded node launcher: child timed out/,
+        'portable Node launcher reports why it terminated the child' );
 
     my $dir = tempdir( CLEANUP => 1 );
     my $lib_file = File::Spec->catfile( $dir, 'websocket.js' );
@@ -163,8 +203,15 @@ SKIP: {
     print $lfh $lib_body;
     close $lfh;
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-bridge-driver.js' );
+    my @driver_command = (
+        'timeout', '360', 'node', $driver, "ws://127.0.0.1:$port", $lib_file, $cookie, $dead_port,
+    );
+    @driver_command = (
+        'node', '-e', $bounded_node, '360000', 'node', $driver,
+        "ws://127.0.0.1:$port", $lib_file, $cookie, $dead_port,
+    ) if $^O eq 'MSWin32';
     my ( $out, $err ) = capture {
-        system( 'timeout', '360', 'node', $driver, "ws://127.0.0.1:$port", $lib_file, $cookie, $dead_port );
+        system @driver_command;
     };
     my $JSON = JSON::PP->new;
     for my $line ( split /\n/, $out // '' ) {
@@ -212,7 +259,7 @@ SKIP: {
     my $rf = $obs{refusal_attributed} // {};
     ok( !$rf->{a} && !$rf->{b} && !$rf->{s} && $rf->{cmd},
         'a refused subscription is delivered only to the handler of the identity it answers' )
-      or diag 'refusal phase: ' . join( ', ', map { "$_=$rf->{$_}" } sort keys %$rf );
+      or diag 'refusal phase: ' . $JSON->encode($rf);
     my $uj = $obs{plain_json_routed_by_identity} // {};
     ok( !$uj->{statusGot} && !$uj->{collectorsGot} && $uj->{cmdGot},
         'a JSON frame is routed by its envelope identity alone, to the producing command and nowhere else' )
