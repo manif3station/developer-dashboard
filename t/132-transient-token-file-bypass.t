@@ -81,8 +81,8 @@ my $with_file = $app->legacy_ajax_response(
     remote_addr => '127.0.0.1',
     headers     => {},
 );
-is( $with_file->[0], 403, 'a file parameter does not lift the transient token denial on /ajax' );
-unlike( _executed_output($with_file), qr/\Q$MARKER\E/, 'the file-parameter token payload never executes' );
+is( $with_file->[0], 404, 'a token parameter stays ordinary data when the selected saved handler is missing' );
+unlike( _executed_output($with_file), qr/\Q$MARKER\E/, 'the missing saved-handler request never executes token payload data' );
 
 my $file_route = $app->legacy_ajax_file_response(
     ajax_file   => 'somefile',
@@ -115,12 +115,12 @@ isnt( $tokenless->[0], 403, 'tokenless saved-handler requests are still resolved
 {
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = '1';
     my $opted_in = $app->legacy_ajax_response(
-        query       => "file=anything&token=$TOKEN",
+        query       => "token=$TOKEN",
         remote_addr => '127.0.0.1',
         headers     => {},
     );
-    is( $opted_in->[0], 403, 'the explicit opt-in does not permit a caller-supplied Ajax CODE token' );
-    unlike( _executed_output($opted_in), qr/\Q$MARKER\E/, 'the opted-in token payload remains inert' );
+    is( $opted_in->[0], 403, 'the explicit opt-in does not permit a bare caller-supplied Ajax CODE token' );
+    unlike( _executed_output($opted_in), qr/\Q$MARKER\E/, 'the bare opted-in token payload remains inert' );
 }
 
 done_testing();
@@ -133,9 +133,10 @@ t/132-transient-token-file-bypass.t - contract test for the transient token defa
 
 =head1 PURPOSE
 
-A regression contract test for DD-425. It pins that the default-deny policy on
-tokenized transient web execution cannot be lifted by adding a file parameter or
-an C</ajax/E<lt>fileE<gt>> path segment to the request.
+A regression contract test for DD-425 and Issue 546. It pins that a bare
+tokenized transient request is refused and that adding a file selects the
+saved-handler route, where the token is ordinary handler data and a missing
+handler returns 404.
 
 C<Developer::Dashboard::Web::App> refuses caller-supplied C</ajax?token=...>
 execution in every mode because such a token is decoded and run as Perl by the

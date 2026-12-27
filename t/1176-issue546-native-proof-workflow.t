@@ -18,6 +18,20 @@ open my $fh, '<', $workflow or die "Unable to read $workflow: $!";
 my $source = do { local $/; <$fh> };
 close $fh or die "Unable to close $workflow: $!";
 
+my $manifest_skip_path = File::Spec->catfile( $repository, 'MANIFEST.SKIP' );
+open my $manifest_skip_fh, '<', $manifest_skip_path or die "Unable to read $manifest_skip_path: $!";
+my $manifest_skip = do { local $/; <$manifest_skip_fh> };
+close $manifest_skip_fh or die "Unable to close $manifest_skip_path: $!";
+like( $manifest_skip, qr/^\^t\/1176-issue546-native-proof-workflow\\\.t\$$/m,
+    'the repository-only workflow contract test is excluded from MANIFEST.SKIP distributions' );
+
+my $dist_ini_path = File::Spec->catfile( $repository, 'dist.ini' );
+open my $dist_ini_fh, '<', $dist_ini_path or die "Unable to read $dist_ini_path: $!";
+my $dist_ini = do { local $/; <$dist_ini_fh> };
+close $dist_ini_fh or die "Unable to close $dist_ini_path: $!";
+like( $dist_ini, qr/^exclude_match\s*=\s*\^t\/1176-issue546-native-proof-workflow\\\.t\$$/m,
+    'the repository-only workflow contract test is excluded from dzil distributions' );
+
 like( $source, qr/^name: Issue 546 native read-only proof$/m, 'the workflow is named for Issue 546' );
 like( $source, qr/branches:\s*\n\s+- revolution/m, 'pull requests target revolution' );
 like( $source, qr/^\s+workflow_dispatch:\s*$/m, 'the proof can be started manually' );
