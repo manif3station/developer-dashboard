@@ -2144,6 +2144,8 @@ my $result = eval {
         *Developer::Dashboard::CollectorRunner::_read_proc_file = sub { undef };
         *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
         *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 0 };
+        local $ENV{PATH} = '/nonexistent618'
+          if ( $ENV{FAKE618_MODE} || '' ) eq 'psmissing';
         my $v = eval {
             $reader eq 'creation'
               ? $cr->_process_creation_epoch_posix(444444)
@@ -4782,6 +4784,18 @@ for my $case (
     ok( $r->{finished} && ( $r->{result} || '' ) eq 'die'
           && $r->{text} =~ /unknown|refus|scan failed/i,
         "generic ps failure, $name: could not read kernel table refuses as unknown, never dead" )
+      or diag "finished=$r->{finished} text=$r->{text}";
+}
+
+SKIP: {
+    skip 'missing ps exec uses a POSIX system failure shape', 2 if $win;
+    my $r = _run( 'pspidcreation', FAKE618_MODE => 'psmissing',
+        FAKE618_DEADLINE => 30 );
+    is( $r->{invoked}, '',
+        'missing ps premise: the creation-time query cannot reach the fake command' );
+    ok( $r->{finished} && ( $r->{result} || '' ) eq 'die'
+          && $r->{text} =~ /collector process creation time scan failed with exit code 127/,
+        'missing ps command: creation-time identity refuses instead of accepting the missing-command fall-through' )
       or diag "finished=$r->{finished} text=$r->{text}";
 }
 

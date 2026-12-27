@@ -2662,7 +2662,7 @@ sub _process_creation_epoch_posix {
     # Issue 618: a creation time the bound ended is
     # unknown, never the failed creation bound that reads
     # a live recorded worker as a bystander.
-    _refuse_unknown_stop_scan( $exit_code, 'collector process creation time', $stderr, 0, $lstart, 1, $pid );
+    _refuse_unknown_stop_scan( $exit_code, 'collector process creation time', $stderr, undef, $lstart, 1, $pid );
     return if defined $exit_code && $exit_code != 0;
     return if !defined $lstart;
     $lstart =~ s/\s+/ /g;
