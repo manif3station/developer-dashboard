@@ -2196,26 +2196,36 @@ sub _tick_liveness {
     return;
 }
 
-# _client_session_stands($state, $client)
-# Rejudges one session-bound connection through the one path (issue 573):
-# the cookie record must still stand unexpired and remote-matched, and the
-# account as it stands now must hold its epoch (Auth::session_stands), so
-# rotation, removal, logout, an explicit revoke, expiry and a corrupt
-# record all land the same way.
-# Input: serving state and client record.
-# Output: boolean.
-sub _client_session_stands {
-    my ( $state, $client ) = @_;
+# _session_for_client($sessions, $client)
+# Reads the session identified by one client's cookie, making storage
+# exceptions visible and returning no session so admission and rechecks
+# both fail closed.
+# Input: session store and client record.
+# Output: session hash reference or undef.
+sub _session_for_client {
+    my ( $sessions, $client ) = @_;
     my $session = eval {
-        $state->{sessions}->from_cookie( $client->{cookie},
+        $sessions->from_cookie( $client->{cookie},
             remote_addr => $client->{peer} );
     };
     if ($@) {
         my $error = $@;
         $error =~ s/[\r\n]+/ /g;
-        warn "WebSocket session recheck failed; closing the affected connection: $error\n";
-        return 0;
+        warn "WebSocket session lookup failed; refusing the affected connection: $error\n";
+        return;
     }
+    return $session;
+}
+
+# _client_session_stands($state, $client)
+# Rejudges one session-bound connection through the shared cookie lookup
+# and account epoch check. A malformed stored expiry is a visible closed
+# result instead of an exception that escapes the socket loop.
+# Input: serving state and client record.
+# Output: boolean.
+sub _client_session_stands {
+    my ( $state, $client ) = @_;
+    my $session = _session_for_client( $state->{sessions}, $client );
     return 0 if !$session;
     return $state->{auth}->session_stands($session) ? 1 : 0;
 }
@@ -2283,6 +2293,11 @@ sub _drop_revoked_client {
       : $remaining_bound;
     my $drain_bound = defined $remaining_drain ? $remaining_drain : 9;
     if ( $drain_bound <= 0 ) {
+        # The absolute sweep deadline has elapsed. Queue the close behind
+        # the refusal and make one final nonblocking write attempt, without
+        # retaining the transport beyond its security bound.
+        _begin_draining_close( $state, $client, undef, '', 0.001, $now, 0 );
+        _flush_client( $state, $client );
         _drop_client( $cfg, $state, $client );
         return;
     }
@@ -2554,10 +2569,7 @@ sub _route_subscription {
     # lookup or creation, so a refused peer is told no collector
     # name, run or snapshot beside the refusal.
     if ( !$client->{peer_is_loopback} ) {
-        my $session = $sessions->from_cookie(
-            $client->{cookie},
-            remote_addr => $client->{peer},
-        );
+        my $session = _session_for_client( $sessions, $client );
         # Issue 573: the account as it stands now must hold the epoch
         # copied into the session at issue, judged by the one shared
         # Auth check; admission keeps the standing named refusal exactly,

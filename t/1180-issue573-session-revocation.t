@@ -799,6 +799,33 @@ my $WS_BOUND    = 10;
     }
     is( $lock_roots[0], $home_users,
         'overlay alias selects the true home-end lock root from the undiscarded root order' );
+    make_path( $home_users, $project_users );
+    wfile( File::Spec->catfile( $home_users, 'overlay_user.json' ),
+        $JSON->encode( { username => 'overlay_user', session_epoch => 'overlay-epoch' } ) );
+    my @revoke_lock_roots;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Auth::_account_lock = sub {
+            push @revoke_lock_roots, $_[1];
+            return 'lock-held';
+        };
+        local *Developer::Dashboard::Auth::_store_user_record = sub { return 1 };
+        $auth->revoke_sessions('overlay_user');
+    }
+    is( $revoke_lock_roots[0], $home_users,
+        'named revocation uses the same home-end lock root as account rotation and removal' );
+    @revoke_lock_roots = ();
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Auth::_account_lock = sub {
+            push @revoke_lock_roots, $_[1];
+            return 'lock-held';
+        };
+        local *Developer::Dashboard::Auth::_store_user_record = sub { return 1 };
+        $auth->revoke_sessions( 'overlay_user', roots => [ $home_users, $project_users, $home_users ] );
+    }
+    is( $revoke_lock_roots[0], $home_users,
+        'bulk revocation preserves the supplied home-end root before deduplicating account copies' );
 }
 
 {
@@ -891,6 +918,39 @@ my $WS_BOUND    = 10;
         'session lookup time does not extend the absolute ten-second revocation deadline' );
     close $fh if defined fileno $fh;
     unlink $path if -e $path;
+}
+
+{
+    my $store = bless { calls => 0 }, 'Local::Issue573::ThrowingSessionStore';
+    my $client = {
+        fd              => 573130,
+        peer_is_loopback => 0,
+        cookie          => 'dashboard_session=malformed-admission-expiry',
+        subs            => {},
+        out             => '',
+    };
+    my @refusals;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::WebSocket::_queue_subscription_refusal = sub {
+            push @refusals, [ @_ ];
+        };
+        local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+        my $completed = eval {
+            Developer::Dashboard::WebSocket::_route_subscription(
+                {}, { auth => bless( {}, 'Local::Issue573::RevokedAuth' ) },
+                $client, 'ws:collectors', {}, $store, {} );
+            1;
+        };
+        ok( $completed && $store->{calls} == 1 && @refusals == 1
+              && $refusals[0][2] =~ /helper login is required/
+              && !$client->{session_bound},
+            'malformed stored expiry at WebSocket admission produces the generic refusal without binding the client' )
+          or diag( 'completed=' . ( $completed ? 1 : 0 ) . ', calls=' . $store->{calls}
+              . ', refusals=' . scalar(@refusals) . ', message='
+              . ( @refusals ? ( $refusals[0][2] // '<undef>' ) : '<none>' )
+              . ', bound=' . ( $client->{session_bound} ? 1 : 0 ) );
+    }
 }
 
 {
@@ -1000,6 +1060,48 @@ my $WS_BOUND    = 10;
         '(88b) a delayed sweep closes a revoked client immediately when no ten-second drain budget remains' );
     close $late_fh if defined fileno $late_fh;
     unlink $late_path if -e $late_path;
+}
+
+SKIP: {
+    skip 'local stream socketpair is unavailable on Windows', 1 if $^O eq 'MSWin32';
+    require Socket;
+    my ( $server_sock, $peer_sock );
+    skip 'local stream socketpair could not be created', 1
+      if !socketpair( $server_sock, $peer_sock, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 );
+    my $now = 111;
+    my $client = {
+        fd                     => 573131,
+        sock                   => $server_sock,
+        phase                  => 'open',
+        session_bound          => 1,
+        session_bound_identity => 'ws:late-revocation',
+        cookie                 => 'dashboard_session=late-revocation',
+        peer                   => '203.0.113.5',
+        subs                   => { 'ws:late-revocation' => 1 },
+        out                    => '',
+    };
+    my $state = {
+        clients          => { $client->{fd} => $client },
+        sessions         => bless( {}, 'Local::Issue573::RevokedSessionStore' ),
+        session_sweep_at => 100,
+        producers        => {},
+    };
+    {
+        local *Developer::Dashboard::WebSocket::_monotonic_now = sub { return $now };
+        Developer::Dashboard::WebSocket::_sweep_session_bound( {}, $state );
+    }
+    my $wire = '';
+    while (1) {
+        my $chunk = '';
+        my $read = sysread( $peer_sock, $chunk, 65536 );
+        last if !defined $read || !$read;
+        $wire .= $chunk;
+    }
+    ok( !exists $state->{clients}{ $client->{fd} }
+          && index( $wire, 'session_revoked' ) >= 0
+          && index( $wire, "\x88\x00" ) >= 0,
+        'late sweep makes a best-effort refusal and close-frame write before immediate transport drop' );
+    close $peer_sock;
 }
 
 SKIP: {
@@ -3141,8 +3243,11 @@ SEAM
 
         my $layer_dir = File::Spec->catdir( $home, 'proj573disc', '.developer-dashboard' );
         my $aside     = $layer_dir . '-573-aside';
+        chdir $home or die "Unable to leave the project before moving its layer: $!";
         CORE::rename( $layer_dir, $aside ) or die "Unable to set the layer aside: $!";
         $make_loop->($layer_dir) or die "Unable to stage the layer loop: $!";
+        chdir File::Spec->catdir( $home, 'proj573disc' )
+          or die "Unable to return to the project after staging its layer loop: $!";
         ok( $indeterminate->($layer_dir) && -d $aside,
             'premise: the project layer directory cannot be judged - stat fails, not with ENOENT, the name standing' );
 
@@ -3161,8 +3266,11 @@ SEAM
             '(25) --all beside an unjudgeable discovered layer is loud likewise' )
           or diag("exit $all_exit, output: $all_out");
 
+        chdir $home or die "Unable to leave the project before restoring its layer: $!";
         CORE::unlink($layer_dir);
         CORE::rename( $aside, $layer_dir ) or die "Unable to restore the layer: $!";
+        chdir File::Spec->catdir( $home, 'proj573disc' )
+          or die "Unable to return to the project after restoring its layer: $!";
         is( ordinary( $rt, $proj_cookie ), 200,
             '(25) guard: the shadow was really at risk - restored, the project session stands, which is why the loudness was owed' );
         chdir $REPO or die "Unable to chdir to $REPO: $!";
@@ -4304,8 +4412,9 @@ SKIP: {
         [ File::Spec->catfile( $REPO, 'docs', 'wiki', 'Setup.md' ), 'Setup Wiki' ],
         [ File::Spec->catfile( $REPO, 'docs', 'wiki', 'Dictionary.md' ), 'Dictionary Wiki' ],
     );
-    skip 'Wiki sources are not shipped in the release archive', 5
-      if !-d File::Spec->catdir( $REPO, 'docs', 'wiki' );
+    skip 'Wiki or coverage sources are not shipped in the release archive', 5
+      if !-d File::Spec->catdir( $REPO, 'docs', 'wiki' )
+      || !-f File::Spec->catfile( $REPO, 'docs', 'coverage', 'routes-features.md' );
     my $coverage_path = File::Spec->catfile( $REPO, 'docs', 'coverage', 'routes-features.md' );
     open my $coverage_fh, '<:raw', $coverage_path
       or die "Unable to read $coverage_path: $!";

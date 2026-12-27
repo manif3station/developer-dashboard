@@ -1038,8 +1038,11 @@ sub revoke_sessions {
     my @failures;
     # Issue 573: the bulk seat may hand in the reachable roots it
     # discovered best effort; a named revoke discovers strict, as always.
-    my @candidate_paths = $self->_user_file_candidates( $username, $args{roots} );
-    my $home_lock_root = @candidate_paths ? dirname( $candidate_paths[-1] ) : undef;
+    my @user_roots = ref( $args{roots} ) eq 'ARRAY'
+      ? @{ $args{roots} }
+      : $self->{paths}->users_roots( read_only => 1 );
+    my $home_lock_root = @user_roots ? $user_roots[-1] : undef;
+    my @candidate_paths = $self->_user_file_candidates( $username, \@user_roots );
     my ( @candidates, %seen_candidate );
     for my $candidate (@candidate_paths) {
         next if $seen_candidate{ _account_path_identity($candidate) }++;
