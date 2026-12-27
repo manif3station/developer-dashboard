@@ -205,6 +205,15 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
         'issue 547: fixture child keeps the staged Socket pair ahead of core Perl XS paths' );
 }
 {
+    my $candidate = 0;
+    is(
+        _issue547_pick_free_port(
+            sub { ++$candidate },
+            sub { $_[0] <= 64 },
+        ),
+        65,
+        'issue 547: port selection survives a long run of occupied candidates'
+    );
     my @candidates = ( 45231, 45232, 45233 );
     my %occupied = ( 45231 => 1, 45232 => 1 );
     is(
@@ -221,7 +230,7 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
     };
     my $exhaustion_error = $@;
     ok( $died, 'issue 547: port selection dies when every candidate is occupied' );
-    like( $exhaustion_error, qr/could not select a free local port after 16 attempts/,
+    like( $exhaustion_error, qr/could not select a free local port after 128 attempts/,
         'issue 547: port selection reports exhaustion instead of using an occupied port' );
 }
 ok( !_issue547_should_skip_workflow_contract( 1, 0 ),
@@ -777,17 +786,17 @@ my @servers;
 # _issue547_pick_free_port($allocate_port, $is_listening)
 # Chooses a local port that is not already accepting connections.
 # Input: allocator and listener-check code references.
-# Output: a free positive port, or dies after 16 occupied/invalid candidates.
+# Output: a free positive port, or dies after 128 occupied/invalid candidates.
 sub _issue547_pick_free_port {
     my ( $allocate_port, $is_listening ) = @_;
     die 'issue 547 port selection requires allocator and listener callbacks'
       if ref $allocate_port ne 'CODE' || ref $is_listening ne 'CODE';
-    for ( 1 .. 16 ) {
+    for ( 1 .. 128 ) {
         my $port = $allocate_port->();
         next if !defined $port || $port !~ /\A\d+\z/ || $port < 1;
         return $port if !$is_listening->($port);
     }
-    die "issue 547 could not select a free local port after 16 attempts\n";
+    die "issue 547 could not select a free local port after 128 attempts\n";
 }
 
 # _issue547_port_is_listening($port)
