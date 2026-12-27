@@ -18,6 +18,8 @@ use Developer::Dashboard::Collector;
 use Developer::Dashboard::IndicatorStore;
 use Developer::Dashboard::JSON qw(json_encode);
 use Developer::Dashboard::Platform qw(command_in_path);
+use Developer::Dashboard::SkillDispatcher;
+use Developer::Dashboard::SkillManager;
 use Developer::Dashboard::Web::App;
 
 # Issue 548 pins: a missed collectors delta, an empty payload
@@ -1698,7 +1700,104 @@ SKIP: {
         'Windows spawn wrapper preserves native validation for non-hash options' );
 }
 
+for my $class (qw(Developer::Dashboard::SkillManager Developer::Dashboard::SkillDispatcher)) {
+    my $failed = _issue548_stream_spawn_probe( $class, 0 );
+    like( $failed->{error}, qr/unable to retain GoRoutine child process 424247 handle/,
+        "$class reports the handle retention failure" );
+    is_deeply( $failed->{terminated}, [ [ 501, 1 ] ],
+        "$class terminates the child after handle retention fails" );
+    is_deeply( $failed->{closed}, [501, 502],
+        "$class closes both process handles after handle retention fails" );
+    is( $failed->{attribute_releases}, 1,
+        "$class releases its bounded standard handles after handle retention fails" );
+
+    my $successful = _issue548_stream_spawn_probe( $class, 1 );
+    is( $successful->{pid}, 424247,
+        "$class returns the child pid after successful handle retention" );
+    is_deeply( $successful->{terminated}, [],
+        "$class does not terminate a child after successful handle retention" );
+    is_deeply( $successful->{closed}, [501, 502],
+        "$class closes both process handles after successful handle retention" );
+    is( $successful->{attribute_releases}, 1,
+        "$class releases its bounded standard handles after successful spawn" );
+    Developer::Dashboard::GoRoutine::release_child( $successful->{pid} );
+}
+
 done_testing();
+
+# _issue548_stream_spawn_probe($class, $open_success)
+# Calls one Windows streaming spawner with fake native APIs and a controllable
+# process-handle open result. Input: SkillManager or SkillDispatcher class name
+# and a boolean indicating whether Win32::Process::Open succeeds. Output: a
+# hashref containing the returned pid or error, terminated process handles,
+# closed process/thread handles, and standard-handle release count.
+sub _issue548_stream_spawn_probe {
+    my ( $class, $open_success ) = @_;
+    my ( @closed, @terminated, $attribute_releases, $pid, $error );
+    local $^O = 'MSWin32';
+    local $INC{'Win32/API.pm'} = __FILE__;
+    local $INC{'Win32API/File.pm'} = __FILE__;
+    local $INC{'Win32/Process.pm'} = __FILE__;
+    no warnings qw(redefine once);
+    local *Win32::API::new = sub {
+        return bless { name => $_[2] }, 'Win32::API';
+    };
+    local *Win32::API::Call = sub {
+        my $name = $_[0]{name};
+        if ( $name eq 'CreateProcessA' ) {
+            $_[10] = $Config::Config{ptrsize} == 8
+              ? pack( 'Q Q L L', 501, 502, 424247, 0 )
+              : pack( 'L L L L', 501, 502, 424247, 0 );
+            return 1;
+        }
+        if ( $name eq 'TerminateProcess' ) {
+            push @terminated, [ $_[1], $_[2] ];
+            return 1;
+        }
+        if ( $name eq 'CloseHandle' ) {
+            push @closed, $_[1];
+            return 1;
+        }
+        return 0 if $name eq 'GetLastError';
+        die "Unexpected fake Win32 API call '$name'\n";
+    };
+    local *Win32API::File::GetOsFHandle = sub { return 401 };
+    local *Win32::Process::Open = sub {
+        return 0 if !$open_success;
+        $_[0] = bless {}, 'Win32::Process';
+        return 1;
+    };
+    no strict 'refs';
+    local *{"${class}::_windows_command_line"} = sub { return 'fake-command'; };
+    local *{"${class}::_bounded_handle_list"} = sub {
+        $attribute_releases = 0;
+        return ( [ 411, 412, 413 ], 499, sub { ++$attribute_releases; return 1 } );
+    };
+
+    my $object = bless {}, $class;
+    my $called = eval {
+        if ( $class eq 'Developer::Dashboard::SkillManager' ) {
+            $pid = $object->_spawn_streaming_child(
+                'stdin-read', 'stdin-write', 'stdout-read', 'stdout-write',
+                'stderr-read', 'stderr-write', ['fake-command']
+            );
+        }
+        else {
+            $pid = $object->_spawn_streaming_child(
+                'stdin-read', 'stdout-write', 'stderr-write', ['fake-command']
+            );
+        }
+        1;
+    };
+    $error = $@ if !$called;
+    return {
+        pid                => $pid,
+        error              => $error,
+        closed             => \@closed,
+        terminated         => \@terminated,
+        attribute_releases => $attribute_releases,
+    };
+}
 
 __END__
 
@@ -1784,5 +1883,11 @@ were correct by read and unpinned, and disabling the JS breadth
 alone had left the file green before they existed. On Windows, a new spawn
 handle failure must raise before the child runs its command; the test pins
 both the explicit error and the absent side-effect file.
+The test also drives both SkillManager and SkillDispatcher streaming
+spawners through fake Win32 APIs, proving a failed handle retention
+terminates the child, closes its process and thread handles, releases
+bounded standard handles, and reports the original error. Their successful
+retention paths must return the pid without termination and close both
+native handles.
 
 =cut

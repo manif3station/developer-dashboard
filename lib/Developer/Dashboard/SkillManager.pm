@@ -2380,7 +2380,32 @@ sub _spawn_streaming_child {
         die "CreateProcessA returned no child process id\n";
     }
     require Developer::Dashboard::GoRoutine;
-    Developer::Dashboard::GoRoutine::_keep_spawn_handle($pid);
+    my $retained = eval {
+        Developer::Dashboard::GoRoutine::_keep_spawn_handle($pid);
+        1;
+    };
+    if ( !$retained ) {
+        my $retention_error = $@ || "Unable to retain GoRoutine child process $pid handle\n";
+        my @cleanup_errors;
+        my $terminated = eval {
+            my $terminate = Win32::API->new( 'kernel32', 'TerminateProcess', 'N N', 'I' );
+            die "could not create TerminateProcess API\n" if !defined $terminate;
+            die "TerminateProcess failed\n" if !$terminate->Call( $h_process, 1 );
+            1;
+        };
+        push @cleanup_errors, 'TerminateProcess cleanup: ' . ( $@ || 'failed' )
+          if !$terminated;
+        for my $handle ( $h_process, $h_thread ) {
+            next if !$handle;
+            my $closed = eval { $close->Call($handle) };
+            push @cleanup_errors, "CloseHandle cleanup failed for process handle $handle: "
+              . ( $@ || 'native call returned false' )
+              if !$closed;
+        }
+        die $retention_error . ( @cleanup_errors
+            ? "Streaming child cleanup failed: " . join( '; ', @cleanup_errors ) . "\n"
+            : '' );
+    }
     $close->Call($h_process);
     $close->Call($h_thread);
     return $pid;

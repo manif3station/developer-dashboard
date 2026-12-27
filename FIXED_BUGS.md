@@ -14,8 +14,11 @@
   retain a process handle even though the command had already started. Wrapper
   children now stay suspended until handle retention succeeds; a failed
   capture terminates the child before command side effects and reports an
-  explicit spawn error. `Win32::Process` is now declared as a Windows-only
-  runtime prerequisite for retained handles.
+  explicit spawn error. Streaming children from SkillManager and
+  SkillDispatcher are terminated and their native process/thread handles are
+  closed if retention fails; cleanup failures are reported with the original
+  retention error. `Win32::Process` is now declared as a Windows-only runtime
+  prerequisite for retained handles.
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card

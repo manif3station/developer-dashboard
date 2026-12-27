@@ -10,7 +10,9 @@ Unreleased
     handle is retained for exit-status reporting. Windows now declares
     Win32::Process as a runtime prerequisite for that handle. Handle capture
     failure terminates the child before command side effects and reports a
-    spawn error.
+    spawn error. SkillManager and SkillDispatcher also terminate newly
+    created streaming children and close their native process/thread handles
+    when handle retention fails, reporting any cleanup failure explicitly.
 
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product
