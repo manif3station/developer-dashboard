@@ -5943,6 +5943,28 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
 {
     no warnings qw(redefine once);
     local $Issue618CleanupLock::ACTIVE = 0;
+    local $Issue618CleanupLock::RECORDED_UNDER_LOCK = 0;
+    my $cr = bless {
+        collectors => bless {}, 'Issue618CleanupLock',
+    }, 'Developer::Dashboard::CollectorRunner';
+    local *Developer::Dashboard::CollectorRunner::_with_loop_publication_lock = sub {
+        my ( $self, $name, $callback ) = @_;
+        local $Issue618CleanupLock::ACTIVE = 1;
+        return $callback->();
+    };
+    local *Developer::Dashboard::CollectorRunner::_statefile = sub { '/missing/alpha618.loop' };
+    local *Developer::Dashboard::CollectorRunner::_pidfile = sub { '/missing/alpha618.pid' };
+    my $clean = $cr->_cleanup_loop_files(
+        'alpha618', {
+            name => 'alpha618', pid => 618912, runtime => 'root618', home => '/root618',
+            kind => 'collector', startticks => '123456',
+        }, 1, 1, 1 );
+    ok( $clean && $Issue618CleanupLock::RECORDED_UNDER_LOCK,
+        'graceful loop shutdown reconciles user-stop status after both files disappear' );
+}
+{
+    no warnings qw(redefine once);
+    local $Issue618CleanupLock::ACTIVE = 0;
     local $Issue618CleanupLock::CLEARED_UNDER_LOCK = 0;
     my $cr = bless {
         collectors => bless {}, 'Issue618CleanupLock',
@@ -6113,6 +6135,27 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
 }
 {
     no warnings qw(redefine once);
+    require Developer::Dashboard::UpdateManager;
+    my @stop_options;
+    my $runner = bless { stop_options => \@stop_options }, 'Issue618StopOptionsRunner';
+    my $store = bless {}, 'Issue618StopOptionsStore';
+    my $rt = bless { runner => $runner, collectors => $store }, 'Developer::Dashboard::RuntimeManager';
+    my $updater = bless { runner => $runner }, 'Developer::Dashboard::UpdateManager';
+    $rt->_stop_loop_failures('rollback618');
+    $updater->_stop_collectors('update618');
+    local *Developer::Dashboard::RuntimeManager::_collector_job_by_name = sub { return { name => 'watch618' } };
+    local *Developer::Dashboard::RuntimeManager::_collector_stalled_for_watchdog = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_collector_watchdog_window = sub { ( 0, 'window618', 0 ) };
+    local *Developer::Dashboard::RuntimeManager::_collector_restart_limit = sub { 5 };
+    local *Developer::Dashboard::RuntimeManager::_loop_job_for_named_start = sub { return { name => 'watch618' } };
+    local *Developer::Dashboard::RuntimeManager::_collector_runtime_ready = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_log_collector_watchdog_event = sub { 1 };
+    $rt->_supervise_one_collector( 'watch618', { pid => 618913 } );
+    is_deeply( [ map { $_->{record_user_stop} } @stop_options ], [ 0, 0, 0 ],
+        'rollback, update, and watchdog stops never create user-stop records implicitly' );
+}
+{
+    no warnings qw(redefine once);
     my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
     my $starts = 0;
     local *Developer::Dashboard::RuntimeManager::stop_collectors = sub {
@@ -6161,6 +6204,20 @@ done_testing();
     sub record_stopped { die "status lock timeout\n" }
 }
 {
+    package Issue618StopOptionsRunner;
+    sub stop_loop {
+        my ( $self, $name, $options ) = @_;
+        push @{ $self->{stop_options} }, $options;
+        return undef;
+    }
+    sub start_loop { return 618914 }
+}
+{
+    package Issue618StopOptionsStore;
+    sub read_status { return {} }
+    sub write_status { return 1 }
+}
+{
     package Issue618CollectorLockPaths;
     sub collector_dir { return $_[0]->{dir} }
     sub secure_file_permissions { return 1 }
@@ -6186,7 +6243,9 @@ Pins issue 618: every external stop command and process-table
 scan is wall-clock bounded and charged to one shared deadline,
 a failed KILL is reported truthfully instead of dying, record
 consumption rechecks the published generation under lock, and
-the identity gate is never skipped to save time.
+the identity gate is never skipped to save time. It also pins
+collector status and log lock deadlines, graceful loop cleanup,
+and separate internal versus user-stop status updates.
 
 =head1 WHY IT EXISTS
 

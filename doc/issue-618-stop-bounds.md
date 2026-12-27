@@ -43,7 +43,9 @@ their blocking behavior during normal operation. User-stop status writes stay
 inside the collector publication lock and before loop-file removal, so a lock
 failure retains the loop evidence and a successor cannot be cleared after it
 starts. Internal cleanup clears stale running counters without writing a
-user-stop timestamp.
+user-stop timestamp. If a collector handles TERM and removes both loop files,
+the waiting stop still reconciles status under the publication lock. Internal
+rollback, watchdog, and update stops explicitly avoid user-stop records.
 
 The focused regression test is `t/1203-issue618-stop-bounds.t`:
 

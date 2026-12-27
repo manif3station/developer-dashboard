@@ -965,7 +965,10 @@ stop deadline and retain state when the lock cannot be acquired in time.
 Collector status and log locks use the same deadline during stop operations and
 keep their established blocking behavior outside a stop. Stop status updates
 run before loop-file removal, and internal cleanup clears stale running counters
-without recording a user-stop timestamp.
+without recording a user-stop timestamp. If a collector removes its own loop
+files after TERM, the waiting stop still reconciles status under the publication
+lock. Internal rollback, watchdog, and update stops do not create user-stop
+records.
 Unconfirmed collector cleanup remains an unclean stop result. Post-KILL confirmation
 uses that same deadline. Internal restart returns
 detailed stop results without recording idle collectors as user-stopped.

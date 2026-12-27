@@ -7306,7 +7306,10 @@ sub _stop_loop_failures {
     my ( $self, @names ) = @_;
     my @failures;
     for my $name (@names) {
-        my $ok = eval { $self->{runner}->stop_loop($name); 1 };
+        my $ok = eval {
+            $self->{runner}->stop_loop( $name, { record_user_stop => 0 } );
+            1;
+        };
         next if $ok;
         my $error = $@ || 'unknown error';
         chomp $error;
@@ -8618,7 +8621,10 @@ sub _supervise_one_collector {
 
     my $stopped_stalled = 0;
     if ($running_entry) {
-        my $ok = eval { $self->{runner}->stop_loop($name); 1 };
+        my $ok = eval {
+            $self->{runner}->stop_loop( $name, { record_user_stop => 0 } );
+            1;
+        };
         if ( !$ok ) {
             my $error = $@;    # the failed stop_loop eval always leaves a truthy $@, so it carries the message
             chomp $error;

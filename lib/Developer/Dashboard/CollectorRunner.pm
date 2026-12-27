@@ -4094,7 +4094,9 @@ sub _cleanup_loop_files {
         }
         elsif ( ref($expected) eq 'HASH' && !$expected->{state_absent} ) {
             return 0 if -e $pidfile || -l $pidfile;
-            return 1;
+            # The loop may have handled TERM and removed both files itself.
+            # With no pidfile there is no replacement generation to adopt;
+            # continue so the caller can reconcile status under this lock.
         }
         if ( ref($expected) eq 'HASH' && $expected->{state_absent}
             && defined $expected->{pidfile_pid} && -f $pidfile )

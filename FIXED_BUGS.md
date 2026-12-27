@@ -29,7 +29,9 @@
   Collector status and log locks now use the same deadline during stop work,
   and user-stop status is written before loop-file removal while the collector
   publication lock is held. Internal cleanup clears stale running counters
-  without recording a user-stop timestamp.
+  without recording a user-stop timestamp. Graceful TERM cleanup still
+  reconciles status after both loop files disappear, and internal rollback,
+  watchdog, and update stops explicitly avoid user-stop records.
   Internal restart no longer records idle collectors as user stops, still
   selects configured automatic idle collectors for restart, and reports
   supervisor survivors and withheld restarts explicitly.
