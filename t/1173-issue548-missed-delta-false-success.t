@@ -1711,6 +1711,12 @@ for my $class (qw(Developer::Dashboard::SkillManager Developer::Dashboard::Skill
     is( $failed->{attribute_releases}, 1,
         "$class releases its bounded standard handles after handle retention fails" );
 
+    my $cleanup_failed = _issue548_stream_spawn_probe( $class, 0, 1 );
+    like( $cleanup_failed->{error}, qr/\nStreaming child cleanup failed:/,
+        "$class separates cleanup diagnostics from the retention error" );
+    like( $cleanup_failed->{error}, qr/TerminateProcess cleanup:.*CloseHandle cleanup failed/s,
+        "$class reports termination and native handle cleanup failures" );
+
     my $successful = _issue548_stream_spawn_probe( $class, 1 );
     is( $successful->{pid}, 424247,
         "$class returns the child pid after successful handle retention" );
@@ -1725,14 +1731,15 @@ for my $class (qw(Developer::Dashboard::SkillManager Developer::Dashboard::Skill
 
 done_testing();
 
-# _issue548_stream_spawn_probe($class, $open_success)
+# _issue548_stream_spawn_probe($class, $open_success, $cleanup_failure)
 # Calls one Windows streaming spawner with fake native APIs and a controllable
 # process-handle open result. Input: SkillManager or SkillDispatcher class name
-# and a boolean indicating whether Win32::Process::Open succeeds. Output: a
+# and booleans indicating whether Win32::Process::Open succeeds and native
+# cleanup calls fail. Output: a
 # hashref containing the returned pid or error, terminated process handles,
 # closed process/thread handles, and standard-handle release count.
 sub _issue548_stream_spawn_probe {
-    my ( $class, $open_success ) = @_;
+    my ( $class, $open_success, $cleanup_failure ) = @_;
     my ( @closed, @terminated, $attribute_releases, $pid, $error );
     local $^O = 'MSWin32';
     local $INC{'Win32/API.pm'} = __FILE__;
@@ -1752,11 +1759,11 @@ sub _issue548_stream_spawn_probe {
         }
         if ( $name eq 'TerminateProcess' ) {
             push @terminated, [ $_[1], $_[2] ];
-            return 1;
+            return $cleanup_failure ? 0 : 1;
         }
         if ( $name eq 'CloseHandle' ) {
             push @closed, $_[1];
-            return 1;
+            return $cleanup_failure ? 0 : 1;
         }
         return 0 if $name eq 'GetLastError';
         die "Unexpected fake Win32 API call '$name'\n";
@@ -1888,6 +1895,7 @@ spawners through fake Win32 APIs, proving a failed handle retention
 terminates the child, closes its process and thread handles, releases
 bounded standard handles, and reports the original error. Their successful
 retention paths must return the pid without termination and close both
-native handles.
+native handles. Failed termination and close calls must appear after the
+retention error on a separate line.
 
 =cut

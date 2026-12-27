@@ -2386,6 +2386,8 @@ sub _spawn_streaming_child {
     };
     if ( !$retained ) {
         my $retention_error = $@ || "Unable to retain GoRoutine child process $pid handle\n";
+        $retention_error = "$retention_error";
+        $retention_error .= "\n" if $retention_error !~ /\n\z/;
         my @cleanup_errors;
         my $terminated = eval {
             my $terminate = Win32::API->new( 'kernel32', 'TerminateProcess', 'N N', 'I' );
