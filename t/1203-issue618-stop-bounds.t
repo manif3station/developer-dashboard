@@ -422,14 +422,12 @@ sub _mark618 {
 BEGIN { _mark618('boot') }
 # Reap -1 staging (hostile read, item 1): installed before
 # any product module compiles, and only in the reap cells,
-# so no other cell rides it. The override is keyed on the
-# product's own ending signal, never on a clock: until that
-# signal the real waitpid answers (0, the hung child
-# standing, so the main loop cannot leave early on -1), the
-# real kill is sent first so nothing leaks, and from then
-# waitpid answers -1, nobody to wait for - the shape a
-# Windows child ended by taskkill can answer. In the reap
-# shape TERM alone holds waitpid at 0 through the grace and
+# so no other cell rides it. POSIX maps the product's real
+# ending signal to -1 after sending the real signal. Windows
+# maps an actually reaped root to -1 only after native
+# taskkill has run; until then the real waitpid keeps the
+# root grace and fallback kill intact. In the reap shape
+# TERM alone holds POSIX waitpid at 0 through the grace and
 # only KILL turns it -1, so the grace and reap loops are
 # judged on their own lines. Every -1 is counted: a loop
 # treating -1 as down looks once, a loop burning its whole
@@ -452,6 +450,11 @@ BEGIN {
                 for my $pid (@pids) {
                     my $abs = abs $pid;
                     $main::WAIT618{seen}{$abs}++;
+                    if ( $^O eq 'MSWin32'
+                        && $abs == ( $main::WAIT618{root_pid} || 0 ) )
+                    {
+                        $main::WAIT618{native_fallback} = 1;
+                    }
                     if ( $ENV{FAKE618_WAITPID618} eq 'grace'
                         || $sig eq 'KILL' || $sig eq '9' )
                     {
@@ -464,6 +467,40 @@ BEGIN {
         };
         *CORE::GLOBAL::waitpid = sub {
             my ( $pid, $flags ) = @_;
+            if ( $^O eq 'MSWin32'
+                && $pid
+                && $main::WAIT618{root_pid}
+                && $pid == $main::WAIT618{root_pid} )
+            {
+                if ( $main::WAIT618{root_reaped} ) {
+                    $main::WAIT618{minus}++;
+                    $? = -1;
+                    return -1;
+                }
+                my $result = CORE::waitpid( $pid, $flags || 0 );
+                if ( $result == $pid ) {
+                    $main::WAIT618{root_reaped} = 1;
+                    $main::WAIT618{minus}++;
+                    $? = -1;
+                    return -1;
+                }
+                return $result;
+            }
+            if ( $^O eq 'MSWin32'
+                && $pid
+                && $main::WAIT618{killer_pid}
+                && $pid == $main::WAIT618{killer_pid} )
+            {
+                my $result = CORE::waitpid( $pid, $flags || 0 );
+                if ( $result == $pid ) {
+                    $main::WAIT618{taskkill_status} = $? >> 8;
+                    $main::WAIT618{tree_end} = 1
+                      if $main::WAIT618{taskkill_status} == 0
+                      && $main::WAIT618{root_reaped}
+                      && !$main::WAIT618{native_fallback};
+                }
+                return $result;
+            }
             if ( $pid && $main::WAIT618{down}{$pid} ) {
                 $main::WAIT618{minus}++;
                 $? = -1;
@@ -2401,9 +2438,9 @@ my $result = eval {
             *Developer::Dashboard::ProcessSupervision::_windows_end_bounded_tree =
               sub {
                 my ($pid) = @_;
+                $WAIT618{root_pid} = $pid;
                 my $killer = $end_tree->($pid);
-                $WAIT618{down}{$pid} = 1;
-                $WAIT618{tree_end} = 1 if defined $killer && $killer > 0;
+                $WAIT618{killer_pid} = $killer if defined $killer && $killer > 0;
                 return $killer;
               };
         }
