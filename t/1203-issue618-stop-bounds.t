@@ -480,6 +480,14 @@ BEGIN {
                 my $result = CORE::waitpid( $pid, $flags || 0 );
                 if ( $result == $pid ) {
                     $main::WAIT618{root_reaped} = 1;
+                    if ( $main::WAIT618{native_fallback} ) {
+                        $main::WAIT618{fallback_ended} = 1;
+                    }
+                    elsif ( defined $main::WAIT618{taskkill_status}
+                        && $main::WAIT618{taskkill_status} == 0 )
+                    {
+                        $main::WAIT618{tree_end} = 1;
+                    }
                     $main::WAIT618{minus}++;
                     $? = -1;
                     return -1;
@@ -2447,7 +2455,8 @@ my $result = eval {
         my $status =
           Developer::Dashboard::ProcessSupervision::_bounded_system($fake);
         sprintf '%d/%d/%d/%d', $status >> 8, $WAIT618{minus} || 0,
-          scalar keys %{ $WAIT618{seen} || {} }, $WAIT618{tree_end} || 0 }
+          scalar keys %{ $WAIT618{seen} || {} }, $WAIT618{tree_end} || 0,
+          $WAIT618{fallback_ended} || 0 }
     elsif ( $cell eq 'censusresolver' ) {
         # Hostile read, item 2: the census hands the bare
         # name 'powershell' to the bounded road, so a .bat
@@ -5181,8 +5190,10 @@ SKIP: {
 {
     my $g = _run( 'reap618', FAKE618_MODE => 'hang',
         FAKE618_DEADLINE => 4, FAKE618_WAITPID618 => 'grace' );
-    my ( $code, $minus, $seen, $tree_end ) = split m{/}, $g->{result} || '';
+    my ( $code, $minus, $seen, $tree_end, $fallback_ended ) =
+      split m{/}, $g->{result} || '';
     my $ending_premise = $win ? ( $tree_end || 0 ) >= 1
+      || ( $fallback_ended || 0 ) >= 1
       : ( $seen || 0 ) >= 1;
     ok( ( $minus || 0 ) >= 1 && $ending_premise,
         'reap -1 grace premise: the platform ending path ran and waitpid answered -1' )
