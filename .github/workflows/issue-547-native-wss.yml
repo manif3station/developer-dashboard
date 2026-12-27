@@ -115,6 +115,7 @@ jobs:
           if ($env:PERL5LIB) { $socketPaths += $env:PERL5LIB }
           $env:PERL5LIB = ($socketPaths -join ';')
           "PERL5LIB=$env:PERL5LIB" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "DEVELOPER_DASHBOARD_PERL5LIB_PREPEND=$socketArchLib" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           perl -MSocket -e 'die qq{Socket version mismatch: $Socket::VERSION\n} if $Socket::VERSION < 2.041; Socket::inet_pton(Socket::AF_INET(), "127.0.0.1") or die qq{Socket inet_pton failed\n}; print qq{Socket $Socket::VERSION loaded with its native bootstrap\n};'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

@@ -10,7 +10,10 @@ The Windows runner stages Socket 2.043 with its matching XS bootstrap in an
 isolated local library. MakeMaker places both `Socket.pm` and the XS binary in
 the architecture-specific directory. The workflow checks that location, sets
 `PERL5LIB` in the active PowerShell process before the Socket probe, and
-exports the same path for later workflow steps.
+exports the same path for later workflow steps. The test passes the staged
+architecture-specific directory through `DEVELOPER_DASHBOARD_PERL5LIB_PREPEND`
+so each fixture child keeps the module and native bootstrap together ahead of
+older core XS copies after normalisation.
 
 The workflow assertions in `t/1174-issue547-wss-bridge.t` run in Git
 checkouts and fail if the workflow file is missing. Distribution archives

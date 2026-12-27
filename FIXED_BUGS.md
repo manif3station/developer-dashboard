@@ -6,8 +6,10 @@
   directory even though MakeMaker installed it under the architecture-specific
   directory. The proof now verifies the architecture-specific module and
   activates the staged PERL5LIB before loading Socket in that same workflow
-  step. Its repository-only contract test skips outside Git checkouts and
-  fails in a checkout if the workflow file is missing.
+  step. The fixture child also keeps that staged path ahead of older core XS
+  copies during Perl environment normalisation. Its repository-only contract
+  test skips only outside Git checkouts with no workflow file and fails in a
+  checkout if the workflow file is missing.
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card

@@ -162,8 +162,10 @@ my $JSON = JSON::XS->new->allow_nonref;
 
 # _fixture_child_perl5lib()
 # Builds the ordered Perl library path passed to dashboard child processes.
-# Input: none; reads this test's @INC and checkout location.
-# Output: PERL5LIB string with Perl core ahead of checkout-local libraries.
+# Input: none; reads this test's @INC, checkout location and optional staged
+# XS override from DEVELOPER_DASHBOARD_PERL5LIB_PREPEND.
+# Output: PERL5LIB string that keeps a staged native Socket pair ahead of the
+# active Perl core paths while retaining checkout-local library ordering.
 sub _fixture_child_perl5lib {
     my $repo_root = abs_path( File::Spec->catdir( $Bin, '..' ) );
     my $dashboard_lib = File::Spec->catdir( $repo_root, 'lib' );
@@ -184,6 +186,24 @@ die 'DD_REQUIRE_ITHREADS is set but this Perl has no interpreter threads; t/1174
   if $ENV{DD_REQUIRE_ITHREADS} && !$Config::Config{useithreads};
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
+my $socket_pair_dir = tempdir( CLEANUP => 1 );
+{
+    local $ENV{DEVELOPER_DASHBOARD_PERL5LIB_PREPEND} = $socket_pair_dir;
+    my $path_sep = Developer::Dashboard::PerlEnv::path_separator();
+    my @child_paths = split /\Q$path_sep\E/, _fixture_child_perl5lib();
+    my $socket_pair_index = -1;
+    my $perl_core_index  = -1;
+    for my $index ( 0 .. $#child_paths ) {
+        my $path = File::Spec->canonpath( $child_paths[$index] );
+        $socket_pair_index = $index
+          if $path eq File::Spec->canonpath($socket_pair_dir);
+        $perl_core_index = $index
+          if $path eq File::Spec->canonpath( $Config::Config{privlib} );
+    }
+    ok( $socket_pair_index >= 0 && $perl_core_index >= 0
+          && $socket_pair_index < $perl_core_index,
+        'issue 547: fixture child keeps the staged Socket pair ahead of core Perl XS paths' );
+}
 ok( !_issue547_should_skip_workflow_contract( 1, 0 ),
     'issue 547 workflow gate: a Git checkout cannot skip a missing workflow' );
 ok( !_issue547_should_skip_workflow_contract( 0, 1 ),
@@ -195,7 +215,7 @@ my $native_workflow_path = File::Spec->catfile(
     $Bin, '..', '.github', 'workflows', 'issue-547-native-wss.yml'
 );
 SKIP: {
-    skip 'workflow contract is repository-only; distribution archives omit .github', 13
+    skip 'workflow contract is repository-only; distribution archives omit .github', 14
       if _issue547_should_skip_workflow_contract(
         -e $repository_metadata, -e $native_workflow_path );
     my $native_workflow_fh;
@@ -234,6 +254,9 @@ SKIP: {
     like( $native_workflow,
         qr/\$env:PERL5LIB\s*=\s*\(\$socketPaths\s+-join\s+';'\)/,
         'issue 547 workflow contract: Windows activates staged Socket before probing the native pair' );
+    like( $native_workflow,
+        qr/DEVELOPER_DASHBOARD_PERL5LIB_PREPEND=\$socketArchLib/,
+        'issue 547 workflow contract: the fixture child receives the staged Socket XS directory' );
 }
 # The required-node guard stands here, at the top, before the
 # certificate premise, any server and the collector loop: the
@@ -3159,7 +3182,10 @@ Strawberry's core module is older than the declared Socket API
 floor. It verifies Socket.pm in that architecture-specific
 tree and activates the staged PERL5LIB in the same PowerShell
 step before loading Socket, then exports that path to later
-steps.
+steps. Fixture children add the staged architecture-specific
+directory ahead of Perl core paths so Socket.pm and its XS
+bootstrap remain the same pair after child environment
+normalisation.
 The native prerequisite pin loads Socket's required inet_pton
 API as well as its Perl module, so a mismatched XS bootstrap
 fails before a fixture child can hide the dependency problem.
