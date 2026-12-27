@@ -1648,8 +1648,11 @@ SKIP: {
         Developer::Dashboard::GoRoutine::_keep_spawn_handle(424246);
         1;
     } ? '' : $@;
-    like( $error, qr/unable to retain GoRoutine child process 424246 handle/,
-        'Windows spawn handle capture failure is explicit' );
+    like( $error,
+        qr/unable to retain GoRoutine child process 424246 handle: Win32::Process::Open returned no process object/,
+        'Windows spawn handle capture failure names the missing process object' );
+    ok( !Developer::Dashboard::GoRoutine::is_spawn_child(424246),
+        'Windows spawn handle capture failure leaves no registry entry' );
 }
 
 SKIP: {

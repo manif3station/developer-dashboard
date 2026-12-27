@@ -102,8 +102,9 @@ sub _keep_spawn_handle {
             *Win32::Process::CLONE_SKIP = sub { 1 };
         }
         my $object;
-        Win32::Process::Open( $object, $pid, 0 )
-          or die "unable to open GoRoutine child process $pid\n";
+        my $opened = Win32::Process::Open( $object, $pid, 0 );
+        die "Win32::Process::Open returned no process object\n"
+          if !$opened || !ref $object;
         $object;
     };
     if ( !$opened || $@ ) {
