@@ -4951,9 +4951,25 @@ sub _write_ajax_spawn_record {
     # Every writer holds it across read, merge and replacement;
     # locking the record inode itself would leave a race because
     # rename installs a new inode at the same path.
+    # Inside a stop, acquire it nonblocking and charge each wait
+    # to the shared deadline; outside a stop keep the established
+    # blocking lock behaviour.
     my $lock_path = "$path.lock";
     open my $lock_fh, '>>', $lock_path or return 0;
-    flock( $lock_fh, LOCK_EX ) or return 0;
+    if ( defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE ) {
+        my $locked = 0;
+        while ( !_stop_deadline_spent() ) {
+            if ( flock( $lock_fh, LOCK_EX | LOCK_NB ) ) {
+                $locked = 1;
+                last;
+            }
+            _charged_sleep(0.01);
+        }
+        return 0 if !$locked || _stop_deadline_spent();
+    }
+    else {
+        flock( $lock_fh, LOCK_EX ) or return 0;
+    }
     # Merge before replacing (fifth CodeRabbit round,
     # finding 4912894330): the rename is atomic against
     # partial reads, but it publishes the writer's whole

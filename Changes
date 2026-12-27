@@ -4,6 +4,10 @@ Unreleased
     the shared deadline, so a hung command cannot extend the stop past its
     wall-clock ceiling.
 
+  - Ajax spawn-record writes now acquire their sibling lock without blocking
+    during a stop and refuse a contended write at the shared deadline. Windows
+    taskkill stdout and stderr are each redirected to NUL with separate opens.
+
   - Keep bounded POSIX command cleanup scoped to the original process group
     until its final KILL has been sent, and return collectors left standing by
     an all-scope restart instead of omitting them from the result.

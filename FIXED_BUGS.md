@@ -7,6 +7,11 @@
   cleanup window inside the shared ceiling and refuse to start when it cannot
   be preserved.
 
+- A stop could wait beyond its shared deadline on a contended Ajax spawn-record
+  lock. Stop-time lock acquisition now polls nonblocking and returns failure at
+  the deadline. Windows taskkill output redirection also opens stdout and
+  stderr independently, avoiding a stray file in the working directory.
+
 - A reconnect attach refusal could restart a finished command, target a stale
   withdrawn spelling, or leave a restored subscription without cross-spelling
   output. Attach attempts now record their recipient and fallback authority;

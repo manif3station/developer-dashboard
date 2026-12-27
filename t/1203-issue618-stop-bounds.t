@@ -1194,6 +1194,59 @@ my $result = eval {
             file => $record, stored_pairs => [], census_unjudged => 1,
         });
         sprintf '%d/%d/%d', $written ? 1 : 0, $read_locked, $rename_locked }
+    elsif ( $cell eq 'recordlockdeadline' ) {
+        require Fcntl;
+        require Time::HiRes;
+        my $record = "$ENV{FAKE618_OUT}.record";
+        my $lock = "$record.lock";
+        my $ready = "$ENV{FAKE618_OUT}.lock-ready";
+        my $locker = fork();
+        die "fork lock holder failed: $!" if !defined $locker;
+        if ( !$locker ) {
+            open my $fh, '>>', $lock or die $!;
+            flock( $fh, Fcntl::LOCK_EX() ) or die $!;
+            open my $signal, '>', $ready or die $!;
+            print {$signal} "ready\n";
+            close $signal or die $!;
+            Time::HiRes::sleep(0.4);
+            exit 0;
+        }
+        my $until = Time::HiRes::time() + 2;
+        while ( !-f $ready && Time::HiRes::time() < $until ) {
+            Time::HiRes::sleep(0.01);
+        }
+        die 'lock holder did not acquire the record lock' if !-f $ready;
+        local $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE =
+          Time::HiRes::time() + 0.05;
+        my $started = Time::HiRes::time();
+        my $written = $rt->_write_ajax_spawn_record({
+            pid => 618001, pgid => 618001, starttime => '123456',
+            file => $record, stored_pairs => [], census_unjudged => 1,
+        });
+        my $elapsed = Time::HiRes::time() - $started;
+        waitpid( $locker, 0 );
+        sprintf '%d/%.3f', $written ? 1 : 0, $elapsed }
+    elsif ( $cell eq 'winredirect' ) {
+        require Cwd;
+        my $base = "$ENV{FAKE618_OUT}.fixture";
+        mkdir $base or die $!;
+        my $root = File::Spec->catdir( $base, 'Windows' );
+        my $system32 = File::Spec->catdir( $root, 'System32' );
+        mkdir $root or die $!;
+        mkdir $system32 or die $!;
+        my $killer = File::Spec->catfile( $system32, 'taskkill.exe' );
+        open my $exe, '>', $killer or die $!;
+        print {$exe} "fake taskkill\n";
+        close $exe or die $!;
+        my $work = File::Spec->catdir( $base, 'windows-cwd' );
+        mkdir $work or die $!;
+        my $old_cwd = Cwd::getcwd();
+        chdir $work or die $!;
+        local $ENV{SystemRoot} = $root;
+        Developer::Dashboard::ProcessSupervision::_windows_end_bounded_tree(618001);
+        my $stray = -e File::Spec->catfile( $work, '1' ) ? 1 : 0;
+        chdir $old_cwd or die $!;
+        $stray }
     elsif ( $cell eq 'wsdeadline' ) {
         require IO::Socket::INET;
         require Developer::Dashboard::WebSocket;
@@ -5260,6 +5313,22 @@ SKIP: {
     my $r = _run('recordlock', FAKE618_MODE => 'ok');
     is($r->{result}, '1/1/1',
         'Ajax record latch lock is held before merge read and through replacement')
+      or diag _evidence($r);
+}
+{
+    my $r = _run('recordlockdeadline', FAKE618_MODE => 'ok');
+    my ($written, $elapsed) = split m{/}, $r->{result} || '';
+    is($written, 0,
+        'Ajax record lock refuses a write when the shared stop deadline expires')
+      or diag _evidence($r);
+    ok(defined $elapsed && $elapsed < 0.25,
+        'Ajax record lock wait stays inside the shared stop deadline')
+      or diag _evidence($r);
+}
+{
+    my $r = _run('winredirect', FAKE618_MODE => 'ok');
+    is($r->{result}, 0,
+        'Windows taskkill output redirection does not create a cwd file named 1')
       or diag _evidence($r);
 }
 SKIP: {

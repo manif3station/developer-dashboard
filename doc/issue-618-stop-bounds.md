@@ -4,6 +4,9 @@ Stop and process-scan work uses the shared 180-second wall-clock deadline.
 External commands reserve up to 2.5 seconds within that ceiling for their
 bounded termination and reap path. A command is not started when there is not
 enough time to preserve that cleanup window.
+Saved Ajax record locks are acquired without blocking while the stop deadline
+is active. Lock contention that reaches the deadline returns a failed write,
+leaves the previously published record intact, and cannot extend the stop.
 When a bounded POSIX command times out, the command's process-group leader is
 kept unreaped through the final group signal. This keeps the original group id
 reserved while surviving descendants are stopped and avoids signalling an

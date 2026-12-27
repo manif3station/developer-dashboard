@@ -933,6 +933,8 @@ if a saved-Ajax worker is live while its process-tree census cannot be read,
 the worker record is marked unjudged. A later successful listing does not
 clear that mark because a child may have left the visible tree during the
 unreadable interval; the record is kept and the stop reports the uncertainty.
+Saved Ajax record locks use nonblocking waits during a stop and return failure
+when lock contention reaches that same deadline.
 Bounded external commands leave up to 2.5 seconds inside that deadline for
 termination and reaping; a command is not started when that cleanup window
 cannot be preserved.

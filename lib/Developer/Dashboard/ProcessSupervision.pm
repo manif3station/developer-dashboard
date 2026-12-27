@@ -896,8 +896,8 @@ sub _windows_end_bounded_tree {
     open $saved_out, '>&', \*STDOUT;
     open $saved_err, '>&', \*STDERR;
     if ( $saved_out && $saved_err
-        && open STDOUT, '>', File::Spec->devnull
-        && open STDERR, '>', File::Spec->devnull )
+        && open( STDOUT, '>', File::Spec->devnull )
+        && open( STDERR, '>', File::Spec->devnull ) )
     {
         $kpid = system 1, $killer, '/PID', $pid, '/T', '/F';
     }
