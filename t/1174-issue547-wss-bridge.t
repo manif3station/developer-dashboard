@@ -998,6 +998,14 @@ sub _make_pair {
     ok( length $js && !$faults->($js),
         'issue 547 paper: and the bridge library comments carry none either' )
       or diag 'faults: ' . join( '; ', $faults->($js) );
+    my $normalised_js = $normalise->($js);
+    ok( $normalised_js =~
+        /states run stale,\s*close,\s*disconnected,\s*reconnecting,\s*reconnected/i,
+        'issue 547 paper: the bridge comment names the complete recovery sequence' );
+    my ($handshake_response) =
+      $pod =~ /The handshake accepts any path on(.*?)(?:Current as-built limit)/s;
+    ok( ( $handshake_response // '' ) =~ /503.*open-client/is,
+        'issue 547 paper: the handshake response reference includes capacity refusal' );
     my ($liveness) =
       $pod =~ /^=head1 Connection Liveness\s*$(.*?)(?:^=head1 |\z)/ms;
     $liveness = $normalise->($liveness);

@@ -239,7 +239,9 @@ strings differ. Transient C<EAGAIN> while reading pending TLS bytes preserves
 the client for a later readable retry. Once 64 clients are open, the next
 valid WebSocket upgrade receives HTTP 503 with C<Connection: close> before any
 HTTP 101 response, so the browser keeps its failed connection and reconnects
-under its normal backoff.
+under its normal backoff. The refusal increments the visible
+handshake-refusal count, logged on the first refusal and every 64th refusal
+after it.
 At a mixed drain cap, the oldest ordinary drain is selected first; only
 server-owned eviction and overflow closes can claim priority, never a peer
 close that echoes those status codes. Input for a command remains locally

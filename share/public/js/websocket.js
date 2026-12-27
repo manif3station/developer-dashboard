@@ -595,7 +595,7 @@
       // permanent. The close runs the standing close path,
       // so the library surfaces disconnected and reconnects
       // with bounded exponential backoff, the subscriptions
-      // replay, and the states run stale, disconnected,
+      // replay, and the states run stale, close, disconnected,
       // reconnecting, reconnected. A handler that
       // answered the stale state by closing the library
       // leaves no socket standing here.

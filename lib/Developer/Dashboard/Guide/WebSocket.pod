@@ -87,6 +87,8 @@ TLS bytes likewise preserves the client for a later readable retry. When 64
 clients are already open, the next valid upgrade receives HTTP 503 with a
 connection close before any HTTP 101 response, so the browser can retain its
 failed connection and continue its reconnect backoff.
+The open-client capacity refusal increments the visible handshake-refusal
+count, logged on the first refusal and each 64th refusal after it.
 
 =head1 Configuring It
 
@@ -722,8 +724,9 @@ is not raw wire bytes: the send verb is a text frame decoded once at the
 frame boundary, then re-encoded to UTF-8 bytes plus a newline for the
 command, the queue bound counting those bytes. Raw bytes inside the
 all-collectors status payload, built elsewhere, are outside this boundary. The handshake accepts any path on
-the WebSocket port and answers 101, 400 for a missing key or upgrade, and
-403 for an untrusted Host or a foreign browser source, Origin winning
+the WebSocket port and answers 101, 400 for a missing key or upgrade, 403 for
+an untrusted Host or a foreign browser source, and 503 when open-client
+capacity stands full. Origin wins
 over Referer where both stand, so a foreign Referer beside a same-site
 Origin refuses nothing and Referer is read only where no Origin stands. The cookie is
 captured at the handshake and checked per subscription, never re-checked
