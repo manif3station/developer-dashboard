@@ -968,8 +968,9 @@ The Issue 547 native WSS proof runs its focused bridge test on Linux AMD64,
 Linux ARM64, macOS ARM64 and Windows AMD64. The Windows workflow stages Socket
 with its native XS bootstrap, verifies the module in the architecture-specific
 install directory, and activates that path before probing it. The workflow
-contract pins run only when the workflow file is present in a repository
-checkout; distribution archives omit that file.
+contract pins run in Git checkouts and fail if the workflow file is missing.
+Distribution archives omit Git metadata and the workflow file, so those
+repository-only assertions skip there.
 
 The `t/1191-issue612-play-after-typing.t` test extracts the real editor script from the app response and runs it in Node's VM with DOM stubs and a virtual clock. The focused `t/1224-issue634-harness-limits.t` test instead extracts the driver from `t/1191`, supplies an empty page script, and probes the harness itself; it does not test the editor script. The driver can stage scenario-specific confirmation answers and models target-local focus and blur events, including their order, related target, and active element checkpoints. It does not model layout, painting, general event bubbling or capture, browser default actions, real navigation, back-forward cache timing, or live fetch and beacon delivery. Its 64 KiB item describes the cumulative keepalive request-body budget shared by keepalive fetches still in flight and queued beacons; it does not describe browser storage or eviction. Form submissions are replayed by the test rather than bridged to a running application. A passing VM test proves only the behavior its probes drive; it is not evidence for browser behavior the model does not implement. The `t/1224` child runner checks timeout and signal status before JSON decoding, so empty output from a failed child is reported as a child failure; it also enforces a 60-second timeout. The `t/1191` runner captures raw wait status and has no timeout. The two signal-status checks skip on Win32 because its wait statuses do not use POSIX signal encodings. Run `prove -j 10 -b -lv t/1224-issue634-harness-limits.t` from a source checkout; this test and its driver are excluded from release archives.
 

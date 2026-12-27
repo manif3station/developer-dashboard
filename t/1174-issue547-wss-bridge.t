@@ -184,12 +184,10 @@ die 'DD_REQUIRE_ITHREADS is set but this Perl has no interpreter threads; t/1174
   if $ENV{DD_REQUIRE_ITHREADS} && !$Config::Config{useithreads};
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
-my $native_workflow_gate = File::Spec->catfile(
-    $Bin, '..', '.github', 'workflows', 'issue-547-native-wss.yml'
-);
+my $repository_metadata = File::Spec->catfile( $Bin, '..', '.git' );
 SKIP: {
     skip 'workflow contract is repository-only; distribution archives omit .github', 13
-      if !-e $native_workflow_gate;
+      if !-e $repository_metadata;
     my $native_workflow_path = File::Spec->catfile(
         $Bin, '..', '.github', 'workflows', 'issue-547-native-wss.yml'
     );
@@ -3135,9 +3133,9 @@ focused file with -j 10 on Linux AMD64, Linux ARM64, macOS
 ARM64 and Windows AMD64, and stages Node plus jsdom so those
 cells cannot silently skip. A local run without Node or
 jsdom reports named skips and does not count as native proof.
-The workflow contract assertions run only from a repository
-checkout, where the workflow file is present; distribution
-archives omit .github and name those contract cells as skips.
+The workflow contract assertions run from Git checkouts and fail
+if the workflow file is missing. Distribution archives omit Git
+metadata and .github, so those contract cells skip by name.
 The Windows leg stages Socket's Perl and XS files together in
 an isolated architecture-specific library path because
 Strawberry's core module is older than the declared Socket API
