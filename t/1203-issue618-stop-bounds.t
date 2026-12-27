@@ -2454,7 +2454,7 @@ my $result = eval {
         }
         my $status =
           Developer::Dashboard::ProcessSupervision::_bounded_system($fake);
-        sprintf '%d/%d/%d/%d', $status >> 8, $WAIT618{minus} || 0,
+        sprintf '%d/%d/%d/%d/%d', $status >> 8, $WAIT618{minus} || 0,
           scalar keys %{ $WAIT618{seen} || {} }, $WAIT618{tree_end} || 0,
           $WAIT618{fallback_ended} || 0 }
     elsif ( $cell eq 'censusresolver' ) {
