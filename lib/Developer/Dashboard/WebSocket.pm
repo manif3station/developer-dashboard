@@ -5385,7 +5385,10 @@ read that brings the terminator can carry the head past it by up to one read.
 
 =head2 MAX_CLIENTS
 
-C<64>; a client that takes the open count past it is dropped.
+C<64>; once full, a valid upgrade receives HTTP 503 with
+C<Connection: close> before HTTP 101. The refusal increments the
+handshake-refusal count, logged on the first refusal and each 64th refusal
+after it.
 
 =head2 MAX_OUT_BUFFER
 

@@ -1006,6 +1006,10 @@ sub _make_pair {
       $pod =~ /The handshake accepts any path on(.*?)(?:Current as-built limit)/s;
     ok( ( $handshake_response // '' ) =~ /503.*open-client/is,
         'issue 547 paper: the handshake response reference includes capacity refusal' );
+    my ($max_clients_pod) = $websocket_source =~
+      /^=head2 MAX_CLIENTS\s*$(.*?)(?:^=head2 |^=head1 |\z)/ms;
+    ok( ( $max_clients_pod // '' ) =~ /HTTP 503.*HTTP 101.*handshake-refusal count/is,
+        'issue 547 paper: MAX_CLIENTS documents the capacity response and its accounting' );
     my ($liveness) =
       $pod =~ /^=head1 Connection Liveness\s*$(.*?)(?:^=head1 |\z)/ms;
     $liveness = $normalise->($liveness);
