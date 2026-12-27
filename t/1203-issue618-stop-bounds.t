@@ -346,7 +346,17 @@ _write( $helper, <<'HELPER' );
 use strict;
 use warnings;
 use IPC::Open3 qw(open3);
-my ( $mode, $childfile ) = @ARGV;
+my ( $mode, $childfile, $readyfile ) = @ARGV;
+if ( $mode eq 'hold-lock' ) {
+    require Fcntl;
+    open my $held, '>>', $childfile or die "$childfile: $!";
+    flock( $held, Fcntl::LOCK_EX() ) or die "$childfile: $!";
+    open my $ready_fh, '>', $readyfile or die "$readyfile: $!";
+    print {$ready_fh} "ready\n" or die "$readyfile: $!";
+    close $ready_fh or die "$readyfile: $!";
+    select undef, undef, undef, 0.4;
+    exit 0;
+}
 if ( $mode eq 'sleep' ) { sleep 20; exit 0 }
 if ( $mode eq 'exit' )  { exit 0 }
 require POSIX;
@@ -6219,18 +6229,6 @@ SKIP: {
           && $after->{stopped_at} eq 'previous user stop',
         'internal stopped-state cleanup clears stale running fields without recording a user stop' );
 }
-my $lock_holder = q{
-    use strict;
-    use warnings;
-    require Fcntl;
-    my ( $lock_path, $ready_path ) = @ARGV;
-    open my $held, '>>', $lock_path or die "$lock_path: $!";
-    flock( $held, Fcntl::LOCK_EX() ) or die "$lock_path: $!";
-    open my $ready_fh, '>', $ready_path or die "$ready_path: $!";
-    print {$ready_fh} "ready\n" or die "$ready_path: $!";
-    close $ready_fh or die "$ready_path: $!";
-    select undef, undef, undef, 0.4;
-};
 {
     no warnings qw(redefine once);
     require Fcntl;
@@ -6242,19 +6240,25 @@ my $lock_holder = q{
     my $locker_err = gensym();
     my $locker = open3(
         my $locker_in, my $locker_out, $locker_err,
-        $^X, '-e', $lock_holder, $lock, $ready
+        $^X, $helper, 'hold-lock', $lock, $ready
     );
     close $locker_in;
     my $ready_until = time() + 2;
     sleep 0.01 while !-f $ready && time() < $ready_until;
-    die 'status lock holder did not acquire lock' if !-f $ready;
+    if ( !-f $ready ) {
+        kill 'KILL', $locker;
+        my $locker_stdout = do { local $/; <$locker_out> } // '';
+        my $locker_stderr = do { local $/; <$locker_err> } // '';
+        waitpid( $locker, 0 );
+        die "status lock holder did not acquire lock: $locker_stdout$locker_stderr";
+    }
     local $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE = time() + 0.04;
     my $before = time();
     my $error = eval { $store->record_stopped('alpha618'); '' } || $@;
     my $elapsed = time() - $before;
-    waitpid( $locker, 0 );
     my $locker_stdout = do { local $/; <$locker_out> } // '';
     my $locker_stderr = do { local $/; <$locker_err> } // '';
+    waitpid( $locker, 0 );
     is( $?, 0, 'status lock holder exits successfully' )
         or diag "status lock holder output: $locker_stdout$locker_stderr";
     like( $error, qr/Collector status lock was not acquired before the shared deadline/,
@@ -6273,12 +6277,18 @@ my $lock_holder = q{
     my $locker_err = gensym();
     my $locker = open3(
         my $locker_in, my $locker_out, $locker_err,
-        $^X, '-e', $lock_holder, $lock, $ready
+        $^X, $helper, 'hold-lock', $lock, $ready
     );
     close $locker_in;
     my $ready_until = time() + 2;
     sleep 0.01 while !-f $ready && time() < $ready_until;
-    die 'log lock holder did not acquire lock' if !-f $ready;
+    if ( !-f $ready ) {
+        kill 'KILL', $locker;
+        my $locker_stdout = do { local $/; <$locker_out> } // '';
+        my $locker_stderr = do { local $/; <$locker_err> } // '';
+        waitpid( $locker, 0 );
+        die "log lock holder did not acquire lock: $locker_stdout$locker_stderr";
+    }
     local $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE = time() + 0.04;
     my $before = time();
     my $error = eval {
@@ -6286,9 +6296,9 @@ my $lock_holder = q{
         '';
     } || $@;
     my $elapsed = time() - $before;
-    waitpid( $locker, 0 );
     my $locker_stdout = do { local $/; <$locker_out> } // '';
     my $locker_stderr = do { local $/; <$locker_err> } // '';
+    waitpid( $locker, 0 );
     is( $?, 0, 'log lock holder exits successfully' )
         or diag "log lock holder output: $locker_stdout$locker_stderr";
     like( $error, qr/Collector log lock was not acquired before the shared deadline/,
