@@ -6,6 +6,9 @@ bounded termination and reap path. A command is not started when there is not
 enough time to preserve that cleanup window.
 Windows shutdown polling uses the same deadline-charged wait and passes the
 runtime sleep callback so its polling seam remains observable.
+The asynchronous Windows taskkill helper gets its own short bounded chance to
+finish the process tree before fallback cleanup; its wait remains inside the
+2.5-second command cleanup reservation.
 Saved Ajax record locks are acquired without blocking while the stop deadline
 is active. Empty process-tree results are unknown on both the initial census
 and the admission of records published during escalation. Before cleanup

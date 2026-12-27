@@ -4,9 +4,11 @@
 
 - Windows shutdown polling bypassed the runtime sleep callback while using
   the shared stop deadline. It now passes that callback to the charged wait,
-  preserving the test seam and fractional deadline-aware sleep. The focused
-  regression also makes the POSIX TERM-to-KILL premise deterministic and
-  cleans up its native Windows fake process tree.
+  preserving the test seam and fractional deadline-aware sleep. The Windows
+  taskkill helper now receives a bounded chance to finish its process tree
+  before fallback cleanup. The focused regression also makes the POSIX
+  TERM-to-KILL premise deterministic and cleans up its native Windows fake
+  process tree.
 
 - Issue 618's native Windows test leg ran POSIX `ps` and process-group fixtures
   whose fake executables cannot represent the Windows process APIs. Those

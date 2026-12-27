@@ -955,27 +955,28 @@ sub _bounded_system_run {
         }
         kill 'KILL', -$pid if kill( 0, -$pid );
     }
-    my $reap_bound = time() + 2;
     if ( $Config{osname} eq 'MSWin32' ) {
-        # taskkill is itself an asynchronous child. A hung taskkill
-        # cannot be left behind when the original command reaches its
-        # bound: end the helper after its bounded chance, then use the
-        # native child signal as the available fallback for our own
-        # still-unreaped command process.
+        # taskkill is itself an asynchronous child. The preceding
+        # grace window is spent checking the command root; give the
+        # taskkill helper its own short bounded chance to finish the
+        # tree before ending it. Both windows stay inside the 2.5
+        # seconds reserved above, and the native child signal remains
+        # the fallback for an unreaped command root.
         if ($killer) {
-            my $helper_wait = waitpid( $killer, $nohang );
-            if ( $helper_wait == $killer ) {
-                $killer = undef;
+            my $helper_bound = time() + 0.25;
+            while ( time() < $helper_bound ) {
+                my $helper_wait = waitpid( $killer, $nohang );
+                if ( $helper_wait == $killer || $helper_wait < 0 ) {
+                    $killer = undef;
+                    last;
+                }
+                sleep 0.005;
             }
-            elsif ( $helper_wait < 0 ) {
-                $killer = undef;
-            }
-            else {
-                kill 9, $killer;
-            }
+            kill 9, $killer if $killer;
         }
         kill 9, $pid if !$reaped;
     }
+    my $reap_bound = time() + 2;
     while ( time() < $reap_bound && ( !$reaped || $killer ) ) {
         if ( !$reaped ) {
             my $wait_result = waitpid( $pid, $nohang );
@@ -1431,6 +1432,10 @@ Import only what the module uses. Nothing is exported by default.
 Bounded POSIX commands keep the group leader unreaped until the final signal
 is sent to surviving group members, so the process-group id remains reserved
 through cleanup.
+On Windows, a timed-out taskkill helper gets a bounded 0.25-second chance to
+finish its process tree before the helper and any unreaped command root are
+ended. This follows the command grace and stays inside the reserved cleanup
+window.
 
 =head1 WHAT USES IT
 

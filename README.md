@@ -951,6 +951,9 @@ termination and reaping; a command is not started when that cleanup window
 cannot be preserved.
 Windows shutdown polling uses the same deadline-charged wait and passes the
 runtime sleep callback so its polling seam remains observable.
+The Windows taskkill helper gets a bounded chance to finish the process tree
+before fallback cleanup; helper cleanup and command reaping stay inside the
+reserved deadline window.
 Bounded POSIX command cleanup keeps the process-group leader unreaped until
 the final signal is sent to any surviving group members, preventing a reused
 group id from receiving that signal. An all-scope restart reports collectors
