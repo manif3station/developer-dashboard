@@ -2828,12 +2828,15 @@ sub _check_loop_lifetime_owner {
     $self->_shutdown_loop( $name, 'lifetime-owner-gone', $active_workers );
 }
 
-# stop_loop($name)
+# stop_loop($name, $options)
 # Stops a managed collector loop by collector name.
-# Input: collector name string.
+# Input: collector name string and optional hash with record_user_stop boolean.
 # Output: stopped pid integer or undef when missing.
 sub stop_loop {
-    my ( $self, $name ) = @_;
+    my ( $self, $name, $options ) = @_;
+    my $record_user_stop = ref($options) eq 'HASH'
+      && exists $options->{record_user_stop}
+      ? ( $options->{record_user_stop} ? 1 : 0 ) : 1;
     my $pidfile = $self->_pidfile($name);
 
     # A missing pidfile does not mean nothing is running. Returning here - which
@@ -2940,6 +2943,8 @@ sub stop_loop {
         $cleanup_snapshot = { state_absent => 1, pidfile_pid => $recorded_pid };
     }
     my @state_worker_pids = $self->_state_active_worker_pids($name);
+    my $mark_stopped = $record_user_stop || defined $pid || defined $recorded_pid
+      || @state_worker_pids ? 1 : 0;
     my $workers_stopped = 1;
     my $already_reaped = $pid ? $self->_reap_child_process($pid) : 0;
     my $same_namespace = $pid ? $self->_same_pid_namespace($pid) : 0;
@@ -3061,16 +3066,18 @@ sub stop_loop {
         }
     }
     if ( $pid && !$same_namespace ) {
-        my $cleaned = $self->_cleanup_loop_files( $name, $cleanup_snapshot, $workers_stopped );
+        my $cleaned = $self->_cleanup_loop_files(
+            $name, $cleanup_snapshot, $workers_stopped,
+            $mark_stopped, $record_user_stop );
         die "Collector '$name' state-file cleanup was not confirmed; record retained\n"
           if !$cleaned;
-        $self->{collectors}->mark_stopped($name);
         return $pid;
     }
-    my $cleaned = $self->_cleanup_loop_files( $name, $cleanup_snapshot, $workers_stopped );
+    my $cleaned = $self->_cleanup_loop_files(
+        $name, $cleanup_snapshot, $workers_stopped,
+        $mark_stopped, $record_user_stop );
     die "Collector '$name' state-file cleanup was not confirmed; record retained\n"
       if !$cleaned;
-    $self->{collectors}->mark_stopped($name);
 
     # Nobody found returns what the pidfile recorded (a zero
     # or torn entry, or undef where no pidfile stood): the
@@ -4054,13 +4061,15 @@ sub _spawn_windows_background_command {
 
 
 
-# _cleanup_loop_files($name, $expected)
+# _cleanup_loop_files($name, $expected, $workers_stopped, $mark_stopped, $record_user_stop)
 # Removes persisted loop files only while the publication lock protects the
 # expected generation and no active worker records remain.
 # Input: collector name string and expected state hash or state-absent snapshot.
+#        booleans for worker completion, status recording, and user-stop state.
 # Output: true when cleanup ran, false when current files must be retained.
 sub _cleanup_loop_files {
-    my ( $self, $name, $expected, $workers_stopped ) = @_;
+    my ( $self, $name, $expected, $workers_stopped, $mark_stopped,
+        $record_user_stop ) = @_;
     return $self->_with_loop_publication_lock( $name, sub {
         my $state_file = $self->_statefile($name);
         my $pidfile = $self->_pidfile($name);
@@ -4094,7 +4103,7 @@ sub _cleanup_loop_files {
             return 0 if !defined $recorded || $recorded ne "$expected->{pidfile_pid}";
         }
         my $cleanup_ok = 1;
-        for my $file ( $pidfile, $state_file ) {
+        for my $file ( $state_file, $pidfile ) {
             next if !-e $file && !-l $file;
             my ( $removed, $error );
             {
@@ -4108,6 +4117,14 @@ sub _cleanup_loop_files {
             warn "Unable to remove collector state file $file: $error\n";
             $cleanup_ok = 0;
             last;
+        }
+        if ( $cleanup_ok && $mark_stopped ) {
+            if ($record_user_stop) {
+                $self->{collectors}->record_stopped($name);
+            }
+            else {
+                $self->{collectors}->mark_stopped($name);
+            }
         }
         return $cleanup_ok ? 1 : 0;
     } );

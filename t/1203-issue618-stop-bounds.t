@@ -5903,7 +5903,11 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
             kind => 'collector', startticks => '123456', active_worker_pids => [],
         };
     };
-    local *Developer::Dashboard::CollectorRunner::_unlink_path = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_unlink_path = sub {
+        my ( $self, $file ) = @_;
+        return 0 if $file eq $statefile;
+        return unlink $file;
+    };
     my $warning = '';
     local $SIG{__WARN__} = sub { $warning .= join '', @_ };
     my $clean = $cr->_cleanup_loop_files(
@@ -5913,7 +5917,126 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
         }, 1 );
     ok( !$clean && -f $pidfile && -f $statefile
           && $warning =~ /Unable to remove collector state file/,
-        'failed collector pidfile removal stays visible and retains its state record' );
+        'failed state-record removal leaves both collector loop files intact' );
+}
+{
+    no warnings qw(redefine once);
+    local $Issue618CleanupLock::ACTIVE = 0;
+    local $Issue618CleanupLock::MARKED_UNDER_LOCK = 0;
+    local $Issue618CleanupLock::RECORDED_UNDER_LOCK = 0;
+    my $cr = bless {
+        collectors => bless {}, 'Issue618CleanupLock',
+    }, 'Developer::Dashboard::CollectorRunner';
+    local *Developer::Dashboard::CollectorRunner::_with_loop_publication_lock = sub {
+        my ( $self, $name, $callback ) = @_;
+        local $Issue618CleanupLock::ACTIVE = 1;
+        return $callback->();
+    };
+    local *Developer::Dashboard::CollectorRunner::_statefile = sub { '/missing/alpha618.loop' };
+    local *Developer::Dashboard::CollectorRunner::_pidfile = sub { '/missing/alpha618.pid' };
+    my $clean = $cr->_cleanup_loop_files(
+        'alpha618', { state_absent => 1 }, 1, 1, 1 );
+    ok( $clean && $Issue618CleanupLock::RECORDED_UNDER_LOCK,
+        'user stop status is recorded while the loop publication lock remains held' );
+}
+{
+    no warnings qw(redefine once);
+    require Fcntl;
+    my $dir = tempdir( CLEANUP => 1 );
+    my $paths = bless { dir => $dir }, 'Issue618CollectorLockPaths';
+    my $store = bless { paths => $paths }, 'Developer::Dashboard::Collector';
+    my $lock = File::Spec->catfile( $dir, '.status.lock' );
+    my $ready = "$lock.ready";
+    my $locker = fork();
+    die 'status lock holder fork failed' if !defined $locker;
+    if ( !$locker ) {
+        open my $held, '>>', $lock or die "$lock: $!";
+        flock( $held, Fcntl::LOCK_EX() ) or die "$lock: $!";
+        _write( $ready, "ready\n" );
+        sleep 0.4;
+        exit 0;
+    }
+    my $ready_until = time() + 2;
+    sleep 0.01 while !-f $ready && time() < $ready_until;
+    die 'status lock holder did not acquire lock' if !-f $ready;
+    local $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE = time() + 0.04;
+    my $before = time();
+    my $error = eval { $store->record_stopped('alpha618'); '' } || $@;
+    my $elapsed = time() - $before;
+    waitpid( $locker, 0 );
+    like( $error, qr/Collector status lock was not acquired before the shared deadline/,
+        'stop status update reports an unavailable status lock at the deadline' );
+    ok( $elapsed < 0.25,
+        'stop status lock contention cannot outlive the shared deadline' );
+}
+{
+    no warnings qw(redefine once);
+    require Fcntl;
+    my $dir = tempdir( CLEANUP => 1 );
+    my $paths = bless { dir => $dir }, 'Issue618CollectorLockPaths';
+    my $store = bless { paths => $paths }, 'Developer::Dashboard::Collector';
+    my $lock = File::Spec->catfile( $dir, '.log.lock' );
+    my $ready = "$lock.ready";
+    my $locker = fork();
+    die 'log lock holder fork failed' if !defined $locker;
+    if ( !$locker ) {
+        open my $held, '>>', $lock or die "$lock: $!";
+        flock( $held, Fcntl::LOCK_EX() ) or die "$lock: $!";
+        _write( $ready, "ready\n" );
+        sleep 0.4;
+        exit 0;
+    }
+    my $ready_until = time() + 2;
+    sleep 0.01 while !-f $ready && time() < $ready_until;
+    die 'log lock holder did not acquire lock' if !-f $ready;
+    local $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE = time() + 0.04;
+    my $before = time();
+    my $error = eval {
+        $store->append_log_entry( 'alpha618', source => 'stop test', error => 'pinned' );
+        '';
+    } || $@;
+    my $elapsed = time() - $before;
+    waitpid( $locker, 0 );
+    like( $error, qr/Collector log lock was not acquired before the shared deadline/,
+        'stop log update reports an unavailable log lock at the deadline' );
+    ok( $elapsed < 0.25,
+        'stop log lock contention cannot outlive the shared deadline' );
+}
+{
+    no warnings qw(redefine once);
+    my $cr = bless {}, 'Developer::Dashboard::CollectorRunner';
+    my @cleanup_args;
+    local *Developer::Dashboard::CollectorRunner::_pidfile = sub { '/missing/alpha618.pid' };
+    local *Developer::Dashboard::CollectorRunner::_statefile = sub { '/missing/alpha618.loop' };
+    local *Developer::Dashboard::CollectorRunner::_find_running_loop = sub { undef };
+    local *Developer::Dashboard::CollectorRunner::_state_active_worker_pids = sub { () };
+    local *Developer::Dashboard::CollectorRunner::_cleanup_loop_files = sub {
+        my ( $self, @args ) = @_;
+        @cleanup_args = @args;
+        return 1;
+    };
+    my $stopped = $cr->stop_loop( 'alpha618', { record_user_stop => 0 } );
+    ok( !defined $stopped && !$cleanup_args[3],
+        'internal restart does not record a user stop for an idle collector with no loop evidence' );
+}
+{
+    no warnings qw(redefine once);
+    my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my @started;
+    local *Developer::Dashboard::RuntimeManager::stop_collectors = sub {
+        return (
+            { name => 'alpha618', pid => undef, status => 'stopped' },
+            { name => 'collector-supervisor', pid => 618909, status => 'left standing' },
+        );
+    };
+    local *Developer::Dashboard::RuntimeManager::start_named_collector = sub {
+        push @started, $_[1]{name};
+        return { name => $_[1]{name}, pid => 618910 };
+    };
+    my $result = $rt->restart_target( scope => 'collector' );
+    my ($alpha) = grep { ($_->{name} || '') eq 'alpha618' } @{ $result->{collectors} || [] };
+    ok( !@started && $alpha && $alpha->{status} eq 'not restarted',
+        'unnamed collector restart does not report a withheld collector as successfully restarted' );
 }
 {
     no warnings qw(redefine once);
@@ -5943,6 +6066,32 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
 }
 
 done_testing();
+
+{
+    package Issue618CleanupLock;
+    our ( $ACTIVE, $MARKED_UNDER_LOCK, $RECORDED_UNDER_LOCK );
+    sub mark_stopped {
+        $MARKED_UNDER_LOCK = $ACTIVE ? 1 : 0;
+        return 1;
+    }
+    sub record_stopped {
+        $RECORDED_UNDER_LOCK = $ACTIVE ? 1 : 0;
+        return 1;
+    }
+}
+{
+    package Issue618CollectorLockPaths;
+    sub collector_dir { return $_[0]->{dir} }
+    sub secure_file_permissions { return 1 }
+    sub atomic_write_secure {
+        my ( $self, $pending, $target, $text ) = @_;
+        open my $fh, '>:raw', $pending or die "$pending: $!";
+        print {$fh} $text or die "$pending: $!";
+        close $fh or die "$pending: $!";
+        rename $pending, $target or die "$target: $!";
+        return $target;
+    }
+}
 
 __END__
 

@@ -26,6 +26,8 @@
   shared stop deadline. Both now use deadline-bounded nonblocking waits and
   retain state on expiry, with unconfirmed collector cleanup kept in the unclean
   stop verdict; post-KILL confirmation also respects the shared deadline.
+  Collector status and log locks now use the same deadline during stop work,
+  and user-stop status is written while the collector publication lock is held.
   Internal restart no longer records idle collectors as user stops, still
   selects configured automatic idle collectors for restart, and reports
   supervisor survivors and withheld restarts explicitly.

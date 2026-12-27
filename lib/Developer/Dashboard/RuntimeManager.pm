@@ -7630,7 +7630,10 @@ sub _stop_collectors_work {
             return defined $error
               && $error =~ /\ACollector '\Q$name\E' (?:did not stop after TERM and KILL|workers did not stop|process group survivors withheld|state-file cleanup was not confirmed)/;
         };
-        my $pid = eval { $self->{runner}->stop_loop($name) };
+        my $pid = eval {
+            $self->{runner}->stop_loop(
+                $name, { record_user_stop => $record_user_stop } );
+        };
         if ($@) {
             my $error = $@;
             chomp $error;
@@ -7723,22 +7726,6 @@ sub _stop_collectors_work {
                 details => $standing,
             };
             next;
-        }
-        if ( $record_user_stop && !defined $loop->{pid} ) {
-            # The command layer's stop (d2 collector stop, and the
-            # stop half of d2 collector restart - the callers that
-            # pass structured) records the stop even when there was
-            # no loop to kill: a configured collector with no loop
-            # evidence carries the same stopped_at a looped stop
-            # leaves at the end of stop_loop, so the menu and ps1
-            # lifecycle control can see it. The write is the command
-            # layer's own (record_stopped): it lands even when the
-            # collector has no status file yet, where the bare
-            # mark_stopped is a no-op. The runtime's internal
-            # stop_collectors calls (start and restart rollbacks,
-            # serve cycles, the service shutdown) never pass
-            # structured, and never record a user stop.
-            $self->{collectors}->record_stopped($name);
         }
         $self->_progress_emit(
             $progress,
@@ -8383,15 +8370,19 @@ sub restart_target {
         my @standing =
           grep { ( $_->{status} // '' ) ne 'stopped' } @stopped;
         @stopped = grep { ( $_->{status} // '' ) eq 'stopped' } @stopped;
+        my %standing_names = map { $_->{name} => 1 }
+          grep { defined $_->{name} && $_->{name} ne '' } @standing;
+        my @withheld_names = grep { !$standing_names{$_} }
+          ( @names ? @names : map { $_->{name} } @stopped );
         my @restart_withheld = @standing
           ? map {
                 {
-                    name    => $_->{name},
+                    name    => $_,
                     pid     => undef,
                     status  => 'not restarted',
                     details => 'a collector or supervisor remained live; restart withheld',
                 }
-            } @stopped
+            } @withheld_names
           : ();
         my @started;
         if (@names) {
@@ -8401,8 +8392,11 @@ sub restart_target {
         elsif ( @stopped || @standing ) {
             # Restart the collectors that were actually running, including
             # manual ones. start_collectors with no names skips manual
-            # collectors, so restart each stopped collector by name.
-            @started = map { $self->start_named_collector( name => $_->{name}, progress => $args{progress} ) } @stopped;
+            # collectors, so restart each stopped collector by name. A live
+            # supervisor prevents every start in this scope as it does in
+            # restart_all.
+            @started = map { $self->start_named_collector( name => $_->{name}, progress => $args{progress} ) }
+              @stopped if !@standing;
         }
         else {
             @started = $self->start_collectors(

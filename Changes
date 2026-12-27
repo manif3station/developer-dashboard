@@ -25,6 +25,8 @@ Unreleased
 
   - Web-state and collector publication locks now poll nonblocking against the
     shared stop deadline and retain state when lock acquisition expires.
+    Collector status and log locks also use deadline-bounded acquisition during
+    stop operations, while preserving blocking behavior outside a stop.
     Unconfirmed collector-file cleanup remains an unclean stop result, and
     post-KILL confirmation uses the same deadline. Internal restart collects
     detailed stop results without recording idle collectors as user-stopped;

@@ -38,6 +38,10 @@ unclean stop result. Internal restart returns detailed stop results without
 recording idle collectors as user-stopped while still selecting configured
 automatic idle collectors for restart. It explicitly reports surviving
 supervisors and automatic restarts withheld by them.
+Collector status and log locks use the same deadline while stopping and keep
+their blocking behavior during normal operation. User-stop status writes stay
+inside the collector publication lock so a successor cannot be cleared after
+it starts.
 
 The focused regression test is `t/1203-issue618-stop-bounds.t`:
 

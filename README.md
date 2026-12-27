@@ -962,6 +962,8 @@ title and creation-time queries accept the silent missing-pid result as an
 absent process while still refusing timeouts and real scan errors.
 Web-state and collector publication locks poll nonblocking against the shared
 stop deadline and retain state when the lock cannot be acquired in time.
+Collector status and log locks use the same deadline during stop operations and
+keep their established blocking behavior outside a stop.
 Unconfirmed collector cleanup remains an unclean stop result. Post-KILL confirmation
 uses that same deadline. Internal restart returns
 detailed stop results without recording idle collectors as user-stopped.

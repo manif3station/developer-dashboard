@@ -279,6 +279,7 @@ sub write_status {
 # update_status($name, $callback)
 # Updates one collector status file under an exclusive lock so concurrent
 # workers can safely merge active-run counters and lifecycle fields.
+# During a stop, lock acquisition is charged to the shared deadline.
 # Input: collector name string and callback that receives the current status
 # hash reference and returns a replacement hash reference.
 # Output: written status file path.
@@ -289,7 +290,16 @@ sub update_status {
     my $paths = $pinned_paths || $self->collector_paths($name);
     my $lock = File::Spec->catfile( $paths->{dir}, '.status.lock' );
     open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
-    flock( $lock_fh, LOCK_EX ) or die "Unable to lock $lock: $!";
+    if ( defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE ) {
+        require Developer::Dashboard::ProcessSupervision;
+        my $locked = Developer::Dashboard::ProcessSupervision::_lock_file_until_stop_deadline(
+            $lock_fh, $lock, 'collector status' );
+        die "Collector status lock was not acquired before the shared deadline: $lock\n"
+          if !$locked;
+    }
+    else {
+        flock( $lock_fh, LOCK_EX ) or die "Unable to lock $lock: $!";
+    }
     my $existing = $self->_read_status_file( $paths->{status} ) || {};
     my $next = $callback->($existing);
     die 'Collector status callback must return a hash reference' if ref($next) ne 'HASH';
@@ -509,6 +519,7 @@ sub rotate_log {
 # _with_log_lock($paths, $callback)
 # Serializes collector log mutation so append and read-modify-replace rotation
 # cannot overwrite each other across processes.
+# During a stop, lock acquisition is charged to the shared deadline.
 # Input: collector path hash reference and callback run inside the critical section.
 # Output: callback return value.
 sub _with_log_lock {
@@ -516,7 +527,16 @@ sub _with_log_lock {
     my $lock = File::Spec->catfile( $paths->{dir}, '.log.lock' );
     open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
     $self->{paths}->secure_file_permissions($lock);
-    flock( $lock_fh, LOCK_EX ) or die "Unable to lock $lock: $!";
+    if ( defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE ) {
+        require Developer::Dashboard::ProcessSupervision;
+        my $locked = Developer::Dashboard::ProcessSupervision::_lock_file_until_stop_deadline(
+            $lock_fh, $lock, 'collector log' );
+        die "Collector log lock was not acquired before the shared deadline: $lock\n"
+          if !$locked;
+    }
+    else {
+        flock( $lock_fh, LOCK_EX ) or die "Unable to lock $lock: $!";
+    }
     return $callback->();
 }
 
@@ -950,7 +970,9 @@ and stays parsable by the next rotation pass.
 =head1 METHODS
 
 The following methods manage collector definitions, execution records, output,
-and retained log entries.
+and retained log entries. Status and log lock acquisition stays blocking during
+normal operation; when a shared stop deadline is active, lock waits are
+nonblocking and expire with an explicit error rather than extending the stop.
 
 =head2 new, collector_paths, write_job, read_job, write_result, write_status, read_status, read_output, collector_exists, append_log_entry, rotate_log, read_log, inspect_collector, list_collectors
 
@@ -978,6 +1000,9 @@ whole new status, not a patch: a callback that means to keep a field carries it
 forward itself, which is what the lifecycle methods below do, and the lock is
 what stops concurrent workers losing each other's active-run counters. A missing name, a callback
 that is not code, or a callback that does not return a hash reference dies.
+During a stop with a shared deadline, lock acquisition is nonblocking and dies
+with an explicit unconfirmed result if the deadline expires. Outside a stop,
+lock acquisition remains blocking.
 Returns the written status file path.
 
   $collector->update_status( 'build', sub {

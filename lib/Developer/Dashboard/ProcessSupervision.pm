@@ -952,18 +952,44 @@ sub _bounded_system_run {
         }
         kill 'KILL', -$pid if kill( 0, -$pid );
     }
-    if ( !$reaped ) {
-        my $reap_bound = time() + 2;
-        while ( time() < $reap_bound ) {
+    my $reap_bound = time() + 2;
+    if ( $Config{osname} eq 'MSWin32' ) {
+        # taskkill is itself an asynchronous child. A hung taskkill
+        # cannot be left behind when the original command reaches its
+        # bound: end the helper after its bounded chance, then use the
+        # native child signal as the available fallback for our own
+        # still-unreaped command process.
+        if ($killer) {
+            my $helper_wait = waitpid( $killer, $nohang );
+            if ( $helper_wait == $killer ) {
+                $killer = undef;
+            }
+            elsif ( $helper_wait < 0 ) {
+                $killer = undef;
+            }
+            else {
+                kill 9, $killer;
+            }
+        }
+        kill 9, $pid if !$reaped;
+    }
+    while ( time() < $reap_bound && ( !$reaped || $killer ) ) {
+        if ( !$reaped ) {
             my $wait_result = waitpid( $pid, $nohang );
             if ( $wait_result == $pid || $wait_result < 0 ) {
                 $reaped = 1;
-                last;
             }
-            sleep 0.005;
         }
+        if ($killer) {
+            my $helper_wait = waitpid( $killer, $nohang );
+            $killer = undef if $helper_wait == $killer || $helper_wait < 0;
+        }
+        sleep 0.005 if !$reaped || $killer;
     }
-    waitpid( $killer, $nohang ) if $killer;
+    warn "Unable to reap Windows taskkill helper within the reserved cleanup window\n"
+      if $killer && $Config{osname} eq 'MSWin32';
+    warn "Unable to reap timed-out command within the reserved cleanup window\n"
+      if !$reaped;
     $? = 124 << 8;
     return $?;
 }
