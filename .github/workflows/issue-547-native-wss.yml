@@ -108,12 +108,13 @@ jobs:
           $archName = perl -MConfig -e 'print $Config{archname}'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $socketArchLib = Join-Path $socketLib $archName
-          if (-not (Test-Path (Join-Path $socketLib 'Socket.pm'))) {
-            throw "Matched Socket module was not staged: $socketLib"
+          if (-not (Test-Path (Join-Path $socketArchLib 'Socket.pm'))) {
+            throw "Matched Socket module was not staged: $socketArchLib"
           }
           $socketPaths = @($socketArchLib, $socketLib)
           if ($env:PERL5LIB) { $socketPaths += $env:PERL5LIB }
-          "PERL5LIB=$($socketPaths -join ';')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $env:PERL5LIB = ($socketPaths -join ';')
+          "PERL5LIB=$env:PERL5LIB" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           perl -MSocket -e 'die qq{Socket version mismatch: $Socket::VERSION\n} if $Socket::VERSION < 2.041; Socket::inet_pton(Socket::AF_INET(), "127.0.0.1") or die qq{Socket inet_pton failed\n}; print qq{Socket $Socket::VERSION loaded with its native bootstrap\n};'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

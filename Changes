@@ -1,5 +1,10 @@
 Unreleased
 
+  - The Issue 547 native WSS workflow checks the staged Windows Socket module
+    in its architecture-specific install tree and sets the staged PERL5LIB
+    for the same-step XS probe. Its workflow contract test skips only when
+    the workflow file is absent from a distribution archive.
+
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product
     card shadow. User-authored header, navigation, and other content are not

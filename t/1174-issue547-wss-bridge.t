@@ -184,10 +184,12 @@ die 'DD_REQUIRE_ITHREADS is set but this Perl has no interpreter threads; t/1174
   if $ENV{DD_REQUIRE_ITHREADS} && !$Config::Config{useithreads};
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
-my $repository_metadata = File::Spec->catfile( $Bin, '..', '.git' );
+my $native_workflow_gate = File::Spec->catfile(
+    $Bin, '..', '.github', 'workflows', 'issue-547-native-wss.yml'
+);
 SKIP: {
-    skip 'workflow contract is repository-only; distribution archives omit .github', 11
-      if !-e $repository_metadata;
+    skip 'workflow contract is repository-only; distribution archives omit .github', 13
+      if !-e $native_workflow_gate;
     my $native_workflow_path = File::Spec->catfile(
         $Bin, '..', '.github', 'workflows', 'issue-547-native-wss.yml'
     );
@@ -221,6 +223,12 @@ SKIP: {
     like( $native_workflow,
         qr/Stage a matched Socket XS pair on Windows.*--reinstall.*Socket\@2\.043.*PERL5LIB/s,
         'issue 547 workflow contract: Windows stages Socket with its matching native bootstrap' );
+    like( $native_workflow,
+        qr/Test-Path\s+\(Join-Path\s+\$socketArchLib\s+'Socket\.pm'\)/,
+        'issue 547 workflow contract: Windows verifies Socket.pm in the architecture-specific install tree' );
+    like( $native_workflow,
+        qr/\$env:PERL5LIB\s*=\s*\(\$socketPaths\s+-join\s+';'\)/,
+        'issue 547 workflow contract: Windows activates staged Socket before probing the native pair' );
 }
 # The required-node guard stands here, at the top, before the
 # certificate premise, any server and the collector loop: the
@@ -3131,8 +3139,12 @@ The workflow contract assertions run only from a repository
 checkout, where the workflow file is present; distribution
 archives omit .github and name those contract cells as skips.
 The Windows leg stages Socket's Perl and XS files together in
-an isolated library path because Strawberry's core module is
-older than the declared Socket API floor.
+an isolated architecture-specific library path because
+Strawberry's core module is older than the declared Socket API
+floor. It verifies Socket.pm in that architecture-specific
+tree and activates the staged PERL5LIB in the same PowerShell
+step before loading Socket, then exports that path to later
+steps.
 The native prerequisite pin loads Socket's required inet_pton
 API as well as its Perl module, so a mismatched XS bootstrap
 fails before a fixture child can hide the dependency problem.

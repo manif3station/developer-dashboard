@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The Issue 547 Windows native proof checked Socket.pm in the parent local-lib
+  directory even though MakeMaker installed it under the architecture-specific
+  directory. The proof now verifies the architecture-specific module and
+  activates the staged PERL5LIB before loading Socket in that same workflow
+  step. Its repository-only test gate now checks for the workflow file itself.
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card
