@@ -802,7 +802,12 @@ set or its configured order changes, a full snapshot reconciles existing tabs.
 The status response and prompt summary
 caches are invalidated even if indicator synchronisation reports no new data.
 The WebSocket command bridge preserves output and reports the process exit code
-or signal in its closing envelope; only a numeric exit code of zero is success.
+or signal in its closing envelope. A numeric exit code of zero is success. A
+closing with no status fields under the ordinary finished line is accepted as
+the older protocol. Unknown or malformed status is an error, never a success.
+On Windows, the child remains suspended until GoRoutine retains a process
+handle for exit-status reporting; a handle capture failure terminates the
+child before it runs and reports the spawn error.
 See [Developer::Dashboard::Guide::WebSocket](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3AWebSocket) for the stream protocol and
 lifecycle.
 

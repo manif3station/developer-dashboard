@@ -663,9 +663,9 @@ static int dd_pipe_name_random(unsigned char *buffer, unsigned long length) {
 /* Calls the private Perl spawn callback before CreateProcess' original
    process handle is closed. That handle keeps the process object alive if
    the child exits immediately, allowing Win32::Process::Open to retain its
-   own handle without a PID-reuse window. The callback is installed only by
-   GoRoutine's Windows wrapper; other callers of the native entry point have
-   no callback to run. */
+   own handle without a PID-reuse window. GoRoutine wrapper children remain
+   suspended until this callback retains the handle; a callback error kills
+   the child before it can execute. Other native callers have no callback. */
 static SV *dd_after_create_callback(pTHX_ HV *options, UV pid) {
     SV **slot = hv_fetch(options, "_dd_after_create", 16, 0);
     if (slot == NULL || !SvROK(*slot) || SvTYPE(SvRV(*slot)) != SVt_PVCV)
@@ -699,6 +699,11 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     const char *stdin_path = dd_option_text(aTHX_ options, "stdin");
     int stdin_pipe = dd_option_flag(aTHX_ options, "stdin_pipe");
     int job_object = dd_option_flag(aTHX_ options, "job_object");
+    SV **after_create_slot = hv_fetch(options, "_dd_after_create", 16, 0);
+    int after_create_callback = after_create_slot != NULL
+        && SvROK(*after_create_slot)
+        && SvTYPE(SvRV(*after_create_slot)) == SVt_PVCV;
+    int suspend_until_callback = job_object || after_create_callback;
     STARTUPINFOEXA startup;
     PROCESS_INFORMATION process;
     /* As with the stdout/stderr redirects below, the stdin file handle
@@ -932,7 +937,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         BOOL created = CreateProcessA(
             NULL, line, NULL, NULL, TRUE,
             CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT
-                | (job_object ? CREATE_SUSPENDED : 0),
+                | (suspend_until_callback ? CREATE_SUSPENDED : 0),
             NULL, cwd, &startup.StartupInfo, &process);
         DWORD error = created ? ERROR_SUCCESS : GetLastError();
         int i;
@@ -988,7 +993,6 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
             free(line); free(argv);
             croak("unable to register GoRoutine child process job object");
         }
-        ResumeThread(process.hThread);
     }
     SV *callback_error = dd_after_create_callback(aTHX_ options,
         (UV)process.dwProcessId);
@@ -1008,6 +1012,12 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         free(line); free(argv);
         croak_sv(sv_2mortal(callback_error));
     }
+    /* A GoRoutine wrapper must keep its status handle before user code runs.
+       The callback can fail when Win32::Process is unavailable or cannot open
+       the process; in that case the error path above terminates this still
+       suspended child without allowing command side effects. Job-object
+       children also resume here, after assignment and callback success. */
+    if (suspend_until_callback) ResumeThread(process.hThread);
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     if (stdin_path || stdin_pipe) CloseHandle(child_in);

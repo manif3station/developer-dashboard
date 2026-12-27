@@ -1640,6 +1640,37 @@ SKIP: {
 }
 
 {
+    local $INC{'Win32/Process.pm'} = __FILE__;
+    no warnings qw(redefine once);
+    local *Win32::Process::Open = sub { return 0 };
+    local $^O = 'MSWin32';
+    my $error = eval {
+        Developer::Dashboard::GoRoutine::_keep_spawn_handle(424246);
+        1;
+    } ? '' : $@;
+    like( $error, qr/unable to retain GoRoutine child process 424246 handle/,
+        'Windows spawn handle capture failure is explicit' );
+}
+
+SKIP: {
+    skip 'spawn handle failure cleanup is Windows-only', 2 if $^O ne 'MSWin32';
+    no warnings qw(redefine once);
+    my $marker = File::Spec->catfile( $home, 'issue548-unretained-child-ran' );
+    local *Win32::Process::Open = sub { return 0 };
+    my $error = eval {
+        Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e', 'open my $fh, ">", $ARGV[0] or die $!; close $fh or die $!', $marker ],
+            {}
+        );
+        1;
+    } ? '' : $@;
+    like( $error, qr/unable to retain GoRoutine child process \d+ handle/,
+        'Windows spawn reports a handle retention failure' );
+    ok( !-e $marker,
+        'Windows child stays suspended and makes no side effect after handle retention fails' );
+}
+
+{
     local $^O = 'MSWin32';
     my $error = eval {
         Developer::Dashboard::GoRoutine::_spawn_wrapper(
@@ -1734,6 +1765,8 @@ second byte-identical to the baseline, and the tick sent it
 nothing. At bac81a0f every cell stands green, the
 throw-on-subscribe and JS unknown-breadth cells included: both
 were correct by read and unpinned, and disabling the JS breadth
-alone had left the file green before they existed.
+alone had left the file green before they existed. On Windows, a new spawn
+handle failure must raise before the child runs its command; the test pins
+both the explicit error and the absent side-effect file.
 
 =cut

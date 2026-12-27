@@ -17,7 +17,8 @@ removal and restoration of the same collector set without leaving either
 surface on the filtered empty result.
 
 Command streams keep their output and finish with a closing envelope containing
-the known process exit code or signal. The browser bridge resolves only for a
-numeric exit code of zero; non-zero exits and signal deaths are failures, and
-unknown or malformed status remains an error rather than being reported as
-success.
+the known process exit code or signal. The browser bridge resolves for a
+numeric exit code of zero. A closing with no status fields under the ordinary
+finished line remains accepted for the older protocol. Non-zero exits and
+signal deaths are failures, and unknown or malformed status remains an error
+rather than being reported as success.

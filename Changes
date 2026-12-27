@@ -6,6 +6,9 @@ Unreleased
     tabs are reconciled on a later full tick. Order-only collector projection
     changes also trigger a full snapshot. Command exit status is sampled during
     the confirmation window so transient unknown reads can be retried.
+    Windows GoRoutine spawns now hold the child suspended until its process
+    handle is retained for exit-status reporting. Handle capture failure
+    terminates the child before command side effects and reports a spawn error.
 
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product

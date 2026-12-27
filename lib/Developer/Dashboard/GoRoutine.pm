@@ -48,16 +48,17 @@ die "Developer::Dashboard XS bundle is not loaded; GoRoutine requires its native
 # open and retain a Win32::Process handle before a short-lived child exits.
 # That handle keeps a completed child available until wait_process collects
 # it, matching the POSIX zombie shape and the contract that process_running
-# is process existence while process_exited is completion state. If
-# Win32::Process is unavailable, the registry keeps its existing unknown
-# status fallback.
+# is process existence while process_exited is completion state. A child
+# created through the GoRoutine wrapper stays suspended until that
+# handle is retained. If Win32::Process or the open fails, spawn terminates
+# the child and reports the error before the command can make side effects.
 #
 # The redesign runs no cloned interpreters, so nothing can close a registry
 # handle behind the owner's back: the handle is released only when
 # wait_process collects the child, or when the registry itself is destroyed
 # at process exit.
 
-my %_SPAWN_CHILDREN;    # pid => Win32::Process object, or 1 when no handle is held
+my %_SPAWN_CHILDREN;    # pid => retained Win32::Process object
 
 # The platform this process really runs on, captured at load time. Only
 # the wait_process reaped guard below keys off it: the guard must not fire
@@ -76,7 +77,8 @@ my $_XS_CLOSE_JOB       = \&close_job;
 # _keep_spawn_handle($pid)
 # Records one spawned child and, on Windows, opens a process handle for it
 # so its process object (and exit code) survives until wait_process collects
-# it. Input: child process id integer. Output: nothing.
+# it. Input: child process id integer. Output: nothing on success; dies with
+# an explicit error if the Windows process handle cannot be retained.
 sub _keep_spawn_handle {
     my ($pid) = @_;
     return if !defined $pid || $pid < 1;
@@ -84,7 +86,6 @@ sub _keep_spawn_handle {
     # wait_process collects it (the POSIX branch has zombies for that), so
     # a child spawned anywhere else is never recorded.
     return if $^O ne 'MSWin32';
-    my $handle = 1;
     my $opened = eval {
         require Win32::Process;
         # Win32::Process objects must never be cloned into a go()
@@ -105,8 +106,11 @@ sub _keep_spawn_handle {
           or die "unable to open GoRoutine child process $pid\n";
         $object;
     };
-    $handle = $opened if $opened && !$@;
-    $_SPAWN_CHILDREN{$pid} = $handle;
+    if ( !$opened || $@ ) {
+        my $error = $@ || 'Win32::Process::Open returned no process object';
+        die "unable to retain GoRoutine child process $pid handle: $error";
+    }
+    $_SPAWN_CHILDREN{$pid} = $opened;
     return;
 }
 
