@@ -1758,10 +1758,9 @@ sub _advance_tls_clients {
             next;
         }
         my $want = $IO::Socket::SSL::SSL_ERROR;
-        next
-          if defined $want
-          && ( $want eq IO::Socket::SSL::SSL_WANT_READ()
-            || $want eq IO::Socket::SSL::SSL_WANT_WRITE() );
+        my $wants_read  = defined $want && $want == IO::Socket::SSL::SSL_WANT_READ();
+        my $wants_write = defined $want && $want == IO::Socket::SSL::SSL_WANT_WRITE();
+        next if $wants_read || $wants_write;
         _note_counted( $state, 'tls_failures',
             'a TLS handshake failed and the connection was dropped: '
               . ( defined $want && $want ne '' ? $want : 'no reason given' ) );
@@ -1866,8 +1865,9 @@ sub _read_client {
 # never a silent drop. Requests carrying neither Origin nor Referer
 # are non-browser clients and pass the source check, mirroring the
 # web layer. The session cookie is remembered for the subscription
-# gate. A client that takes the open count past MAX_CLIENTS is
-# dropped on the usual drop path after its 101 is flushed.
+# gate. A handshake is refused before its 101 when MAX_CLIENTS open
+# clients already stand, so the browser sees the failed connection
+# and can keep its reconnect backoff active.
 # Input: configuration, serving state and the client record (its
 #        in-buffer holds the request head; any bytes past the head
 #        stay buffered as frame bytes).
@@ -1911,6 +1911,18 @@ sub _answer_handshake {
         _refuse_handshake( $state, $client, "cross-site $source_kind" );
         return;
     }
+    my $open = grep { $_->{phase} eq 'open' } values %{ $state->{clients} };
+    if ( $open >= MAX_CLIENTS ) {
+        $client->{out} .=
+            "HTTP/1.1 503 Service Unavailable\r\n"
+          . "Content-Length: 0\r\n"
+          . "Connection: close\r\n\r\n";
+        _flush_client( $state, $client );
+        my $fd = $client->{fd};
+        _close_client_socket( $client->{sock} );
+        delete $state->{clients}{$fd} if defined $fd;
+        return;
+    }
     my $accept = encode_base64( sha1( $key . WS_GUID ), '' );
     $client->{out} .=
         "HTTP/1.1 101 Switching Protocols\r\n"
@@ -1920,8 +1932,6 @@ sub _answer_handshake {
     $client->{phase} = 'open';
     $client->{last_received_at} = _monotonic_now();
     _flush_client( $state, $client );
-    my $open = grep { $_->{phase} eq 'open' } values %{ $state->{clients} };
-    _drop_client( $cfg, $state, $client ) if $open > MAX_CLIENTS;
     return;
 }
 

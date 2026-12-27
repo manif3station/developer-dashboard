@@ -80,6 +80,14 @@ repeated failures remain visible without producing one log line per
 connection. Nothing is closed in silence. The refused client's own
 backed-off retry is its road back.
 
+OpenSSL's non-blocking C<WANT_READ> and C<WANT_WRITE> results keep a TLS
+handshake registered for its next slice, using the numeric error code even
+when its display string differs. A transient C<EAGAIN> while reading pending
+TLS bytes likewise preserves the client for a later readable retry. When 64
+clients are already open, the next valid upgrade receives HTTP 503 with a
+connection close before any HTTP 101 response, so the browser can retain its
+failed connection and continue its reconnect backoff.
+
 =head1 Configuring It
 
 The port is a web setting, C<websocket_port>, in F<config.json>,
@@ -804,7 +812,7 @@ frame does not clear that close. A close event withheld by the transport
 is completed locally once per socket at five seconds. A close reports the
 disconnected state and shows the shared page header warning, then retries
 with a doubling delay after each failure, capped at 30 seconds. The
-states run stale, disconnected, reconnecting, reconnected. A short-form command entry standing at
+states run stale, close, disconnected, reconnecting, reconnected. A short-form command entry standing at
 a stale close, a 4001 eviction or a 4002 overflow ends there, its handlers
 kept, so no side-effect command repeats unasked; the exact read-only
 C<ws:cmd@d2.ws.status> alone replays, named attach and collector entries

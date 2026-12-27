@@ -139,6 +139,13 @@ At the drain cap, ordinary peer closes cannot displace pending server eviction
 or overflow closes, and an output-loss close keeps its 4002 classification.
 Invalid UTF-8 after an overflow latch also keeps 4002; invalid text without a
 prior output loss still closes with 1007.
+TLS handshakes keep connections registered while OpenSSL reports `WANT_READ`
+or `WANT_WRITE`, comparing the numeric error codes even when their display
+strings differ. Transient `EAGAIN` while reading pending TLS bytes preserves
+the client for a later readable retry. Once 64 clients are open, the next
+valid WebSocket upgrade receives HTTP 503 with `Connection: close` before any
+HTTP 101 response, so the browser keeps its failed connection and reconnects
+under its normal backoff.
 At a mixed drain cap, the oldest ordinary drain is selected first; only
 server-owned eviction and overflow closes can claim priority, never a peer
 close that echoes those status codes. Input for a command remains locally

@@ -251,7 +251,8 @@ SKIP: {
     for ( 1 .. 15 ) {
         push @later, payloads_of( 'ws:collector:ws.demo',
             Local::WebSocketProbe::ws_collect_text( $slow, 1 ) );
-        last if grep { /^tick \d+$/ } @later;
+        last if defined $demo_before_tick
+          && grep { /\Atick (\d+)\z/ && $1 > $demo_before_tick } @later;
     }
     ok( $demo_moved && defined $demo_before_tick
           && ( grep { /\Atick (\d+)\z/ && $1 > $demo_before_tick } @later ),

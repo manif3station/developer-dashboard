@@ -103,7 +103,7 @@ use IO::Select;
 use IO::Socket::INET;
 use JSON::XS ();
 use MIME::Base64 qw(encode_base64);
-use Scalar::Util qw(refaddr weaken);
+use Scalar::Util qw(dualvar refaddr weaken);
 use Test::More;
 use Time::HiRes ();
 
@@ -129,6 +129,20 @@ use Developer::Dashboard::Platform qw(command_in_path_direct);
     #         later loop pass retries bytes that were not readable earlier.
     # Output: true.
     sub pending { return 1 }
+}
+{
+    package Local::Issue547::WantSocket;
+    our @ISA = ('IO::Socket::INET');
+
+    # accept_SSL()
+    # Models a non-blocking TLS handshake that still wants I/O.
+    # Input: socket object; no handshake bytes are consumed by this fixture.
+    # Output: undef, matching IO::Socket::SSL while a handshake is incomplete.
+    sub accept_SSL { return }
+}
+{
+    package IO::Socket::SSL;
+    our $SSL_ERROR;
 }
 package main;
 
@@ -190,6 +204,71 @@ ok( $websocket_source !~ /no\s+warnings\b[^;\n]*\bonce\b/,
 require Developer::Dashboard::WebSocket;
 require Developer::Dashboard::Web::Server;
 
+# IO::Socket::SSL reports WANT_READ and WANT_WRITE as dualvars. The numeric
+# error code is the comparison contract; the displayed error string differs.
+{
+    my $listener = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0,
+        Listen => 1, Proto => 'tcp', ReuseAddr => 1,
+    ) or BAIL_OUT("Unable to create the TLS WANT fixture listener: $!");
+    my $peer = IO::Socket::INET->new(
+        PeerAddr => '127.0.0.1', PeerPort => $listener->sockport,
+        Proto => 'tcp', Timeout => 5,
+    ) or BAIL_OUT("Unable to connect the TLS WANT fixture peer: $!");
+    my $sock = $listener->accept
+      or BAIL_OUT("Unable to accept the TLS WANT fixture peer: $!");
+    bless $sock, 'Local::Issue547::WantSocket';
+    my $fd = fileno $sock;
+    my $state = { clients => { $fd => { fd => $fd, sock => $sock, phase => 'tls' } } };
+    for my $want (
+        [ IO::Socket::SSL::SSL_WANT_READ(),  'read' ],
+        [ IO::Socket::SSL::SSL_WANT_WRITE(), 'write' ],
+      )
+    {
+        local $IO::Socket::SSL::SSL_ERROR = dualvar( $want->[0], 'SSL wants more I/O' );
+        Developer::Dashboard::WebSocket::_advance_tls_clients( { ssl => 1 }, $state );
+        ok( exists $state->{clients}{$fd},
+            "issue 547 review pin: dualvar WANT_$want->[1] keeps the TLS client for another slice" );
+    }
+    close $sock;
+    close $peer;
+    close $listener;
+}
+
+# A full open-client table must refuse the next upgrade before HTTP 101, so
+# browsers keep the failed connection visible and advance their backoff.
+{
+    my %clients = map {
+        $_ => { fd => $_, phase => 'open' }
+    } 1 .. Developer::Dashboard::WebSocket::MAX_CLIENTS();
+    my $fd = Developer::Dashboard::WebSocket::MAX_CLIENTS() + 1;
+    my $client = {
+        fd => $fd,
+        phase => 'handshake',
+        in => "GET / HTTP/1.1\r\nUpgrade: websocket\r\n"
+          . "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+    };
+    $clients{$fd} = $client;
+    my $state = { clients => \%clients };
+    my @responses;
+    {
+        no warnings qw(redefine prototype);
+        local *Developer::Dashboard::WebSocket::_flush_client = sub {
+            push @responses, $_[1]{out};
+            return;
+        };
+        local *Developer::Dashboard::WebSocket::_drop_client = sub {
+            delete $_[1]{clients}{ $_[2]{fd} };
+            return;
+        };
+        Developer::Dashboard::WebSocket::_answer_handshake( {}, $state, $client );
+    }
+    ok( !grep { /\AHTTP\/1\.1 101/ } @responses,
+        'issue 547 review pin: the full open-client cap refuses before HTTP 101' );
+    like( $responses[0] // '', qr/\AHTTP\/1\.1 503/,
+        'issue 547 review pin: the full open-client cap returns a capacity refusal' );
+}
+
 # A TLS record can be reported pending just as the non-blocking descriptor
 # stops being readable. EAGAIN must preserve the client so the next loop pass
 # can retry the still-pending record bytes.
@@ -221,6 +300,8 @@ require Developer::Dashboard::Web::Server;
     my $written = syswrite( $peer, $request );
     is( $written, length $request,
         'issue 547 review pin: the peer supplies bytes before the retry pass' );
+    ok( IO::Select->new($sock)->can_read(5),
+        'issue 547 review pin: the pending descriptor becomes readable before retry' );
     Developer::Dashboard::WebSocket::_read_tls_pending(
         { ssl => 1 }, $state, undef, undef, undef
     );
@@ -575,12 +656,12 @@ sub _read_some {
             $chunk = $buffer if $n > 0;
             last;
         }
-        my $want = do { no warnings 'once'; $IO::Socket::SSL::SSL_ERROR };
+        my $want = $IO::Socket::SSL::SSL_ERROR;
         my $wants_write =
-          defined $want && $want eq IO::Socket::SSL::SSL_WANT_WRITE();
+          defined $want && $want == IO::Socket::SSL::SSL_WANT_WRITE();
         last
           if !$wants_write
-          && !( defined $want && $want eq IO::Socket::SSL::SSL_WANT_READ() )
+          && !( defined $want && $want == IO::Socket::SSL::SSL_WANT_READ() )
           && !$!{EINTR};
         next if $sock->can('pending') && $sock->pending;
         my $left = $deadline - Time::HiRes::time();
@@ -885,7 +966,7 @@ sub _make_pair {
             'There is no fixed one-second loop, and no silent one either: '
               . 'the disconnected surface shows while the bridge is down, '
               . 'the retry doubling with each failure and capped at 30 seconds; '
-              . 'the states run stale, disconnected, reconnecting, reconnected.' ),
+              . 'the states run stale, close, disconnected, reconnecting, reconnected.' ),
         0,
         'premise: and forgives the true account whole, no fixed one-second loop included' );
     my $root = Local::WebSocketProbe::repo_root();
@@ -914,7 +995,8 @@ sub _make_pair {
           && $liveness =~ /\b45 seconds\b/
           && $liveness =~ /\bdisconnected\b/i
           && $liveness =~ /\b(?:backoff|doubling)\b/i
-          && $liveness =~ /(?:\bcap\w*[^.]{0,60}\b(?:30|thirty)\b|\b(?:30|thirty)\b[^.]{0,60}\bcap)/i,
+          && $liveness =~ /(?:\bcap\w*[^.]{0,60}\b(?:30|thirty)\b|\b(?:30|thirty)\b[^.]{0,60}\bcap)/i
+          && $liveness =~ /\bstale, close, disconnected, reconnecting, reconnected\b/i,
         'issue 547 paper: Connection Liveness itself carries the true account - 45 seconds, disconnected, the doubling backoff and its 30 second cap' )
       or diag 'section bytes ' . length $liveness;
     like( $pod, qr/every failed TLS upgrade or handshake are counted/i,
@@ -1228,6 +1310,7 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
     my ( $cert, $key ) = _make_pair( $dir, 'issue547-freed' );
     my ( $ok, $error, $frees ) = $counted->(
         sub { Developer::Dashboard::WebSocket::_prove_ssl_pair( $cert, $key ) } );
+    ok( $ok, 'control: a valid pair proves' ) or diag $error;
     is( $frees, 1,
         'control: a proved pair frees its own leaf reading, the context keeping its reference' );
 
@@ -2743,7 +2826,7 @@ sub _ac3_failure_names_certificate {
         ) : undef;
         ok( $web_tls,
             "control: $label, and the web port itself completes TLS, never plain" )
-          or diag do { no warnings 'once'; $IO::Socket::SSL::SSL_ERROR // '' };
+          or diag( $IO::Socket::SSL::SSL_ERROR // '' );
         close $web_tls if $web_tls;
         my $running = eval { $manager->web_state };
         ok( $running && ( $running->{status} // '' ) eq 'running'
