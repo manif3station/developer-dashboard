@@ -4093,9 +4093,23 @@ sub _cleanup_loop_files {
             chomp $recorded if defined $recorded;
             return 0 if !defined $recorded || $recorded ne "$expected->{pidfile_pid}";
         }
-        unlink $pidfile if -f $pidfile;
-        unlink $state_file if -f $state_file;
-        return 1;
+        my $cleanup_ok = 1;
+        for my $file ( $pidfile, $state_file ) {
+            next if !-e $file && !-l $file;
+            my ( $removed, $error );
+            {
+                local $! = 0;
+                $removed = $self->_unlink_path($file);
+                $error = "$!" if !$removed;
+            }
+            next if $removed && !-e $file && !-l $file;
+            $error = 'path remains after removal attempt'
+              if !defined $error || $error eq '';
+            warn "Unable to remove collector state file $file: $error\n";
+            $cleanup_ok = 0;
+            last;
+        }
+        return $cleanup_ok ? 1 : 0;
     } );
 }
 

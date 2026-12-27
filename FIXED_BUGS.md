@@ -26,8 +26,9 @@
   shared stop deadline. Both now use deadline-bounded nonblocking waits and
   retain state on expiry, with unconfirmed collector cleanup kept in the unclean
   stop verdict; post-KILL confirmation also respects the shared deadline.
-  Internal restart no longer records idle collectors as user stops,
-  and supervisor survivors and withheld restarts remain in the reported result.
+  Internal restart no longer records idle collectors as user stops, still
+  selects configured automatic idle collectors for restart, and reports
+  supervisor survivors and withheld restarts explicitly.
 - An all-scope restart could pass a stopped manual collector as an explicit
   start, bypassing the on-demand schedule filter. Automatic restart selection
   now keeps manual jobs out and preserves the existing standing-collector

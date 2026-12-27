@@ -1069,8 +1069,10 @@ Web-state and collector publication locks poll nonblocking against the shared
 stop deadline and retain state when the lock cannot be acquired in time.
 Unconfirmed collector cleanup remains an unclean stop result. Post-KILL confirmation
 uses that same deadline. Internal restart returns
-detailed stop results without recording idle collectors as user-stopped, and
-reports a surviving supervisor plus any automatic restarts withheld by it.
+detailed stop results without recording idle collectors as user-stopped.
+Configured automatic idle collectors still take part in restart selection;
+manual collectors remain on-demand. A surviving supervisor and any automatic
+restarts withheld by it remain explicit in the result.
 
 Create a helper login user:
 

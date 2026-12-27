@@ -7550,7 +7550,8 @@ sub serve_all {
 # Stops selected managed collector loops, retaining an unproven live
 # collector as a structured left-standing result for command callers.
 # Input: optional progress callback, names array reference, structured result
-# flag, and record_user_stop flag controlling idle configured collectors.
+# flag, include_configured flag controlling idle targets, and record_user_stop
+# flag controlling whether idle configured jobs are recorded as user-stopped.
 # Output: structured collector result hashes when requested; otherwise names.
 sub stop_collectors {
     my ( $self, %args ) = @_;
@@ -7560,8 +7561,8 @@ sub stop_collectors {
 
 # _stop_collectors_work(%args)
 # stop_collectors' work itself, under the ceiling its entry
-# set or inherited. Input and output: stop_collectors'. The internal
-# record_user_stop flag is distinct from structured result formatting.
+# set or inherited. Input and output: stop_collectors'. The include_configured
+# and record_user_stop flags are distinct from structured result formatting.
 sub _stop_collectors_work {
     my ( $self, %args ) = @_;
     my $progress = $args{progress};
@@ -7569,7 +7570,10 @@ sub _stop_collectors_work {
     my $record_user_stop = exists $args{record_user_stop}
       ? ( $args{record_user_stop} ? 1 : 0 )
       : ( $args{structured} ? 1 : 0 );
-    my @targets = $self->_collector_stop_targets( \%wanted, $record_user_stop );
+    my $include_configured = exists $args{include_configured}
+      ? ( $args{include_configured} ? 1 : 0 )
+      : ( $args{structured} ? 1 : 0 );
+    my @targets = $self->_collector_stop_targets( \%wanted, $include_configured );
     my @names = map { $_->{name} } @targets;
     my ( $supervisor_pid, $supervisor_error );
     if (%wanted) {
@@ -8092,6 +8096,7 @@ sub stop_all {
             my $collectors_ok = eval {
                 @collector_results = $self->stop_collectors(
                     progress => $args{progress}, structured => 1,
+                    include_configured => 1,
                     record_user_stop => $args{structured} ? 1 : 0 );
                 1;
             };
@@ -8378,6 +8383,16 @@ sub restart_target {
         my @standing =
           grep { ( $_->{status} // '' ) ne 'stopped' } @stopped;
         @stopped = grep { ( $_->{status} // '' ) eq 'stopped' } @stopped;
+        my @restart_withheld = @standing
+          ? map {
+                {
+                    name    => $_->{name},
+                    pid     => undef,
+                    status  => 'not restarted',
+                    details => 'a collector or supervisor remained live; restart withheld',
+                }
+            } @stopped
+          : ();
         my @started;
         if (@names) {
             @started = ( $self->start_named_collector( name => $names[0], progress => $args{progress} ) )
@@ -8413,6 +8428,7 @@ sub restart_target {
                       || 'stop left the collector standing; no second loop started',
                 }
             } @standing ),
+            @restart_withheld,
         ];
         return \%result;
     }

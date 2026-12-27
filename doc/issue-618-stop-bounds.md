@@ -34,9 +34,10 @@ result as an absent process and continue to refuse timeouts and real errors.
 Web-state and collector publication locks use nonblocking waits capped by the
 shared stop deadline and retain state when the deadline expires. Post-KILL
 confirmation uses that deadline too. Collector cleanup failures remain in the
-unclean stop result. Internal restart returns detailed stop
-results without recording idle collectors as user-stopped, and explicitly
-reports surviving supervisors and automatic restarts withheld by them.
+unclean stop result. Internal restart returns detailed stop results without
+recording idle collectors as user-stopped while still selecting configured
+automatic idle collectors for restart. It explicitly reports surviving
+supervisors and automatic restarts withheld by them.
 
 The focused regression test is `t/1203-issue618-stop-bounds.t`:
 

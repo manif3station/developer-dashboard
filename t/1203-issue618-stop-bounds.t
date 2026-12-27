@@ -5688,6 +5688,9 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
     sub secure_file_permissions { return 1 }
     package Issue618RestartConfig;
     sub collectors { return $_[0]->{collectors} }
+    package Issue618RestartRunner;
+    sub running_loops { return () }
+    sub loop_state { return undef }
     package main;
 }
 {
@@ -5809,6 +5812,7 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
     no warnings qw(redefine once);
     my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
     my @record_flags;
+    my @include_flags;
     local *Developer::Dashboard::RuntimeManager::_under_stop_ceiling = sub {
         my ( $self, $work ) = @_;
         return $work->();
@@ -5817,6 +5821,7 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
     local *Developer::Dashboard::RuntimeManager::stop_collectors = sub {
         my ( $self, %args ) = @_;
         push @record_flags, $args{record_user_stop};
+        push @include_flags, $args{include_configured};
         return ( { name => 'alpha618', status => 'stopped' } );
     };
     local *Developer::Dashboard::RuntimeManager::stop_web = sub { undef };
@@ -5824,6 +5829,107 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
     $rt->stop_all(structured => 1);
     is_deeply( \@record_flags, [ 0, 1 ],
         'internal restart stop collects structured results without recording a user stop' );
+    is_deeply( \@include_flags, [ 1, 1 ],
+        'internal and direct all-stop paths include configured idle collectors in results' );
+}
+{
+    no warnings qw(redefine once);
+    my $dir = tempdir( CLEANUP => 1 );
+    my $rt = bless {
+        runner => bless( {}, 'Issue618RestartRunner' ),
+        paths => bless( { root => $dir }, 'Issue618PublicationPaths' ),
+        config => bless( { collectors => [
+            { name => 'alpha618', interval => 30 },
+            { name => 'manual618', schedule => 'manual' },
+        ] }, 'Issue618RestartConfig' ),
+    }, 'Developer::Dashboard::RuntimeManager';
+    my @internal = $rt->_collector_stop_targets( {}, 1 );
+    my @plain = $rt->_collector_stop_targets( {}, 0 );
+    is_deeply( [ map { $_->{name} } @internal ], [ 'alpha618', 'manual618' ],
+        'internal restart keeps configured idle collectors in its detailed stop results' );
+    is( scalar @plain, 0,
+        'ordinary internal stop can still restrict targets to loop evidence' );
+}
+{
+    no warnings qw(redefine once);
+    my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my @started;
+    $rt->{config} = bless { collectors => [
+        { name => 'alpha618', interval => 30 },
+        { name => 'manual618', schedule => 'manual' },
+    ] }, 'Issue618RestartConfig';
+    local *Developer::Dashboard::RuntimeManager::stop_all = sub {
+        return {
+            web_pid => undef,
+            collector_results => [
+                { name => 'alpha618', status => 'stopped' },
+                { name => 'manual618', status => 'stopped' },
+            ],
+        };
+    };
+    local *Developer::Dashboard::RuntimeManager::start_collectors = sub {
+        my ( $self, %args ) = @_;
+        @started = @{ $args{names} || [] };
+        return map { { name => $_, pid => 618907 } } @started;
+    };
+    local *Developer::Dashboard::RuntimeManager::_restart_web_with_retry = sub { 618908 };
+    $rt->restart_all;
+    is_deeply( \@started, ['alpha618'],
+        'restart selects an idle automatic collector and leaves an idle manual collector on-demand' );
+}
+{
+    no warnings qw(redefine once);
+    my $dir = tempdir( CLEANUP => 1 );
+    my $pidfile = File::Spec->catfile( $dir, 'alpha618.pid' );
+    my $state_dir = File::Spec->catdir( $dir, 'alpha618' );
+    mkdir $state_dir or die "$state_dir: $!";
+    my $statefile = File::Spec->catfile( $state_dir, 'loop.json' );
+    open my $fh, '>', $pidfile or die "$pidfile: $!";
+    print {$fh} "618905\n" or die "$pidfile: $!";
+    close $fh or die "$pidfile: $!";
+    open $fh, '>', $statefile or die "$statefile: $!";
+    print {$fh} "{}\n" or die "$statefile: $!";
+    close $fh or die "$statefile: $!";
+    my $cr = bless {}, 'Developer::Dashboard::CollectorRunner';
+    local *Developer::Dashboard::CollectorRunner::_with_loop_publication_lock = sub {
+        my ( $self, $name, $callback ) = @_;
+        return $callback->();
+    };
+    local *Developer::Dashboard::CollectorRunner::_statefile = sub { $statefile };
+    local *Developer::Dashboard::CollectorRunner::_pidfile = sub { $pidfile };
+    local *Developer::Dashboard::CollectorRunner::loop_state = sub {
+        return {
+            name => 'alpha618', pid => 618905, runtime => 'root618', home => '/root618',
+            kind => 'collector', startticks => '123456', active_worker_pids => [],
+        };
+    };
+    local *Developer::Dashboard::CollectorRunner::_unlink_path = sub { return 0 };
+    my $warning = '';
+    local $SIG{__WARN__} = sub { $warning .= join '', @_ };
+    my $clean = $cr->_cleanup_loop_files(
+        'alpha618', {
+            name => 'alpha618', pid => 618905, runtime => 'root618', home => '/root618',
+            kind => 'collector', startticks => '123456',
+        }, 1 );
+    ok( !$clean && -f $pidfile && -f $statefile
+          && $warning =~ /Unable to remove collector state file/,
+        'failed collector pidfile removal stays visible and retains its state record' );
+}
+{
+    no warnings qw(redefine once);
+    my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my $starts = 0;
+    local *Developer::Dashboard::RuntimeManager::stop_collectors = sub {
+        return (
+            { name => 'alpha618', status => 'stopped' },
+            { name => 'collector-supervisor', pid => 618906, status => 'left standing', details => 'supervisor survived' },
+        );
+    };
+    local *Developer::Dashboard::RuntimeManager::start_named_collector = sub { $starts++; return () };
+    my $result = $rt->restart_target( scope => 'collector', name => 'alpha618' );
+    my ($alpha) = grep { ($_->{name} || '') eq 'alpha618' } @{ $result->{collectors} || [] };
+    ok( !$starts && $alpha && $alpha->{status} eq 'not restarted',
+        'named restart reports the requested collector withheld by a surviving supervisor' );
 }
 {
     no warnings qw(redefine once);
@@ -5870,10 +5976,11 @@ persists retained pairs, and refuses same-process signal re-entry
 while that lock is active. Process-title and creation-time reads
 accept a confirmed missing pid without accepting silent failures for
 live pids. Web-state and collector publication locks stop waiting at
-the shared deadline, and an unconfirmed cleanup stays unclean. Restart
-reports collectors withheld by a surviving supervisor without recording
-idle internal stops as user stops. The Windows output-redirection fixture
-uses a child created by the test and always reaps it.
+the shared deadline, and an unconfirmed cleanup stays unclean. Restart keeps
+configured automatic idle collectors in selection, reports collectors
+withheld by a surviving supervisor, and does not record idle internal stops
+as user stops. The Windows output-redirection fixture uses a child created
+by the test and always reaps it.
 
 =head1 WHEN TO USE
 

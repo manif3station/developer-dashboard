@@ -28,8 +28,8 @@ Unreleased
     Unconfirmed collector-file cleanup remains an unclean stop result, and
     post-KILL confirmation uses the same deadline. Internal restart collects
     detailed stop results without recording idle collectors as user-stopped;
-    a surviving supervisor and collectors whose restart it prevents remain
-    explicit in the result.
+    automatic idle collectors still enter restart selection, and a surviving
+    supervisor plus any restarts it prevents remain explicit in the result.
 
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product
