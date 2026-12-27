@@ -2456,7 +2456,12 @@ _finish618( $t0, $result, $err, \@warnings );
 PERL
 
 my @drivers;
-END { kill 9, grep { $_ } @drivers }
+END {
+    for my $pid ( grep { $_ } @drivers ) {
+        kill 9, $pid;
+        waitpid( $pid, 0 );
+    }
+}
 
 sub _run {
     my ( $cell, %env ) = @_;
@@ -3274,8 +3279,11 @@ SKIP: {
 {
     my $e = _run( 'portscan', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
     is( $e->{result}, 1, 'nonzero control: fast empty ss, exit 0, still released' );
+    SKIP: {
+    skip 'POSIX ps control; Windows PowerShell process-table control remains active', 1 if $win;
     my $k = _run( 'pkillscan', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
     is( $k->{result}, 1, 'nonzero control: fast empty ps, exit 0, clean burst' );
+    }
     my $w = _run( 'portscanwin', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
     is( $w->{result}, 1,
         'nonzero control: fast empty PowerShell listener, exit 0, still released' );
@@ -3328,7 +3336,7 @@ for my $case (
 {
     SKIP: {
     skip 'POSIX ps title readers; Windows CIM title readers remain active', 2
-      if $win && $case->[0] eq 'loopscan';
+      if $win && $case->[0] =~ /\A(?:loopscan|workerscan)\z/;
     my ( $cell, $name, $kept ) = @{$case};
     my $r = _run( $cell, FAKE618_MODE => 'fail', FAKE618_DEADLINE => 30 );
     _scan_refuses( $r, "unknown refuses: $name", $kept );
@@ -6284,8 +6292,6 @@ sub Issue618Config::collectors { return $_[0]->{collectors} }
         'empty supervisor targets preserve a surviving supervisor verdict' );
 }
 
-done_testing();
-
 {
     package Issue618CleanupLock;
     our ( $ACTIVE, $MARKED_UNDER_LOCK, $RECORDED_UNDER_LOCK, $CLEARED_UNDER_LOCK );
@@ -6333,6 +6339,8 @@ done_testing();
         return $target;
     }
 }
+
+done_testing();
 
 __END__
 
