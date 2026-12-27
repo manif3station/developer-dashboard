@@ -54,6 +54,7 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use IPC::Open3 qw(open3);
 use POSIX qw(WNOHANG);
+use Symbol qw(gensym);
 use Time::HiRes qw(time sleep);
 use lib 'lib';
 
@@ -6218,6 +6219,18 @@ SKIP: {
           && $after->{stopped_at} eq 'previous user stop',
         'internal stopped-state cleanup clears stale running fields without recording a user stop' );
 }
+my $lock_holder = q{
+    use strict;
+    use warnings;
+    require Fcntl;
+    my ( $lock_path, $ready_path ) = @ARGV;
+    open my $held, '>>', $lock_path or die "$lock_path: $!";
+    flock( $held, Fcntl::LOCK_EX() ) or die "$lock_path: $!";
+    open my $ready_fh, '>', $ready_path or die "$ready_path: $!";
+    print {$ready_fh} "ready\n" or die "$ready_path: $!";
+    close $ready_fh or die "$ready_path: $!";
+    select undef, undef, undef, 0.4;
+};
 {
     no warnings qw(redefine once);
     require Fcntl;
@@ -6226,15 +6239,12 @@ SKIP: {
     my $store = bless { paths => $paths }, 'Developer::Dashboard::Collector';
     my $lock = File::Spec->catfile( $dir, '.status.lock' );
     my $ready = "$lock.ready";
-    my $locker = fork();
-    die 'status lock holder fork failed' if !defined $locker;
-    if ( !$locker ) {
-        open my $held, '>>', $lock or die "$lock: $!";
-        flock( $held, Fcntl::LOCK_EX() ) or die "$lock: $!";
-        _write( $ready, "ready\n" );
-        sleep 0.4;
-        exit 0;
-    }
+    my $locker_err = gensym();
+    my $locker = open3(
+        my $locker_in, my $locker_out, $locker_err,
+        $^X, '-e', $lock_holder, $lock, $ready
+    );
+    close $locker_in;
     my $ready_until = time() + 2;
     sleep 0.01 while !-f $ready && time() < $ready_until;
     die 'status lock holder did not acquire lock' if !-f $ready;
@@ -6243,6 +6253,10 @@ SKIP: {
     my $error = eval { $store->record_stopped('alpha618'); '' } || $@;
     my $elapsed = time() - $before;
     waitpid( $locker, 0 );
+    my $locker_stdout = do { local $/; <$locker_out> } // '';
+    my $locker_stderr = do { local $/; <$locker_err> } // '';
+    is( $?, 0, 'status lock holder exits successfully' )
+        or diag "status lock holder output: $locker_stdout$locker_stderr";
     like( $error, qr/Collector status lock was not acquired before the shared deadline/,
         'stop status update reports an unavailable status lock at the deadline' );
     ok( $elapsed < 0.25,
@@ -6256,15 +6270,12 @@ SKIP: {
     my $store = bless { paths => $paths }, 'Developer::Dashboard::Collector';
     my $lock = File::Spec->catfile( $dir, '.log.lock' );
     my $ready = "$lock.ready";
-    my $locker = fork();
-    die 'log lock holder fork failed' if !defined $locker;
-    if ( !$locker ) {
-        open my $held, '>>', $lock or die "$lock: $!";
-        flock( $held, Fcntl::LOCK_EX() ) or die "$lock: $!";
-        _write( $ready, "ready\n" );
-        sleep 0.4;
-        exit 0;
-    }
+    my $locker_err = gensym();
+    my $locker = open3(
+        my $locker_in, my $locker_out, $locker_err,
+        $^X, '-e', $lock_holder, $lock, $ready
+    );
+    close $locker_in;
     my $ready_until = time() + 2;
     sleep 0.01 while !-f $ready && time() < $ready_until;
     die 'log lock holder did not acquire lock' if !-f $ready;
@@ -6276,6 +6287,10 @@ SKIP: {
     } || $@;
     my $elapsed = time() - $before;
     waitpid( $locker, 0 );
+    my $locker_stdout = do { local $/; <$locker_out> } // '';
+    my $locker_stderr = do { local $/; <$locker_err> } // '';
+    is( $?, 0, 'log lock holder exits successfully' )
+        or diag "log lock holder output: $locker_stdout$locker_stderr";
     like( $error, qr/Collector log lock was not acquired before the shared deadline/,
         'stop log update reports an unavailable log lock at the deadline' );
     ok( $elapsed < 0.25,
