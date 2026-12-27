@@ -19,24 +19,6 @@ on:
       - 't/1176-issue546-native-proof-workflow.t'
       - 't/132-transient-token-file-bypass.t'
       - 't/1219-issue658-inert-edit-source.t'
-  push:
-    branches:
-      - codex/issue-546
-    paths:
-      - '.github/workflows/issue-546-native-proof.yml'
-      - 'lib/Developer/Dashboard/SkillDispatcher.pm'
-      - 'lib/Developer/Dashboard/Web/App.pm'
-      - 'lib/Developer/Dashboard/Web/DancerApp.pm'
-      - 'lib/Developer/Dashboard/WebSocket.pm'
-      - 'lib/Developer/Dashboard/Zipper.pm'
-      - 'lib/Developer/Dashboard/Guide/EnvFiles.pod'
-      - 'lib/Developer/Dashboard/Guide/Features.pod'
-      - 'lib/Developer/Dashboard/Guide/Namespacing.pod'
-      - 'lib/Developer/Dashboard/Guide/Pages.pod'
-      - 't/1175-issue546-readonly-gate.t'
-      - 't/1176-issue546-native-proof-workflow.t'
-      - 't/132-transient-token-file-bypass.t'
-      - 't/1219-issue658-inert-edit-source.t'
   workflow_dispatch:
 
 permissions:
