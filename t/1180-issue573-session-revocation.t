@@ -3347,6 +3347,8 @@ SEAM
 
 my $GATE_REFUSAL = 'Subscription refused: the helper login is required before this subscription is accepted';
 my $WS_CELLS     = 39;
+my $REQUIRE_LIVE_WEBSOCKET = ( $ENV{T1180_REQUIRE_LIVE_WEBSOCKET} // '' ) eq '1'
+  || ( $ENV{GITHUB_WORKFLOW} // '' ) eq 'Issue 573 session revocation proof';
 my $REVOKED_TEXT = 'Session revoked: the helper login is no longer valid - this connection is closed';
 
 # payloads_of($identity, @frames)
@@ -3529,14 +3531,20 @@ sub lan_ip {
     my $lan        = $loaded ? lan_ip() : undef;
 
     SKIP: {
-        skip 'this perl is built without interpreter threads', $WS_CELLS
-          if !$Config::Config{useithreads};
+        if ( !$Config::Config{useithreads} ) {
+            ok( 0, 'required native proof uses threaded Perl' ) if $REQUIRE_LIVE_WEBSOCKET;
+            skip 'this perl is built without interpreter threads', $WS_CELLS;
+        }
         if ( !$loaded ) {
             ok( 0, 'the WebSocket module loads on a threaded perl' )
               or diag("load error: $load_error");
             skip 'the WebSocket module did not load - see the red above', $WS_CELLS - 1;
         }
-        skip 'no non-loopback interface address on this machine', $WS_CELLS if !$lan;
+        if ( !$lan ) {
+            ok( 0, 'required native proof has a reachable non-loopback interface' )
+              if $REQUIRE_LIVE_WEBSOCKET;
+            skip 'no non-loopback interface address on this machine', $WS_CELLS;
+        }
 
         my $home_base = Local::WebSocketProbe::make_home();
         my $home = File::Spec->catdir( $home_base, "operator's home" );
@@ -3663,9 +3671,12 @@ sub lan_ip {
             close $probe_sock if $probe_sock;
 
             SKIP: {
-                skip 'no non-loopback peer could be presented - no TCP, or no HTTP response to the upgrade request',
-                  $WS_CELLS - 1
-                  if !$probe_sock || !$answered;
+                if ( !$probe_sock || !$answered ) {
+                    ok( 0, 'required native proof receives an HTTP WebSocket response from the non-loopback peer' )
+                      if $REQUIRE_LIVE_WEBSOCKET;
+                    skip 'no non-loopback peer could be presented - no TCP, or no HTTP response to the upgrade request',
+                      $WS_CELLS - 1;
+                }
 
                 my $gated = $upgraded
                   && ( grep { $_ eq $GATE_REFUSAL } payloads_of( $probe_id, @{$probe_frames} ) );
@@ -4092,6 +4103,32 @@ for my $public_doc (
         "$name documents revocation and presented-session logout" );
 }
 
+for my $wiki_doc (
+    [ File::Spec->catfile( $REPO, 'docs', 'wiki', 'HTTP-API.md' ), 'HTTP API Wiki' ],
+    [ File::Spec->catfile( $REPO, 'docs', 'wiki', 'All-Functionality.md' ), 'functionality Wiki' ],
+) {
+    my ( $path, $name ) = @{$wiki_doc};
+    open my $wiki_fh, '<:raw', $path or die "Unable to read $path: $!";
+    local $/;
+    my $content = <$wiki_fh>;
+    close $wiki_fh or die "Unable to close $path: $!";
+    $content =~ s/\s+/ /g;
+    if ( $name eq 'HTTP API Wiki' ) {
+        ok( $content =~ m{\| GET, HEAD \| `/logout` \| Ends only the presented session, keeps the helper account and other sessions, expires the cookie, and 302s to `/` for loopback admin or `/login` otherwise\. A refused deletion returns 500 instead of redirecting\.}
+              && index( $content, 'for a helper account, the account record' ) < 0
+              && index( $content, 'Deletion results are not checked' ) < 0,
+            'HTTP API Wiki documents presented-session logout and checked deletion' );
+    }
+    else {
+        ok( $content =~ /\| Helper sessions \|.*?logout ends only the presented session and keeps the account; password rotation and account removal revoke issued sessions/s
+              && $content =~ /\| Logout \|.*?ends only the presented session, keeps the helper account and any other sessions.*?refused deletion returns 500/s
+              && $content =~ /\| Password rotation \|.*?invalidates previously issued sessions/s
+              && index( $content, 'logout ends that one session and deletes the named account record' ) < 0
+              && index( $content, '/logout deletes the helper session and account' ) < 0,
+            'functionality Wiki documents revocation and presented-session logout' );
+    }
+}
+
 done_testing();
 
 __END__
@@ -4244,6 +4281,9 @@ PERL5OPT, as t/1037 witnesses the auth chain, each staging with its
 own real-command witness. The live expiry cell
 waits out a real 45 second window, so a machine with a non-loopback
 peer runs this file minutes longer than one that skips the sockets.
+Native proof runners set C<T1180_REQUIRE_LIVE_WEBSOCKET=1>; under that
+setting an unavailable threaded Perl, non-loopback interface, or HTTP
+upgrade response is a failure instead of a platform skip.
 The supplemental local pins make five failure windows deterministic:
 they simulate a session entry disappearing between readdir and judgement,
 an auth sweep delayed beyond its ten-second close budget, and an already-

@@ -8,7 +8,12 @@ Unreleased
     draining keeps its queued close and priority while its deadline is
     shortened to the remaining revocation bound. The `d2 auth` commands list
     users and sessions without exposing credential material and revoke one
-    user's sessions or all reachable sessions.
+    user's sessions or all reachable sessions. The HTTP API and functionality
+    Wiki now describe account-preserving logout and session invalidation on
+    rotation and removal. A native Issue 573 workflow runs the ticket proof on
+    Linux AMD64, Linux ARM64, macOS ARM64 and Windows AMD64; required live
+    WebSocket cells fail the job instead of silently skipping when a peer
+    cannot be presented.
 
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product

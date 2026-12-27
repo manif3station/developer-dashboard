@@ -1,0 +1,127 @@
+name: Issue 573 session revocation proof
+
+on:
+  pull_request:
+    branches:
+      - revolution
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+    paths:
+      - '.github/workflows/issue-573-session-revocation.yml'
+      - 'Changes'
+      - 'FIXED_BUGS.md'
+      - 'README.md'
+      - 'docs/wiki/All-Functionality.md'
+      - 'docs/wiki/Dictionary.md'
+      - 'docs/wiki/HTTP-API.md'
+      - 'lib/Developer/Dashboard.pm'
+      - 'lib/Developer/Dashboard/Auth.pm'
+      - 'lib/Developer/Dashboard/CLI/Ask.pm'
+      - 'lib/Developer/Dashboard/CLI/Help.pm'
+      - 'lib/Developer/Dashboard/Guide/Access.pod'
+      - 'lib/Developer/Dashboard/Guide/WebSocket.pod'
+      - 'lib/Developer/Dashboard/PathRegistry.pm'
+      - 'lib/Developer/Dashboard/SessionStore.pm'
+      - 'lib/Developer/Dashboard/Web/App.pm'
+      - 'lib/Developer/Dashboard/WebSocket.pm'
+      - 'share/private-cli/_dashboard-core'
+      - 't/1180-issue573-session-revocation.t'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-573-session-revocation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  session-revocation:
+    name: Issue 573 ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux AMD64
+            runner: ubuntu-24.04
+          - name: Linux ARM64
+            runner: ubuntu-24.04-arm
+          - name: macOS ARM64
+            runner: macos-26
+          - name: Windows AMD64
+            runner: windows-2025
+
+    steps:
+      - name: Check out the ticket revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up threaded Perl 5.40
+        if: runner.os != 'Windows'
+        uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
+        with:
+          perl-version: '5.40'
+          multi-thread: true
+
+      - name: Install declared dependencies
+        if: runner.os != 'Windows'
+        run: cpanm --installdeps --notest .
+
+      - name: Configure Strawberry Perl build paths
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $strawberryTools = Join-Path $strawberryRoot 'c\bin'
+          $expatInclude = Join-Path $strawberryRoot 'c\include'
+          $expatLibrary = Join-Path $strawberryRoot 'c\lib'
+          if (!(Test-Path (Join-Path $expatInclude 'expat.h')) -or !(Test-Path $expatLibrary)) {
+            throw "Strawberry Perl Expat development files missing: $expatInclude / $expatLibrary"
+          }
+          if (!(Test-Path (Join-Path $strawberryTools 'gcc.exe'))) {
+            throw "Strawberry Perl compiler missing: $strawberryTools\gcc.exe"
+          }
+          $env:PATH = "$strawberryTools;$env:PATH"
+          $env:EXPATINCPATH = $expatInclude
+          $env:EXPATLIBPATH = $expatLibrary
+          "EXPATINCPATH=$expatInclude" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "EXPATLIBPATH=$expatLibrary" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $strawberryTools | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Host "Native compiler: $((Get-Command gcc).Source)"
+          cpanm --verbose --installdeps --notest .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build XS and native targets on Unix
+        if: runner.os != 'Windows'
+        run: |
+          perl Makefile.PL
+          make -j 10
+
+      - name: Build XS and native targets on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          perl Makefile.PL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gmake -j 10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Issue 573 proof with required live WebSocket cells
+        if: runner.os != 'Windows'
+        env:
+          T1180_REQUIRE_LIVE_WEBSOCKET: '1'
+        run: prove -j 10 -blv t/1180-issue573-session-revocation.t
+
+      - name: Run Issue 573 proof with required live WebSocket cells on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          T1180_REQUIRE_LIVE_WEBSOCKET: '1'
+        run: |
+          prove -j 10 -blv t/1180-issue573-session-revocation.t
+          if ($LASTEXITCODE -ne 0) { throw 'Issue 573 focused session-revocation proof failed on native Windows' }

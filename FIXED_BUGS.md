@@ -12,7 +12,11 @@
   the refusal within a bounded close. A connection already draining keeps its
   queued close and priority while its deadline is shortened to the revocation
   bound. `d2 auth` exposes safe account/session inspection and
-  session revocation without printing salts, hashes or full session ids.
+  session revocation without printing salts, hashes or full session ids. The
+  HTTP API and functionality Wiki now match the account-preserving logout and
+  rotation/removal behavior. Native Issue 573 proof runs the focused regression
+  on Linux AMD64, Linux ARM64, macOS ARM64 and Windows AMD64; hosted runs fail
+  when required non-loopback WebSocket cells would otherwise be skipped.
 
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
