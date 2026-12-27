@@ -2455,6 +2455,7 @@ BEGIN {
         }
         return CORE::unlink(@_);
     };
+    require Cwd;
     require Developer::Dashboard::PathRegistry;
     {
         no warnings 'redefine';
@@ -2462,7 +2463,12 @@ BEGIN {
         *Developer::Dashboard::PathRegistry::_existing_layer_dirs_for = sub {
             my ( $self, $parent, %args ) = @_;
             my $path = File::Spec->catdir( $parent, '.developer-dashboard' );
-            if ( _refused( 'DD573_FAIL_STAT', $path ) ) {
+            my $path_identity = Cwd::abs_path($path) // File::Spec->canonpath($path);
+            my $target = $ENV{DD573_FAIL_STAT} || '';
+            my $target_identity = $target ne ''
+              ? ( Cwd::abs_path($target) // File::Spec->canonpath($target) )
+              : '';
+            if ( $target_identity ne '' && $path_identity eq $target_identity ) {
                 _note("refused stat $path");
                 die "Unable to judge the runtime layer $path (Permission denied)\n"
                   if $args{strict};
@@ -3260,10 +3266,12 @@ SEAM
         my $layer_dir = File::Spec->catdir( $home, 'proj573disc', '.developer-dashboard' );
         {
             my $existing = Developer::Dashboard::PathRegistry->can('_existing_layer_dirs_for');
+            my $layer_identity = abs_path($layer_dir) // File::Spec->canonpath($layer_dir);
             local *Developer::Dashboard::PathRegistry::_existing_layer_dirs_for = sub {
                 my ( $self, $parent, %args ) = @_;
                 my $path = File::Spec->catdir( $parent, '.developer-dashboard' );
-                if ( $path eq $layer_dir ) {
+                my $path_identity = abs_path($path) // File::Spec->canonpath($path);
+                if ( $path_identity eq $layer_identity ) {
                     die "Unable to judge the runtime layer $path (Permission denied)\n"
                       if $args{strict};
                     return ();
@@ -3276,7 +3284,9 @@ SEAM
             };
             my @tolerant = $rt->{paths}->runtime_layers( fresh => 1 );
             ok( !$strict_ok && lstat $layer_dir
-                  && !( grep { File::Spec->canonpath($_) eq File::Spec->canonpath($layer_dir) } @tolerant ),
+                  && !( grep {
+                        ( abs_path($_) // File::Spec->canonpath($_) ) eq $layer_identity
+                  } @tolerant ),
                 'premise: the project layer name stands while its exact discovery stat is refused with EACCES' );
 
             my @login_result;
