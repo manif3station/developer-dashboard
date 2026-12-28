@@ -194,8 +194,46 @@ is( $lib_status, 200, 'the bridge library serves for the behaviour run (J1 feed)
 
 my $server = $LOADED ? Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 2 ) : undef;
 my $startup_error = $LOADED ? '' : ( $@ || 'WebSocket module did not load' );
-my @bridge_server_trace;
+my $bridge_trace_file = File::Spec->catfile( $test_tmp_dir, 'bridge-server-trace.jsonl' );
+open my $bridge_trace_fh, '>', $bridge_trace_file
+  or die "cannot create bridge trace file $bridge_trace_file: $!";
+close $bridge_trace_fh or die "cannot close bridge trace file $bridge_trace_file: $!";
 my %bridge_trace_client;
+# record_bridge_trace($event)
+# Appends one server-side diagnostic event for the fixture's child
+# execution context to a private temporary JSONL file.
+# Input: one event hash reference.
+# Output: true after the event has been written and closed.
+sub record_bridge_trace {
+    my ($event) = @_;
+    open my $fh, '>>', $bridge_trace_file
+      or die "cannot append bridge trace file $bridge_trace_file: $!";
+    print {$fh} JSON::PP->new->canonical->encode($event), "\n"
+      or die "cannot write bridge trace file $bridge_trace_file: $!";
+    close $fh or die "cannot close bridge trace file $bridge_trace_file: $!";
+    return 1;
+}
+
+# read_bridge_trace()
+# Reads the JSONL diagnostic events written by the server execution
+# context and returns decoded event hash references in write order.
+# Input: none.
+# Output: array reference of decoded trace event hash references.
+sub read_bridge_trace {
+    open my $fh, '<', $bridge_trace_file
+      or die "cannot read bridge trace file $bridge_trace_file: $!";
+    my @events;
+    while ( my $line = <$fh> ) {
+        chomp $line;
+        next if $line eq '';
+        my $event = eval { JSON::PP->new->decode($line) };
+        die "invalid bridge trace record in $bridge_trace_file: $@"
+          if !$event || ref($event) ne 'HASH';
+        push @events, $event;
+    }
+    close $fh or die "cannot close bridge trace file $bridge_trace_file: $!";
+    return \@events;
+}
 {
     no warnings 'redefine';
     my $real_route_subscription = \&Developer::Dashboard::WebSocket::_route_subscription;
@@ -205,7 +243,7 @@ my %bridge_trace_client;
           && ( $raw eq 'ws:collectors' || $raw eq 'ws:cmd@wsfixture.missing' );
         if ($wanted) {
             $bridge_trace_client{ $client->{fd} } = $raw;
-            push @bridge_server_trace,
+            record_bridge_trace(
               {
                 event            => 'route-enter',
                 raw              => $raw,
@@ -213,17 +251,19 @@ my %bridge_trace_client;
                 peer_is_loopback => $client->{peer_is_loopback},
                 phase            => $client->{phase},
                 out_bytes        => length( $client->{out} // '' ),
-              };
+              }
+            );
         }
         my $result = $real_route_subscription->(@_);
         if ($wanted) {
-            push @bridge_server_trace,
+            record_bridge_trace(
               {
                 event     => 'route-return',
                 raw       => $raw,
                 connected => exists $state->{clients}{ $client->{fd} } ? 1 : 0,
                 out_bytes => length( $client->{out} // '' ),
-              };
+              }
+            );
         }
         return $result;
     };
@@ -232,22 +272,24 @@ my %bridge_trace_client;
     *Developer::Dashboard::WebSocket::_queue_subscription_refusal = sub {
         my ( $client, $identity, $message, @extra ) = @_;
         if ( exists $bridge_trace_client{ $client->{fd} } ) {
-            push @bridge_server_trace,
+            record_bridge_trace(
               {
                 event      => 'refusal-queued',
                 identity   => $identity,
                 message    => $message,
                 out_before => length( $client->{out} // '' ),
-              };
+              }
+            );
         }
         my $result = $real_queue_refusal->(@_);
         if ( exists $bridge_trace_client{ $client->{fd} } ) {
-            push @bridge_server_trace,
+            record_bridge_trace(
               {
                 event     => 'refusal-buffered',
                 identity  => $identity,
                 out_bytes => length( $client->{out} // '' ),
-              };
+              }
+            );
         }
         return $result;
     };
@@ -259,14 +301,15 @@ my %bridge_trace_client;
         my $before = length( $client->{out} // '' );
         my $result = $real_flush_client->(@_);
         if ( defined $identity && $before ) {
-            push @bridge_server_trace,
+            record_bridge_trace(
               {
                 event     => 'flush-result',
                 identity  => $identity,
                 before    => $before,
                 after     => length( $client->{out} // '' ),
                 connected => exists $state->{clients}{ $client->{fd} } ? 1 : 0,
-              };
+              }
+            );
         }
         return $result;
     };
@@ -426,7 +469,7 @@ NODE
     ok( $refusal_route_ok,
         'a refused subscription is delivered only to the handler of the identity it answers' )
       or diag 'refusal phase: ' . $JSON->encode($rf);
-    diag 'bridge server route/refusal/flush trace: ' . $JSON->encode(\@bridge_server_trace)
+    diag 'bridge server route/refusal/flush trace: ' . $JSON->encode( read_bridge_trace() )
       if !$status_route_ok || !$refusal_route_ok;
     my $uj = $obs{plain_json_routed_by_identity} // {};
     ok( !$uj->{statusGot} && !$uj->{collectorsGot} && $uj->{cmdGot},

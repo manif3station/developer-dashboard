@@ -48,7 +48,8 @@ my $job = {
 };
 $config->save_global( { %{ $config->load_global }, collectors => [$job] } );
 Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
-Developer::Dashboard::Collector->new( paths => $paths )->write_job($job);
+my $collector_store = Developer::Dashboard::Collector->new( paths => $paths );
+$collector_store->write_job($job);
 
 my $server = $LOADED ? Developer::Dashboard::WebSocket->new( paths => $paths ) : undef;
 my $started = $server && eval { $server->start; 1 };
@@ -130,10 +131,16 @@ SKIP: {
 
     # Recovery: restore the record, and snapshots flow again.
     write_file( $_, $original{$_} ) for @record_files;
+    $job->{indicator}{alias} = 'recovered';
+    $config->save_global( { %{ $config->load_global }, collectors => [$job] } );
+    $collector_store->write_job($job);
+    Time::HiRes::sleep(1.5);
     my ( $three, undef ) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $three, 'ws:collectors' );
     my $recovered = read_snapshot( $three, 8 );
     ok( $recovered, 'with the record restored, the snapshot flows again' );
+    is( $recovered ? $recovered->{hash}{indrun}{alias} : undef, 'recovered',
+        'the recovery snapshot contains the new configured value, not the cached snapshot' );
     close $three;
 }
 
