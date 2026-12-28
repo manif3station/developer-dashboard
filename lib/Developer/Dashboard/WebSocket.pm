@@ -2577,6 +2577,7 @@ sub _route_subscription {
                 && _collectors_visible_configured($state) )
             {
                 $payload = $producer->{last_payload};
+                $producer->{owed_snapshot} = 1 if ref($payload) ne 'HASH';
             }
             elsif ( !$using_cached_payload && keys %{ $producer->{subscribers} } == 1 ) {
                 $producer->{last_payload}  = $payload;

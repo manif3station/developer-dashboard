@@ -817,6 +817,85 @@ SKIP: {
           or diag 'tab A wipe frames: ' . join( ' | ', map { JSON::XS->new->encode($_) } @a_wipe_frames );
     }
 
+    # B1b. A first empty baseline must not let a later empty builder
+    # tick wipe the rows a second subscriber received. Also keep a
+    # snapshot debt when a subscriber meets an empty payload but the
+    # cached full payload is absent.
+    {
+        my $early_empty_state = {
+            cfg => $route_cfg, clients => {}, producers => {}, status_host => $direct_status_host,
+        };
+        my %early_empty_frames;
+        my $early_a = { fd => 82041, out => '', subs => {}, peer_is_loopback => 1 };
+        my $early_b = { fd => 82042, out => '', subs => {}, peer_is_loopback => 1 };
+        my $early_c = { fd => 82043, out => '', subs => {}, peer_is_loopback => 1 };
+        $early_empty_state->{clients}{ $early_a->{fd} } = $early_a;
+        $early_empty_state->{clients}{ $early_b->{fd} } = $early_b;
+        $early_empty_state->{clients}{ $early_c->{fd} } = $early_c;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::WebSocket::_flush_client = sub {
+                my ( $state, $client ) = @_;
+                push @{ $early_empty_frames{ $client->{fd} } }, decode_queued_frames($client);
+                $client->{out} = '';
+                return;
+            };
+            write_file( $empty_flag, "empty\n" );
+            Developer::Dashboard::WebSocket::_route_subscription(
+                $route_cfg, $early_empty_state, $early_a, 'ws:collectors', undef, undef, undef );
+            my $early_producer = $early_empty_state->{producers}{'ws:collectors'};
+            my $early_baseline = picture_rows(
+                map { JSON::XS->new->encode($_) } @{ $early_empty_frames{ $early_a->{fd} } || [] } );
+            is( scalar keys %{$early_baseline}, 0,
+                'premise: first subscriber receives the empty baseline while the builder is flagged empty' );
+
+            unlink $empty_flag;
+            Developer::Dashboard::WebSocket::_route_subscription(
+                $route_cfg, $early_empty_state, $early_b, 'ws:collectors', undef, undef, undef );
+            my $b_rows = picture_rows(
+                map { JSON::XS->new->encode($_) } @{ $early_empty_frames{ $early_b->{fd} } || [] } );
+            is( join( ',', sort keys %{$b_rows} ), 'alpha,beta',
+                'premise: second subscriber receives real rows against the empty shared baseline' );
+
+            write_file( $empty_flag, "empty\n" );
+            my $a_frames_before_empty_tick = scalar @{ $early_empty_frames{ $early_a->{fd} } || [] };
+            my $b_frames_before_empty_tick = scalar @{ $early_empty_frames{ $early_b->{fd} } || [] };
+            $early_producer->{last_check} = time() - 1;
+            Developer::Dashboard::WebSocket::_tick_collectors( {}, $early_empty_state, $early_producer );
+            is( scalar @{ $early_empty_frames{ $early_a->{fd} } || [] }, $a_frames_before_empty_tick,
+                'empty tick does not broadcast a wipe to the first subscriber' );
+            is( scalar @{ $early_empty_frames{ $early_b->{fd} } || [] }, $b_frames_before_empty_tick,
+                'empty tick does not wipe rows delivered to the second subscriber' );
+            ok( $early_producer->{owed_snapshot},
+                'empty tick preserves the full snapshot debt after an empty shared baseline' );
+            unlink $empty_flag;
+            $early_producer->{last_check} = time() - 1;
+            Developer::Dashboard::WebSocket::_tick_collectors( {}, $early_empty_state, $early_producer );
+            my $a_recovered = picture_rows(
+                map { JSON::XS->new->encode($_) } @{ $early_empty_frames{ $early_a->{fd} } || [] } );
+            my $b_recovered = picture_rows(
+                map { JSON::XS->new->encode($_) } @{ $early_empty_frames{ $early_b->{fd} } || [] } );
+            is( join( ',', sort keys %{$a_recovered} ), 'alpha,beta',
+                'first subscriber receives the full set after the empty baseline recovers' );
+            is( join( ',', sort keys %{$b_recovered} ), 'alpha,beta',
+                'second subscriber retains the full set after the empty baseline recovers' );
+
+            $early_producer->{last_payload} = undef;
+            write_file( $empty_flag, "empty\n" );
+            Developer::Dashboard::WebSocket::_route_subscription(
+                $route_cfg, $early_empty_state, $early_c, 'ws:collectors', undef, undef, undef );
+            ok( $early_producer->{owed_snapshot},
+                'missing cached payload records a full snapshot debt for the new subscriber' );
+            unlink $empty_flag;
+            $early_producer->{last_check} = time() - 1;
+            Developer::Dashboard::WebSocket::_tick_collectors( {}, $early_empty_state, $early_producer );
+            my $c_recovered = picture_rows(
+                map { JSON::XS->new->encode($_) } @{ $early_empty_frames{ $early_c->{fd} } || [] } );
+            is( join( ',', sort keys %{$c_recovered} ), 'alpha,beta',
+                'new subscriber receives full rows after an absent cached payload recovers' );
+        }
+    }
+
     # B1a. Exercise the production subscription and tick handlers
     # synchronously: baseline snapshot to A, flip alpha, route B's
     # subscription, flip alpha back, then run the next tick. The
