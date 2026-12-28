@@ -7,6 +7,11 @@ with growing backoff capped at 30 seconds. Shutdown stops and joins the menu
 processes; if shutdown cannot be confirmed, the failure remains visible and
 ownership state is retained for retry.
 
+If a replacement watcher starts but its identity note cannot be published,
+the monitor confirms cleanup of that child, reports the failure, and retries
+with growing backoff capped at 30 seconds while the foreground service remains
+available.
+
 The menu caps hints at 500 bytes and detail text at 64 KB, including an
 elision marker with the original byte count. UTF-8 sequences are kept whole.
 The menu root is displayed as `D2` unless a collector uses that name. In that

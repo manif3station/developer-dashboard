@@ -1,5 +1,10 @@
 Unreleased
 
+  - The system menu monitor now increases its capped retry backoff when a
+    replacement watcher cannot publish its identity note. Each failed child
+    must be confirmed ended before another replacement starts, and the
+    foreground service remains available during retries.
+
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product
     card shadow. User-authored header, navigation, and other content are not

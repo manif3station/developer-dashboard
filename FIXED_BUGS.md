@@ -6,6 +6,8 @@
   disappear permanently after a worker failure. The service now continues
   with visible errors, a dedicated watcher restarts workers with capped
   backoff, and shutdown retains ownership state when it cannot confirm cleanup.
+  Repeated failures to publish a replacement watcher's identity now increase
+  the capped retry delay after each failed child is confirmed ended.
   Menu payloads are bounded at UTF-8-safe byte limits, and the menu root uses
   a collision-free identity when a collector is named `D2`.
 

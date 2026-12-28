@@ -1058,6 +1058,11 @@ unexpectedly ended worker with growing backoff capped at 30 seconds. Service
 shutdown stops and joins the watcher and worker; an unconfirmed shutdown stays
 visible and keeps ownership state for a later retry.
 
+If a replacement watcher starts but its identity note cannot be published,
+the monitor confirms cleanup of that child, reports the failure, and retries
+with growing backoff capped at 30 seconds while the foreground service remains
+available.
+
 Menu hints are capped at 500 bytes. Detail text is capped at 64 KB with a
 head, tail, and byte-count marker. UTF-8 boundaries are preserved. The menu
 root normally uses the visible name C<D2>; when a collector takes that name,

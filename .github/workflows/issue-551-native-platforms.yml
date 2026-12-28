@@ -109,4 +109,18 @@ jobs:
         run: perl -V
 
       - name: Run Issue 551 focused proof
-        run: prove -j 10 -b -lv t/1176-issue551-menu-isolation.t
+        run: >-
+          prove -j 10 -b -lv
+          t/1176-issue551-menu-isolation.t
+          t/1176-issue551-replacement-note-retry.t
+          t/1176-issue551-stop-verdict.t
+          t/241-system-menu-runner.t
+          t/1070-system-menu-macmenu.t
+          t/1072-system-menu-symbols.t
+          t/1079-system-menu-entry-text.t
+          t/1083-skill-collector-menu.t
+          t/1102-mac-menu-interactivity.t
+          t/1104-ps1-macmenu-platform.t
+          t/1144-issue436-single-menu-instance.t
+          t/1146-issue443-menu-entry-click.t
+          t/1147-issue444-detail-window-empty-capture.t

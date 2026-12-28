@@ -2541,7 +2541,10 @@ sub _stopping_requested {
 # own reaper inside it. A sibling monitor polls the watcher
 # instead: a watcher dead under a live service is named
 # loudly, its orphan ended, a new watcher spawned over the
-# same state. The monitor ends with the service or the stop.
+# same state. If the replacement identity note cannot be
+# published, the monitor confirms that child ended before
+# retrying with capped exponential backoff; the foreground
+# service continues. The monitor ends with the service or stop.
 sub monitor_main {
     my ( $class, $state_path ) = @_;
     require Time::HiRes;
@@ -2634,9 +2637,12 @@ sub monitor_main {
                     $identity = $self->_member_identity($member);
                 }
                 last if $ending->();
+                $backoff = 1 if Time::HiRes::time() - $since >= 60;
                 my $until = Time::HiRes::time() + $backoff;
                 Time::HiRes::sleep(0.05)
                   while Time::HiRes::time() < $until && !$ending->();
+                $backoff = $backoff * 2 > 30 ? 30 : $backoff * 2;
+                $since = Time::HiRes::time();
                 next;
             }
             last if $ending->();

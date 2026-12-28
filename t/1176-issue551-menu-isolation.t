@@ -2079,7 +2079,6 @@ SKIP: {
                     # restoration and a second worker first; only
                     # then is the state removed under a monitor
                     # that holds it in memory.
-                    _write( _watch_file( $tmp, 'shutdown' ), "0\n" );
                     kill 'KILL', $watcher if $watcher && $watcher != $$;
                     my $proved = _wait_entries( $entries, 2, 180 );
                     my $state = _watch_file( $tmp, 'state.json' );
@@ -2100,7 +2099,6 @@ SKIP: {
                           while @restored_at < $seen - $base;
                         select undef, undef, undef, 0.05;
                     }
-                    _write( _watch_file( $tmp, 'shutdown' ), "0\n" );
                     return 'served';
                 } );
             };
@@ -2361,15 +2359,12 @@ SKIP: {
           or diag "left: @left";
     }
     # Identity decides, not the raw note (Ryan, 19 Dec 2026).
-    # This cell once called the STOPped watcher a recycled
-    # innocent, but it is our own watcher: the token captured
-    # at spawn proves it stands, only its note is corrupted.
-    # Leaving it standing behind a success was the dishonest
-    # verdict class. The stop must end the proven watcher
-    # (TERM, then KILL for its T state), still end its own
-    # orphan worker and clear the record. A real stranger is
-    # different: moved identity, pinned unsignalled in the
-    # moved and mismatched-noted cells below.
+    # The monitor is already dead and the watcher note is
+    # corrupted, but the captured token still proves the live
+    # watcher. TERM lets that watcher publish its own success
+    # verdict; the fixture never fabricates one before stop.
+    # A real stranger is different: moved identity, pinned
+    # unsignalled in the moved and mismatched-noted cells below.
     {
         my $dir = tempdir( CLEANUP => 1 );
         my $tmp = tempdir( CLEANUP => 1 );
@@ -2394,8 +2389,6 @@ SKIP: {
                   @{ $table->{rows} || [] };
                 kill 'KILL', $monitor if $monitor;
                 my $dead = $monitor && _gone_inside( 10, $monitor );
-                _write( _watch_file( $tmp, 'shutdown' ), "0\n" );
-                kill 'STOP', $watcher if $watcher && $watcher != $$;
                 my $note = _watch_file( $tmp, 'watcher' );
                 if ( $watcher && $note && open my $fh, '>', $note ) {
                     print {$fh} "$watcher not-its-token\n";
@@ -2410,15 +2403,14 @@ SKIP: {
               . 'killed, its pid noted with a foreign token' );
         ok( $watcher && _gone_inside( 10, $watcher ),
             'token mismatch: identity decides, the proven own '
-              . 'watcher is ended despite its corrupted note, '
-              . 'never left standing behind a success' )
+              . 'watcher is ended despite its corrupted note' )
           or diag "watcher=", $watcher // 'undef', ' state=',
           ( ( eval { Developer::Dashboard::GoRoutine::process_row($watcher) }
               || {} )->{state} || 'none' );
         ok( _gone_inside( 10, grep { $_ != $$ } _entries($entries) )
               && _record_clear($lock),
-            'token mismatch: the own orphan is ended and no '
-              . 'record claims it' )
+            'token mismatch: the watcher publishes its real '
+              . 'shutdown and the own orphan and record are cleared' )
           or diag 'entries ', join( ',', _entries($entries) ),
           ' record ', _slurp($lock);
         is( $result, 'served',
@@ -2865,7 +2857,7 @@ WORKER
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
         local $ENV{TMPDIR} = $tmp;
         my ( $command, $entries, $helpers ) = $wedged->($dir);
-        my ( $stood, $first_helper, $result );
+        my ( $stood, $first_helper, $result, $run_error );
         capture {
             $result = eval {
                 _runner($command)->run_with( sub {
@@ -2876,13 +2868,13 @@ WORKER
                       if $first_helper && $first_helper != $$;
                     $stood &&= $wait_family->( $tmp, $first_helper );
                     my ($watcher) = _entry_parents($entries);
-                    _write( _watch_file( $tmp, 'shutdown' ), "0\n" );
                     kill 'STOP', $watcher if $watcher && $watcher != $$;
                     my ($worker) = _entries($entries);
                     kill 'KILL', $worker if $worker && $worker != $$;
                     return 'served';
                 } );
             };
+            $run_error = $@;
         };
         ok( $stood,
             '521 double-death premise: censused wedged family stood under the watcher' )
@@ -2891,8 +2883,11 @@ WORKER
             '521 double-death: a stopped watcher and dead worker '
               . 'still take the wedged helper with them' )
           or diag "first helper $first_helper still stands";
-        ok( ( $result // '' ) eq 'served' && _record_clear($lock),
-            '521 double-death cleanup: result stands, no record' );
+        ok( !defined $result && $run_error =~ /(?:confirm|shutdown)/i,
+            '521 double-death: interrupted watcher cannot claim successful shutdown' )
+          or diag "result=", defined $result ? $result : 'undef', " error=$run_error";
+        ok( !_record_clear($lock),
+            '521 double-death: unconfirmed shutdown retains the ownership record' );
         kill 'KILL', grep { $_ && $_ != $$ }
           ( _entries($entries), $helper_pids->($helpers) );
     }
@@ -5146,6 +5141,9 @@ if ($mode eq 'moved-stopped') {
     while Developer::Dashboard::GoRoutine::process_running($dead)
       && ((eval { Developer::Dashboard::GoRoutine::process_row($dead) }||{})->{state}||'') !~ /\AZ/;
   $write->($w->{worker},"$dead oldtoken\n");
+  # This fixture stands in for a completed watcher so the stop
+  # reaches the bounded arbiter read against the FIFO record.
+  $write->($w->{shutdown}, "0\n");
   require POSIX; POSIX::mkfifo($f->('menu.lock'),0600) or die "mkfifo: $!";
   push @pids,$dead;
 }
@@ -5339,6 +5337,7 @@ SKIP: {
             map { $_ => File::Spec->catfile( $watch_dir, $_ ) }
               qw(state verdict worker watcher shutdown) };
         $w->{stopping_file} = File::Spec->catfile( $watch_dir, 'stopping' );
+        $put->( $w->{shutdown}, "0\n" );
         my $succ = $sleeper->('sleep 300');
         return ( $dir, $lock, $w, $succ, $token_of->($succ) );
     };
@@ -5354,7 +5353,8 @@ SKIP: {
         $put->( $lock, "$succ $tok\n" );
         ok( $tok && $tok ne 'dead-worker-token' && kill( 0, $succ ),
             'successor premise: live successor at the noted pid, record token its own' );
-        $stop_in->( $lock, $w );
+        my $stopped = $stop_in->( $lock, $w );
+        ok( $stopped, 'successor record: confirmed shutdown reached ownership judgement' );
         is( _slurp($lock), "$succ $tok\n",
             'successor record: a moved note clears nothing, no watcher road' );
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
@@ -5373,7 +5373,8 @@ SKIP: {
         $put->( $lock, "$succ $tok\n" );
         ok( $tok && $token_of->($watcher),
             'successor premise: proven watcher standing over a successor record' );
-        $stop_in->( $lock, $w );
+        my $stopped = $stop_in->( $lock, $w );
+        ok( $stopped, 'successor record: dead watcher with a successful verdict reaches ownership judgement' );
         is( _slurp($lock), "$succ $tok\n",
             'successor record: watcher dead at the stop clears no successor' );
         kill 'KILL', $succ, $watcher;
@@ -5395,7 +5396,8 @@ SKIP: {
         my $clock = Time::HiRes::time();
         no warnings qw(redefine prototype);
         local *Time::HiRes::time = sub { $clock += 5 };
-        $stop_in->( $lock, $w );
+        my $stopped = $stop_in->( $lock, $w );
+        ok( $stopped, 'successor record: timeout with a successful verdict reaches ownership judgement' );
         is( _slurp($lock), "$succ $tok\n",
             'successor record: the timeout road clears no successor' );
         kill 'KILL', $succ, $watcher;
@@ -5406,7 +5408,8 @@ SKIP: {
         $put->( $lock, "spawning $succ $tok\n" );
         ok( $tok && kill( 0, $succ ),
             'successor premise: live successor spawner at the noted pid' );
-        $stop_in->( $lock, $w );
+        my $stopped = $stop_in->( $lock, $w );
+        ok( $stopped, 'successor record: final clear with a successful verdict reaches ownership judgement' );
         is( _slurp($lock), "spawning $succ $tok\n",
             'successor record: the final clear unlinks no successor marker' );
         kill 'KILL', $succ;
@@ -5422,18 +5425,23 @@ SKIP: {
         ok( $gone && $tok && $tok ne 'dead-watcher-token',
             'successor premise: spawner pid recycled, marker token its own' )
           or diag "dead=$dead truly_gone=$gone token=", $tok ? 'captured' : 'none';
-        $stop_in->( $lock, $w );
+        my $stopped = $stop_in->( $lock, $w );
+        ok( $stopped, 'successor record: spawning-marker clear reaches ownership judgement' );
         is( _slurp($lock), "spawning $succ $tok\n",
             'successor record: a raw watcher pid clears no spawning marker' );
         kill 'KILL', $succ;
     }
     {    # tokenless worker note
         my ( $dir, $lock, $w, $succ, $tok ) = $stage->();
-        $put->( $w->{worker}, "$succ\n" );
+        my $dead = $sleeper->('sleep 300');
+        kill 'KILL', $dead;
+        my $gone = _not_running_inside( 30, $dead );
+        $put->( $w->{worker}, "$dead\n" );
         $put->( $lock, "$succ $tok\n" );
-        ok( $tok && kill( 0, $succ ),
+        ok( $gone && $tok && kill( 0, $succ ),
             'successor premise: tokenless note beside a proven successor record' );
-        $stop_in->( $lock, $w );
+        my $stopped = $stop_in->( $lock, $w );
+        ok( $stopped, 'successor record: tokenless note reaches ownership judgement' );
         is( _slurp($lock), "$succ $tok\n",
             'successor record: a tokenless note clears nothing' );
         kill 'KILL', $succ;
@@ -6414,7 +6422,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'monitor replacement race pin needs POSIX', 7 if $^O eq 'MSWin32';
+    skip 'monitor replacement race pin needs POSIX', 8 if $^O eq 'MSWin32';
     my $dir = tempdir( CLEANUP => 1 );
     my %state = (
         config => { collectors => [] }, platform => 'macos',
@@ -6516,11 +6524,12 @@ no warnings 'redefine';
         ++$attempt;
         my $first_gone = @spawned > 1
           ? !Developer::Dashboard::GoRoutine::process_running( $spawned[0] ) : 1;
-        my $report_text = join ' ', $attempt, $first_gone, @spawned;
+        my $report_text = join ' ', $attempt, sprintf( '%.6f', Time::HiRes::time() ),
+          $first_gone, @spawned;
         Developer::Dashboard::SystemMenu::Runner::_watch_state_write(
-            $report, "$report_text\n"
+            "$report.$attempt", "$report_text\n"
         ) or die "publish $report: state write failed\n";
-        return 0 if $attempt == 1;
+        return 0 if $attempt <= 3;
     }
     return $real_note->(@_);
 };
@@ -6530,23 +6539,32 @@ RETRY
     my $retry_monitor = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, @retry_inc, $retry_script, $retry_state{state}, $retry_report,
           $retry_state{watcher} ], {} );
-    my $retry_until = Time::HiRes::time() + 8;
-    my ( $attempts, $first_gone, @attempt_pids );
-    while ( Time::HiRes::time() < $retry_until ) {
-        if ( -e $retry_report ) {
-            ( $attempts, $first_gone, @attempt_pids ) = split ' ', _slurp($retry_report);
-            last if ( $attempts || 0 ) >= 2;
-        }
-        select undef, undef, undef, 0.05;
+    my $retry_until = Time::HiRes::time() + 45;
+    my ( @attempts, @attempt_times, @attempt_pids );
+    for my $number ( 1 .. 4 ) {
+        my $record = "$retry_report.$number";
+        select undef, undef, undef, 0.05
+          while !-e $record && Time::HiRes::time() < $retry_until;
+        last if !-e $record;
+        my ( $attempt, $when, $first_gone, @pids ) = split ' ', _slurp($record);
+        push @attempts, $attempt;
+        push @attempt_times, $when;
+        @attempt_pids = @pids;
     }
+    my @gaps = map { $attempt_times[$_] - $attempt_times[ $_ - 1 ] } 1 .. $#attempt_times;
     my $stop_already_written = -e $retry_state{stopping_file};
-    ok( ( $attempts || 0 ) >= 2 && @attempt_pids >= 2,
-        'replacement note failure: monitor retries the identity publication' )
-      or diag "report=" . ( _slurp($retry_report) // 'missing' );
-    ok( @attempt_pids >= 2 && $first_gone
-          && !Developer::Dashboard::GoRoutine::process_running( $attempt_pids[0] )
-          && Developer::Dashboard::GoRoutine::process_running( $attempt_pids[1] ),
-        'replacement note retry: failed child ends before a single replacement stands' );
+    ok( @attempts == 4 && @attempt_pids == 4,
+        'replacement note failure: monitor retries three failed identity publications' )
+      or diag "attempts=@attempts pids=@attempt_pids";
+    ok( @gaps == 3 && $gaps[0] >= 0.8
+          && $gaps[1] > $gaps[0] + 0.5
+          && $gaps[2] > $gaps[1] + 1.0,
+        'replacement note retry: each repeated publication failure uses growing backoff' )
+      or diag 'retry gaps: ' . join( ', ', map { sprintf '%.2f', $_ } @gaps );
+    ok( @attempt_pids == 4
+          && _gone_inside( 10, @attempt_pids[ 0 .. 2 ] )
+          && !_gone_inside( 0, $attempt_pids[3] ),
+        'replacement note retry: failed children end before one replacement stands' );
     ok( !$stop_already_written,
         'replacement note failure: monitor does not turn a retryable note fault into service shutdown' );
     _write( $retry_state{stopping_file}, "stopping\n" );
