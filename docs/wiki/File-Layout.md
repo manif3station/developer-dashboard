@@ -154,6 +154,13 @@ documented Unix shape, where the key is a 32-hex identity of the runtime root.
 created owner-only, and the housekeeper removes stale hashed roots and old
 Ajax and result temporary files.
 
+Before removing an aged, non-active root, the housekeeper checks all nested
+collector and supervisor pidfiles and JSON state records. A live PID, an
+unreadable record, or unknown supervisor state keeps the complete root
+byte-for-byte unchanged. Torn state with no discoverable holder is removed
+only after the existing stale age threshold. The housekeeper result lists
+retained roots with their reasons.
+
 | Path | What lives there | Page |
 | --- | --- | --- |
 | `<state>/runtime.json` | The runtime-root identity metadata, rewritten for the state root it names, so a stale root can be told from a live one | [Runtime](Runtime) |

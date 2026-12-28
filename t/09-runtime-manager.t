@@ -896,7 +896,7 @@ my $web_port;
         17,
         'start_web returns the pid from the GoRoutine-backed launcher',
     );
-    is_deeply( \%launch_args, { host => '0.0.0.0', port => 7897, workers => 2, ssl => 1 },
+    is_deeply( \%launch_args, { host => '0.0.0.0', port => 7897, workers => 2, ssl => 1, starter_pid => undef },
         'start_web forwards listener options to the GoRoutine-backed launcher' );
 }
 
@@ -1805,15 +1805,19 @@ is( $manager->web_log, '', 'web_log returns an empty string when the d2 log file
             stderr => "$home/signal-handler-race.err",
         },
     );
+    # Thirty seconds, not one: at load 18 a fresh child took
+    # longer than a second to reach file setup (617 delta,
+    # tests 133/136), so HUP landed before any handler and
+    # the premise, not the product, red.
     my $ready = '';
-    for ( 1 .. 100 ) {
+    for ( 1 .. 600 ) {
         if ( -f $ready_path ) {
             open my $ready_fh, '<', $ready_path or die "Unable to read $ready_path: $!";
             $ready = <$ready_fh> // '';
             close $ready_fh or die "Unable to close $ready_path: $!";
             last if $ready ne '';
         }
-        sleep 0.01;
+        sleep 0.05;
     }
     is( $ready, "permissions-started\n", '_follow_log_file reaches file permission setup before signal handler installation race check' );
     # Same Windows rule as the HUP block above: HUP croaks in
@@ -1827,10 +1831,10 @@ is( $manager->web_log, '', 'web_log returns an empty string when the d2 log file
     open my $release, '>', $release_path or die "Unable to release race fixture $release_path: $!";
     close $release or die "Unable to close race release marker $release_path: $!";
     my $exited = 0;
-    for ( 1 .. 100 ) {
+    for ( 1 .. 600 ) {
         $exited = Developer::Dashboard::GoRoutine::process_exited($race_pid);
         last if $exited;
-        sleep 0.01;
+        sleep 0.05;
     }
     ok( $exited, '_follow_log_file child exits after handling HUP during file setup' );
     my $race_status = Developer::Dashboard::GoRoutine::wait_process($race_pid);
@@ -2108,7 +2112,7 @@ JSON
         ],
         'serve_all reports the configured collectors it started in background mode',
     );
-    is_deeply( \%forwarded, { host => '127.0.0.1', port => 7931, workers => 4, ssl => 1 }, 'serve_all forwards normalized background web arguments to the retry-based startup helper' );
+    is_deeply( \%forwarded, { host => '127.0.0.1', port => 7931, workers => 4, ssl => 1, starter_pid => undef }, 'serve_all forwards normalized background web arguments to the retry-based startup helper' );
 }
 
 {
@@ -3565,7 +3569,7 @@ END {
         return 8802;
     };
     is( $manager->_restart_web_with_retry, 8802, '_restart_web_with_retry uses the default host and port when none are provided' );
-    is_deeply( \%captured, { host => '127.0.0.1', port => 7890, workers => 1, ssl => 0 }, '_restart_web_with_retry forwards default host, port, and worker values to start_web' );
+    is_deeply( \%captured, { host => '127.0.0.1', port => 7890, workers => 1, ssl => 0, starter_pid => undef }, '_restart_web_with_retry forwards default host, port, and worker values to start_web' );
 }
 
 {
@@ -3578,7 +3582,7 @@ END {
         return 8803;
     };
     is( $manager->_restart_web_with_retry( host => '127.0.0.1', port => 7922, workers => 6 ), 8803, '_restart_web_with_retry accepts an explicit worker count' );
-    is_deeply( \%captured, { host => '127.0.0.1', port => 7922, workers => 6, ssl => 0 }, '_restart_web_with_retry forwards explicit worker counts to start_web' );
+    is_deeply( \%captured, { host => '127.0.0.1', port => 7922, workers => 6, ssl => 0, starter_pid => undef }, '_restart_web_with_retry forwards explicit worker counts to start_web' );
 }
 
 {
@@ -4866,20 +4870,37 @@ SCRIPT
         return ( '', 'taskkill hard failure', 5 );
     };
     # fb4897d5: _send_signal forgives a non-zero taskkill exit when every
-    # target is verifiably gone, so the die only fires when a target is
-    # still alive. Pin the target alive here, or the assertion depends on
-    # whether pid 4002 happens to exist on the test host.
+    # target is verifiably gone, so the failure only stands when a target
+    # is still alive. Pin the target alive here, or the assertion depends
+    # on whether pid 4002 happens to exist on the test host.
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
     # A refused graceful TERM is the caller's escalation
     # to make, not this send's failure: the TERM send
     # returns zero with the target standing (CodeRabbit
-    # review 6342170682, third Major), and the die below
-    # is the KILL step's alone.
+    # review 6342170682, third Major), and the named
+    # failure below is the KILL step's alone. Issue 618:
+    # that failure is a warning and a truthful zero, never
+    # a die - dying ended the whole stop over one survivor
+    # before the caller's own liveness verdict, so the
+    # send must return, stop nothing on paper, and name
+    # the survivor and taskkill's own words.
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
     is( $manager->_send_signal( 'TERM', 4002 ), 0,
         '_send_signal returns zero on a refused Windows TERM so the caller can escalate' );
-    my $send_ok = eval { $manager->_send_signal( 'KILL', 4002 ); 1 };
-    ok( !$send_ok, '_send_signal dies on unexpected Windows taskkill failures for the KILL step' );
-    like( $@, qr/Failed to stop Windows process ids 4002: taskkill hard failure/, '_send_signal surfaces unexpected Windows taskkill failures explicitly' );
+    is_deeply( \@warnings, [],
+        '_send_signal names no failure for a refused Windows TERM - that is the KILL step alone' );
+    my $kill_ret;
+    my $send_ok = eval { $kill_ret = $manager->_send_signal( 'KILL', 4002 ); 1 };
+    my $send_error = $send_ok ? '' : $@;
+    is( $send_error, '',
+        '_send_signal does not die on an unexpected Windows taskkill failure for the KILL step (issue 618)' );
+    is( $kill_ret, 0,
+        '_send_signal returns zero for a failed Windows KILL - nothing stopped, never a false success' );
+    is( scalar @warnings, 1,
+        '_send_signal warns exactly once for a failed Windows KILL' );
+    is( $warnings[0], "Failed to stop Windows process ids 4002: taskkill hard failure\n",
+        '_send_signal warning names the surviving pid and taskkill failure explicitly' );
 }
 
 {
@@ -5137,11 +5158,13 @@ SCRIPT
             qr/PowerShell Move-Item fallback failed: web Move-Item retry failed\s*;\s*in-place overwrite fallback failed: web overwrite retry failed/,
             '_replace_state_file reports both Windows web fallback failures after exhausting retries',
         );
-        is( scalar @rename_calls, 11, '_replace_state_file retries the Windows web rename path across all ten attempts plus the initial rename failure' );
-        is( scalar @unlink_calls, 2, '_replace_state_file unlinks the stale Windows web target once and then cleans up the pending state file before giving up' );
-        is( $unlink_calls[0], $files->web_state, '_replace_state_file removes the stale Windows web target before the retry loop continues' );
-        is( $unlink_calls[1], $source, '_replace_state_file removes the pending Windows web state file during final cleanup' );
-        ok( !-e $source, '_replace_state_file removes the pending web state file before dying after repeated Windows replacement failures' );
+        is( scalar @rename_calls, 10, '_replace_state_file makes the initial rename and nine bounded retry renames' );
+        is( scalar @unlink_calls, 0, '_replace_state_file does not unlink either file when all replacement roads fail' );
+        ok( -e $source, '_replace_state_file retains the pending web state file for a later retry after replacement failure' );
+        open my $target_check, '<:raw', $files->web_state or die "Unable to read @{[$files->web_state]}: $!";
+        is( do { local $/; <$target_check> }, qq({"status":"stale"}),
+            '_replace_state_file preserves the published target byte-for-byte after replacement failure' );
+        close $target_check or die "Unable to close @{[$files->web_state]}: $!";
     }
 }
 
@@ -5249,14 +5272,19 @@ SCRIPT
     local *Developer::Dashboard::RuntimeManager::running_web = sub {
         return { pid => $serve, port => 7890 };
     };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+      _identity_listing_reader($serve);
+    my $serve_token = $manager->_identity_token($serve)
+      or die "Unable to read the Windows stop fixture's serve token: $!";
+    my %serve_record_token = defined $serve_token->{ticks}
+      ? ( startticks => "$serve_token->{ticks}" )
+      : ( starttime => "$serve_token->{started}" );
     local *Developer::Dashboard::RuntimeManager::web_state = sub {
-        return { pid => $serve, port => 7890 };
+        return { pid => $serve, port => 7890, %serve_record_token };
     };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return ($serve) };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
       _own_runtime_marker_reader( $paths->state_root, $serve );
-    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
-      _identity_listing_reader($serve);
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return ($serve) };
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
@@ -5278,7 +5306,7 @@ SCRIPT
     };
     local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
     my $stopped_pid = $manager->stop_web;
-    is( $stopped_pid, $serve, 'stop_web still returns the tracked Windows pid while exercising the late-listener cleanup branch' );
+    is( $stopped_pid, 0, 'stop_web returns not-clean while the mocked Windows serve remains live after KILL' );
     ok( $shutdown_checks >= 1, 'stop_web consults the Windows shutdown helper before leaving the loop' );
     ok( $release_checks >= 2, 'stop_web retries the Windows port-release helper after the late-listener fallback' );
     is_deeply(
@@ -5289,7 +5317,7 @@ SCRIPT
             [ 'KILL', $serve ],
             [ 'KILL', $serve ],
         ],
-        'stop_web exercises the Windows TERM, listener KILL, and late-listener KILL paths when the port never releases',
+        'stop_web exercises the Windows TERM and both exact-pid KILL routes without claiming a live serve stopped',
     );
     Developer::Dashboard::GoRoutine::terminate_process( $serve, 'KILL' );
     Developer::Dashboard::GoRoutine::wait_process($serve);
@@ -5304,18 +5332,24 @@ SCRIPT
     my $serve = _spawn_perl_fixture('while (1) { sleep 0.1 }');
     my $live  = 1;
     my $sleep_calls = 0;
+    my $clock = 0;
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::running_web = sub {
         return { pid => $serve, port => 7890 };
     };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+      _identity_listing_reader($serve);
+    my $serve_token = $manager->_identity_token($serve)
+      or die "Unable to read the Windows shutdown fixture's serve token: $!";
+    my %serve_record_token = defined $serve_token->{ticks}
+      ? ( startticks => "$serve_token->{ticks}" )
+      : ( starttime => "$serve_token->{started}" );
     local *Developer::Dashboard::RuntimeManager::web_state = sub {
-        return { pid => $serve, port => 7890 };
+        return { pid => $serve, port => 7890, %serve_record_token };
     };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return ($serve) };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
       _own_runtime_marker_reader( $paths->state_root, $serve );
-    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
-      _identity_listing_reader($serve);
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
@@ -5329,9 +5363,14 @@ SCRIPT
         };
     };
     local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { $live = 0; return 1 };
-    local *Developer::Dashboard::RuntimeManager::_send_signal = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+        my ( undef, $signal ) = @_;
+        $live = 0 if $signal eq 'KILL';
+        return 1;
+    };
     local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
-    local *Developer::Dashboard::RuntimeManager::sleep = sub { $sleep_calls++; return 0 };
+    local *Developer::Dashboard::RuntimeManager::_runtime_monotonic_now = sub { return $clock };
+    local *Developer::Dashboard::RuntimeManager::sleep = sub { $sleep_calls++; $clock += $_[0] || 0; return 0 };
     is( $manager->stop_web, $serve, 'stop_web still returns the tracked Windows pid when shutdown requires a second poll' );
     is( $sleep_calls, 1, 'stop_web executes the Windows retry sleep while waiting for the web runtime to shut down' );
     Developer::Dashboard::GoRoutine::terminate_process( $serve, 'KILL' );
@@ -5657,6 +5696,11 @@ SCRIPT
 {
     my $state_backed_pid = _spawn_perl_fixture('while (1) { sleep 0.1 }');
     sleep 0.2;
+    my $state_backed_token = $manager->_identity_token($state_backed_pid)
+      or die "Unable to read state-backed collector fixture token: $!";
+    my %state_backed_identity = defined $state_backed_token->{ticks}
+      ? ( startticks => "$state_backed_token->{ticks}" )
+      : ( starttime => "$state_backed_token->{started}" );
     no warnings 'redefine';
     local *Local::RuntimeRunner::running_loops = sub { return () };
     local *Local::RuntimeRunner::loop_state = sub {
@@ -5667,6 +5711,7 @@ SCRIPT
             name         => 'beta.collector',
             status       => 'starting',
             process_name => 'd2 collector: beta.collector',
+            %state_backed_identity,
         };
     };
     local *Local::RuntimeRunner::stop_loop = sub {
@@ -6408,12 +6453,20 @@ SKIP: {
     # enumerated road TERMs, waits its bounded grace, then
     # KILLs the still-matching survivors one by one. Two
     # faults stand in that ladder. First, the KILL send
-    # itself can die: on Windows _send_signal dies when
-    # taskkill fails and the target still stands after its
-    # own wait, and that die ends the loop, so every later
-    # survivor is never KILLd and the caller takes an
-    # exception for a termination it asked to be carried
-    # through. One survivor refusing its KILL must not
+    # itself can die, and that die ends the loop, so every
+    # later survivor is never KILLd and the caller takes
+    # an exception for a termination it asked to be
+    # carried through. Issue 618 took the known case out
+    # of _send_signal - a failed Windows KILL now warns
+    # and returns zero, pinned in the _send_signal cells -
+    # but the send road can still raise for other reasons
+    # (the proof recheck, the gated send, the bounded
+    # capture), and _pkill_perl wraps every send in an
+    # eval for exactly that. The stub below therefore
+    # keeps injecting a die: this cell pins the caller's
+    # isolation, not _send_signal's own contract, and
+    # truing it to a warning would delete that cover.
+    # One survivor refusing its KILL must not
     # spare the rest. Second, the TERM burst has no floor
     # at all: a pattern matching init, this process itself
     # and a low system pid TERMs all three today, and the
@@ -6443,7 +6496,7 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
         my ( undef, $signal, @pids ) = @_;
         push @signals, [ $signal, @pids ];
-        die "Failed to stop Windows process ids $kill_dies_for: access is denied\n"
+        die "injected send failure for pid $kill_dies_for: access is denied\n"
           if $signal eq 'KILL' && defined $kill_dies_for
           && grep { $_ == $kill_dies_for } @pids;
         return scalar @pids;
@@ -9106,7 +9159,7 @@ SKIP: {
     # Real families (a setsid worker and its own child);
     # the census rows carry ppid so descent, not age, is
     # what a fix can judge.
-    skip 'issue 479 hostile seven collector group: POSIX process groups', 5
+    skip 'issue 479 hostile seven collector group: POSIX process groups', 10
       if $^O eq 'MSWin32';
     my $census;
     my $cr = bless { paths => $paths, files => $files,
@@ -9130,15 +9183,22 @@ SKIP: {
     local *Developer::Dashboard::CollectorRunner::_loop_start_token = sub {
         return { ticks => '111', started => '1000' };
     };
+    my %family_token;
     my $family = sub {
         my ( $tag, $mode ) = @_;
         my $pidfile = File::Spec->catfile( $home, "i479h7-$tag.pid" );
         my $termed  = File::Spec->catfile( $home, "i479h7-$tag.term" );
-        unlink $pidfile, $termed;
+        my $ready   = File::Spec->catfile( $home, "i479h7-$tag.ready" );
+        unlink $pidfile, $termed, $ready;
         my $desc = $mode eq 'zombie'
           ? q{exit 0}
-          : qq{\$SIG{TERM} = sub { open my \$m, '>', '$termed'; close \$m; exit 0 }; while (1) { sleep 0.1 }};
+          : qq{\$SIG{TERM} = sub { open my \$m, '>', '$termed'; close \$m; exit 0 }; open my \$r, '>', '$ready'; close \$r; while (1) { sleep 0.1 }};
         my $ignore = $mode eq 'zombie' ? '' : q{$SIG{CHLD} = 'IGNORE';};
+        # Proof 1340: a worker that dies on TERM at once ends
+        # the grace loop at once, so the KILL census can beat
+        # the child's TERM handler under load. The grace mode
+        # worker ignores TERM, holding the grace open.
+        $ignore .= q{$SIG{TERM} = 'IGNORE';} if $mode eq 'grace';
         my $worker = _spawn_perl_fixture(
             qq{use POSIX qw(setsid); setsid(); $ignore}
           . qq{ my \$d = open my \$fh, '-|', \$^X, '-e', q{$desc}; die \$! if !\$d;}
@@ -9151,7 +9211,29 @@ SKIP: {
             sleep 0.1;
         }
         die "family $tag never reported its child\n" if !$child;
-        sleep 0.3;
+        if ( $mode ne 'zombie' ) {
+            for ( 1 .. 300 ) { last if -f $ready; sleep 0.1; }
+            die "family $tag child never armed its TERM handler\n" if !-f $ready;
+        }
+        # Load-bearing premise (617 attack): a missed table
+        # row made cleanup a no-op and the wait a hang.
+        # Capture bounded, then assert the tokens cleanup
+        # will signal by - worker always, child while live
+        # (a zombie may stand tokenless in the table).
+        for ( 1 .. 50 ) {
+            my $t = eval { Developer::Dashboard::GoRoutine::process_table() } || {};
+            for my $pid ( $worker, $child + 0 ) {
+                my ($row) = grep { ( $_->{pid} // 0 ) == $pid } @{ $t->{rows} || [] };
+                $family_token{$pid} = $row->{start_token}
+                  if $row && defined $row->{start_token} && $row->{start_token} ne '';
+            }
+            last if $family_token{$worker}
+              && ( $mode eq 'zombie' || $family_token{ $child + 0 } );
+            sleep 0.1;
+        }
+        ok( $family_token{$worker}
+              && ( $mode eq 'zombie' || $family_token{ $child + 0 } ),
+            "issue 479 collector group premise: family $tag start tokens captured at spawn" );
         return ( $worker, $child + 0, $termed );
     };
     my $rows_for = sub {
@@ -9163,8 +9245,28 @@ SKIP: {
     };
     my $cleanup = sub {
         my ( $worker, $child ) = @_;
-        kill 'KILL', $child;
-        kill 'KILL', $worker;
+        # 479: never a bare pid - a reaped pid may be reused.
+        # Only the generation captured at spawn is signalled.
+        for my $pid ( $child, $worker ) {
+            my $tok = $family_token{$pid};
+            next if !defined $tok || $tok eq '';
+            my $v = eval {
+                Developer::Dashboard::GoRoutine::validate_and_signal( $pid, $tok, 9 );
+            };
+            diag "i617 cleanup: pid $pid not signalled on its captured token"
+              if $@ || !( ref $v eq 'HASH' && $v->{signalled} );
+        }
+        # Bounded, never a hang: the worker token premise
+        # above plus the checked signal mean a worker still
+        # standing here is a loud fault, named at once.
+        my $gone = 0;
+        for ( 1 .. 100 ) {
+            $gone = Developer::Dashboard::GoRoutine::process_exited($worker);
+            last if $gone;
+            sleep 0.1;
+        }
+        die "i617 cleanup: worker $worker still standing after its checked KILL\n"
+          if !$gone;
         Developer::Dashboard::GoRoutine::wait_process($worker);
     };
     my $identity = { name => 'hostile479g.collector', loop_pid => 613_199 };
@@ -9178,11 +9280,15 @@ SKIP: {
         'issue 479 collector group TERM: an older stranger in the verified worker group takes no bare group TERM' );
     $cleanup->( $worker, $child );
 
-    ( $worker, $child, $termed ) = $family->( 'own', 'live' );
+    ( $worker, $child, $termed ) = $family->( 'own', 'grace' );
     $census = $rows_for->( $worker, $child, $worker, 222 );
     { local $SIG{__WARN__} = sub { };
+      local *Developer::Dashboard::CollectorRunner::sleep = sub { Time::HiRes::sleep(0.25) };
       $cr->_terminate_loop_workers( { $worker => 1 }, $identity ); }
-    for ( 1 .. 30 ) { last if -f $termed; sleep 0.1; }
+    # 30 seconds, not 3: the handler write under load
+    # is the flake CodeRabbit named; a TERM never sent
+    # still reds, only later.
+    for ( 1 .. 300 ) { last if -f $termed; sleep 0.1; }
     ok( -f $termed,
         'issue 479 collector group TERM control: the proven descendant of the verified worker is still TERMd' );
     $cleanup->( $worker, $child );
@@ -9950,6 +10056,8 @@ SKIP: {
     $state = {};
     @listeners = ();
     %live = ();
+    $tree = [ { pid => $$, ppid => 1, ticks => 333, started => 3000 } ];
+    $live{$$} = 1;
     @writes = ();
     $error = eval {
         $manager->start_web( foreground => 1, host => '127.0.0.1',

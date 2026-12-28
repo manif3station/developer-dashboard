@@ -1,0 +1,68 @@
+name: Issue 754 Windows ACP proof
+
+on:
+  pull_request:
+    branches:
+      - revolution
+    paths:
+      - '.github/workflows/issue-754-windows-acp.yml'
+      - 'Makefile.PL'
+      - 'lib/Developer/Dashboard/PageStore.pm'
+      - 't/1276-issue754-windows-acp-byte-road.t'
+      - 'xlib/Native.xs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-754-windows-acp-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-acp-proof:
+    if: github.event_name != 'pull_request' || github.head_ref == 'codex/issue-754'
+    name: Issue 754 Windows ACP proof
+    runs-on: windows-2025
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out the ticket branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Install declared dependencies
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $strawberryTools = Join-Path $strawberryRoot 'c\bin'
+          $expatInclude = Join-Path $strawberryRoot 'c\include'
+          $expatLibrary = Join-Path $strawberryRoot 'c\lib'
+          if (!(Test-Path (Join-Path $strawberryTools 'gcc.exe'))) {
+            throw "Strawberry Perl compiler missing: $strawberryTools\gcc.exe"
+          }
+          if (!(Test-Path (Join-Path $expatInclude 'expat.h')) -or !(Test-Path $expatLibrary)) {
+            throw "Strawberry Perl Expat development files missing: $expatInclude / $expatLibrary"
+          }
+          $env:PATH = "$strawberryTools;$env:PATH"
+          $env:EXPATINCPATH = $expatInclude
+          $env:EXPATLIBPATH = $expatLibrary
+          Add-Content -Path $env:GITHUB_PATH -Value $strawberryTools
+          Add-Content -Path $env:GITHUB_ENV -Value "EXPATINCPATH=$expatInclude"
+          Add-Content -Path $env:GITHUB_ENV -Value "EXPATLIBPATH=$expatLibrary"
+          cpanm --verbose --installdeps --notest .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build native XS
+        shell: pwsh
+        run: |
+          perl Makefile.PL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gmake -j 10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run the Issue 754 ticket test
+        shell: pwsh
+        run: |
+          prove -j 10 -b -lv t/1276-issue754-windows-acp-byte-road.t
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

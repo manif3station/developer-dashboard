@@ -108,7 +108,7 @@ Role: guidance - the starting-point summary, the HEAD warning, and the Tab seque
   4. h3: "How Tab works".
   5. A paragraph: "Tab seeds the next block in this sequence:"
   6. An ordered list of seven items: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and "CODE2, then CODE3 upward".
-  7. A paragraph: "Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one."
+  7. A paragraph: "Every section named in the section list that is not on this page yet carries a purpose line there."
   8. h3: "How saving works".
   9. A paragraph: "This page cannot save yet. Add a BOOKMARK first - it names the page and where it is saved. After that, edits save automatically when you move out of the editor, and Save page saves straight away." On a saved, named or BOOKMARK-carrying page it reads "Edits save automatically when you move out of the editor, and Save page saves straight away."; on a skill page, "This is a skill page. Skill pages are read only, so edits here are not saved." Exactly one of the three ever renders.
 
@@ -158,3 +158,5 @@ Update, issue 672 (19 Dec 2026), Ada passes 30 and 32 with Ryan rulings of 19 De
 Update, issue 708 (20 Dec 2026): trued up to issue 687 - a missing ICON reads "An icon for the page - click to add it, Tab never creates it" and, like missing HEAD, the missing ICON entry is click to add with the pointer and underline affordance; Tab never creates it. Nothing visible changes under issue 708; earlier notes are history and keep the sentences they recorded.
 
 Update, issue 671 (20 Dec 2026), Ada pass 31: the blank introduction card claims only that this editor is blank, heading "Start a new page - here is what you actually have" and paragraph opening "This blank editor contains only two blocks", in every blank state, fresh or established with saved pages and no index. Nothing else changes; earlier notes are history and keep the sentences they recorded.
+
+Update, issue 836 (24 Dec 2026): the How Tab works paragraph closes with "Every section named in the section list that is not on this page yet carries a purpose line there." This supersedes "Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one." The section list and all other guidance remain unchanged. Earlier notes are history and keep the sentences they recorded.
