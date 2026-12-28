@@ -859,9 +859,23 @@ SKIP: {
         my $producer = $route_state->{producers}{'ws:collectors'};
 
         flip_alpha($recovery);
+        my $a_frames_before_tick = scalar @{ $direct_frames{ $direct_a->{fd} } || [] };
+        my $b_frames_before_tick = scalar @{ $direct_frames{ $direct_b->{fd} } || [] };
         my $tick_second = time();
         $producer->{last_check} = $tick_second - 2;
         Developer::Dashboard::WebSocket::_tick_collectors( {}, $route_state, $producer );
+        my @a_all_frames = @{ $direct_frames{ $direct_a->{fd} } || [] };
+        my @b_all_frames = @{ $direct_frames{ $direct_b->{fd} } || [] };
+        my @a_tick_frames = $a_frames_before_tick < @a_all_frames
+          ? @a_all_frames[ $a_frames_before_tick .. $#a_all_frames ]
+          : ();
+        my @b_tick_frames = $b_frames_before_tick < @b_all_frames
+          ? @b_all_frames[ $b_frames_before_tick .. $#b_all_frames ]
+          : ();
+        is( alpha_status_in( map { JSON::XS->new->encode($_) } @a_tick_frames ), $ICON{$recovery},
+            'tab A receives the reverted alpha row from the production tick' );
+        is( alpha_status_in( map { JSON::XS->new->encode($_) } @b_tick_frames ), $ICON{$recovery},
+            'tab B receives the reverted alpha row from the production tick' );
         my $a_final = picture_rows(
             map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_a->{fd} } || [] } );
         my $b_final = picture_rows(
