@@ -110,7 +110,7 @@ use Config ();
 use Capture::Tiny qw(capture);
 use Cwd qw(abs_path);
 use Digest::SHA qw(sha1);
-use Errno qw(EACCES EADDRINUSE EAGAIN EWOULDBLOCK);
+use Errno qw(EACCES EAGAIN EWOULDBLOCK);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
@@ -353,24 +353,40 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
     ) or die "issue 547 probe listener could not bind: $!\n";
     my $port = $listener->sockport;
     ok( _issue547_port_is_listening($port),
-        'issue 547: bind probe detects an active listener' );
+        'issue 547: listener-state probe detects an active listener' );
     close $listener or die "issue 547 probe listener close failed: $!\n";
     ok( !_issue547_port_is_listening($port),
-        'issue 547: bind probe does not mistake a released port for a listener' );
+        'issue 547: listener-state probe reports a closed listener as available' );
+}
+{
+    my $listener = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0,
+        Proto => 'tcp', Listen => 1,
+    ) or die "issue 547 TIME_WAIT listener could not bind: $!\n";
+    my $port = $listener->sockport;
+    my $client = IO::Socket::INET->new(
+        PeerAddr => '127.0.0.1', PeerPort => $port,
+        Proto => 'tcp', Timeout => 2,
+    ) or die "issue 547 TIME_WAIT client could not connect: $!\n";
+    my $accepted = $listener->accept
+      or die "issue 547 TIME_WAIT listener could not accept: $!\n";
+    close $accepted or die "issue 547 TIME_WAIT accepted socket close failed: $!\n";
+    close $client or die "issue 547 TIME_WAIT client close failed: $!\n";
+    close $listener or die "issue 547 TIME_WAIT listener close failed: $!\n";
+    ok( !_issue547_port_is_listening($port),
+        'issue 547: a released port in TCP TIME_WAIT is not reported as listening' );
 }
 {
     no warnings 'redefine';
-    local *IO::Socket::INET::new = sub {
-        $! = EACCES;
-        return;
-    };
+    local *main::command_in_path_direct = sub { return; };
     my $died = !eval {
         _issue547_port_is_listening( 43210 );
         1;
     };
-    like( $@, qr/listener probe bind failed unexpectedly/,
-        'issue 547: listener probe exposes bind errors other than address in use' );
-    ok( $died, 'issue 547: listener probe dies on an unexpected bind error' );
+    like( $@,
+        qr/listener state inspection requires (?:ss on Linux|netstat on macOS|Windows netstat)/,
+        'issue 547: listener probe exposes a missing native state tool' );
+    ok( $died, 'issue 547: listener probe dies when native state cannot be inspected' );
 }
 {
     my $progress_file = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'issue547-progress.txt' );
@@ -1178,22 +1194,57 @@ sub _issue547_child_start_failure_diagnostic {
 }
 
 # _issue547_port_is_listening($port)
-# Tries to bind without address reuse to determine whether a port is occupied.
-# Input: positive TCP port integer.
-# Output: true only for EADDRINUSE, false when available, or dies on other errors.
+# Inspects native TCP state without opening client connections or counting
+# TIME_WAIT sockets as listeners. Input: positive TCP port integer. Output:
+# true for LISTEN state, false otherwise, or dies when native inspection fails.
 sub _issue547_port_is_listening {
     my ($port) = @_;
     die 'issue 547 listener probe requires a valid TCP port'
       if !defined $port || $port !~ /\A\d+\z/ || $port < 1 || $port > 65535;
-    my $probe = IO::Socket::INET->new(
-        LocalAddr => '127.0.0.1', LocalPort => $port,
-        Proto => 'tcp', Listen => 1,
-    );
-    if ( !$probe ) {
-        return 1 if $! == EADDRINUSE;
-        die "issue 547 listener probe bind failed unexpectedly: $!\n";
+    my ( $command, @arguments );
+    if ( $^O eq 'linux' ) {
+        $command = command_in_path_direct('ss');
+        die 'issue 547 listener state inspection requires ss on Linux\n'
+          if !$command;
+        @arguments = ( '-H', '-ltn', 'sport = :' . $port );
     }
-    close $probe or die "issue 547 listener probe close failed: $!\n";
+    elsif ( $^O eq 'darwin' ) {
+        $command = command_in_path_direct('netstat');
+        die 'issue 547 listener state inspection requires netstat on macOS\n'
+          if !$command;
+        @arguments = ( '-an', '-p', 'tcp' );
+    }
+    elsif ( $^O eq 'MSWin32' ) {
+        $command = command_in_path_direct('netstat');
+        die 'issue 547 listener state inspection requires Windows netstat\n'
+          if !$command;
+        @arguments = ( '-ano', '-p', 'tcp' );
+    }
+    else {
+        die "issue 547 listener state inspection is unsupported on $^O\n";
+    }
+    my ( $stdout, $stderr, $exit ) = capture {
+        system( $command, @arguments );
+    };
+    die "issue 547 listener state inspection failed (exit [$exit]): $stderr\n"
+      if !defined $exit || $exit != 0;
+    return $stdout =~ /\S/ ? 1 : 0 if $^O eq 'linux';
+    for my $line ( split /\n/, $stdout ) {
+        my @fields = split ' ', $line;
+        if ( $^O eq 'darwin' ) {
+            return 1
+              if @fields >= 6
+              && $fields[3] =~ /(?:\.|:)\Q$port\E\z/
+              && uc( $fields[5] ) eq 'LISTEN';
+        }
+        else {
+            return 1
+              if @fields >= 4
+              && uc( $fields[0] ) eq 'TCP'
+              && $fields[1] =~ /(?:\.|:)\Q$port\E\z/
+              && uc( $fields[3] ) eq 'LISTENING';
+        }
+    }
     return 0;
 }
 
