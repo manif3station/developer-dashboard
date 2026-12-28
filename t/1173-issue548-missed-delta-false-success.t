@@ -865,6 +865,14 @@ SKIP: {
                 'premise: second subscriber receives real rows against the empty shared baseline' );
 
             write_file( $empty_flag, "empty\n" );
+            my $b_frames_before_empty_resubscribe = scalar @{ $early_empty_frames{ $early_b->{fd} } || [] };
+            Developer::Dashboard::WebSocket::_route_subscription(
+                $route_cfg, $early_empty_state, $early_b, 'ws:collectors', undef, undef, undef );
+            is( scalar @{ $early_empty_frames{ $early_b->{fd} } || [] }, $b_frames_before_empty_resubscribe,
+                'empty resubscribe with visible collectors does not wipe a tab on an empty shared baseline' );
+            ok( $early_producer->{owed_snapshot},
+                'empty resubscribe on an empty shared baseline keeps the full snapshot owed' );
+
             my $a_frames_before_empty_tick = scalar @{ $early_empty_frames{ $early_a->{fd} } || [] };
             my $b_frames_before_empty_tick = scalar @{ $early_empty_frames{ $early_b->{fd} } || [] };
             $early_producer->{last_check} = time() - 1;

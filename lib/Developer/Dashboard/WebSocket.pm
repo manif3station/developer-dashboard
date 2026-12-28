@@ -3108,11 +3108,17 @@ sub _route_subscription {
             my $rows = _payload_rows($payload);
             my $order = _payload_order($payload);
             if ( !keys %{$rows}
-                && keys %{ $producer->{last_rows} }
+                && ( keys %{ $producer->{last_rows} } || $producer->{owed_snapshot} )
                 && _collectors_visible_configured($state) )
             {
-                $payload = $producer->{last_payload};
-                $producer->{owed_snapshot} = 1 if ref($payload) ne 'HASH';
+                my $cached = $producer->{last_payload};
+                if ( ref($cached) eq 'HASH' && keys %{ _payload_rows($cached) } ) {
+                    $payload = $cached;
+                }
+                else {
+                    $payload = undef;
+                    $producer->{owed_snapshot} = 1;
+                }
             }
             elsif ( !$using_cached_payload && keys %{ $producer->{subscribers} } == 1 ) {
                 $producer->{last_payload}  = $payload;
