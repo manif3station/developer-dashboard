@@ -18,6 +18,35 @@ use JSON::XS ();
 plan skip_all => 'replacement watcher retry checks require POSIX process control'
   if $^O eq 'MSWin32';
 
+{
+    my $note = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'watcher' );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_row = sub {
+            die "temporary process identity lookup failure\n";
+        };
+        ok( !Developer::Dashboard::SystemMenu::Runner::_note_pid( $note, $$ ),
+            'a watcher identity lookup failure refuses to publish a bare pid' );
+    }
+    ok( !-e $note,
+        'a missing watcher identity cannot leave a recovery-blocking note' );
+}
+
+{
+    my $note = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'watcher' );
+    my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, '-e', 'exit 0' ], {} );
+    my $until = Time::HiRes::time() + 5;
+    select undef, undef, undef, 0.02
+      while !Developer::Dashboard::GoRoutine::process_exited($pid)
+      && Time::HiRes::time() < $until;
+    _write( $note, "$pid \n" );
+    ok( Developer::Dashboard::GoRoutine::process_exited($pid),
+        'the bare-note recovery premise is a completed child' );
+    ok( !Developer::Dashboard::SystemMenu::Runner::_note_unreadable($note),
+        'an exited child with a bare pid note does not block monitor recovery' );
+    Developer::Dashboard::GoRoutine::wait_process($pid);
+}
+
 my $dir = tempdir( CLEANUP => 1 );
 my %state = (
     config => { collectors => [] }, platform => 'macos',
@@ -43,14 +72,22 @@ require Developer::Dashboard::SystemMenu::Runner;
 require Developer::Dashboard::GoRoutine;
 my ( $state_path, $report, $watcher_path ) = @ARGV;
 my $real_note = \&Developer::Dashboard::SystemMenu::Runner::_note_pid;
+my $real_row = \&Developer::Dashboard::GoRoutine::process_row;
 my @spawned;
+my $unreadable_pid;
 my $attempt = 0;
-no warnings 'redefine';
+no warnings qw(redefine prototype);
 *Developer::Dashboard::SystemMenu::Runner::_spawn_watcher = sub {
     my $pid = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, '-e', 'sleep 300' ], {} );
     push @spawned, $pid;
+    $unreadable_pid = $pid if @spawned == 1;
     return $pid;
+};
+*Developer::Dashboard::GoRoutine::process_row = sub {
+    die "replacement watcher identity is unreadable\n"
+      if defined $unreadable_pid && $_[0] == $unreadable_pid;
+    return $real_row->(@_);
 };
 *Developer::Dashboard::SystemMenu::Runner::_note_pid = sub {
     my ( $path, $pid, $token ) = @_;
@@ -94,12 +131,16 @@ ok( @gaps == 3 && $gaps[0] >= 0.8
     'each repeated publication failure uses growing capped backoff' )
   or diag 'retry gaps: ' . join( ', ', map { sprintf '%.2f', $_ } @gaps );
 is( scalar @pids, 4, 'every replacement attempt records its child' );
-for my $pid ( @pids[ 0 .. 2 ] ) {
-    ok( !_stands($pid),
-        "failed replacement child $pid ended before retry" );
+SKIP: {
+    skip 'four replacement reports are required for child-state assertions', 4
+      if @pids != 4;
+    ok( !_stands( $pids[0] ),
+        'a replacement with unreadable process identity is ended without trapping monitor cleanup' );
+    for my $pid ( @pids[ 1 .. 2 ] ) {
+        ok( !_stands($pid), "failed replacement child $pid ended before retry" );
+    }
+    ok( _stands( $pids[3] ), 'the successful replacement remains available' );
 }
-ok( _stands( $pids[3] ),
-    'the successful replacement remains available' ) if @pids == 4;
 ok( !-e $state{stopping_file}, 'retryable note failures do not request service stop' );
 _write( $state{stopping_file}, "stopping\n" );
 my $monitor_ended = _gone_inside( 10, $monitor );
@@ -191,7 +232,9 @@ temporary directory when it exits.
 
 The test reports whether four publication attempts occurred, whether retry
 gaps increased, whether failed children ended, and whether an explicit stop
-ends the monitor. A failure identifies which lifecycle or backoff guarantee
-did not hold.
+ends the monitor. It also checks that an unavailable process identity does
+not publish a bare watcher pid and that an exited child with an older bare
+note does not block later recovery. A failure
+identifies which lifecycle or backoff guarantee did not hold.
 
 =cut

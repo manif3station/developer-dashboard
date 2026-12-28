@@ -3,7 +3,10 @@ Unreleased
   - The system menu monitor now increases its capped retry backoff when a
     replacement watcher cannot publish its identity note. Each failed child
     must be confirmed ended before another replacement starts, and the
-    foreground service remains available during retries.
+    foreground service remains available during retries. POSIX watcher notes
+    now require a readable start token; the monitor cleans up a newly spawned
+    child by its direct-child completion state when identity lookup fails, and
+    an exited child with an older bare pid note no longer blocks recovery.
 
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product

@@ -1063,6 +1063,12 @@ the monitor confirms cleanup of that child, reports the failure, and retries
 with growing backoff capped at 30 seconds while the foreground service remains
 available.
 
+On POSIX, watcher notes require a readable process start token. If identity
+capture fails, the monitor ends and reaps the child it just spawned before it
+retries; an older bare pid note for an exited child does not block recovery.
+Live processes with unproven identity remain untouched, and the monitor does
+not start a duplicate watcher while their status is uncertain.
+
 Menu hints are capped at 500 bytes. Detail text is capped at 64 KB with a
 head, tail, and byte-count marker. UTF-8 boundaries are preserved. The menu
 root normally uses the visible name C<D2>; when a collector takes that name,

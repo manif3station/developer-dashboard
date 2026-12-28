@@ -1210,7 +1210,7 @@ SKIP: {
     is( $direct_report_opens, 0,
         'service reports are not exposed before their buffered write closes' );
     my $atomic_report_writes = () = $fixture_source
-      =~ /_watch_state_write\s*\(\s*\$report\b/g;
+      =~ /_watch_state_write\s*\(\s*(?:\$report\b|"\$report\.\$attempt")/g;
     is( $atomic_report_writes, 3,
         'all fixture reports are atomically published before readers observe them' );
 }
@@ -4492,7 +4492,14 @@ if ( $mode ne 'unreadable' ) {
 *Developer::Dashboard::SystemMenu::Runner::_service_alive = sub { $alive };
 *Developer::Dashboard::SystemMenu::Runner::_end_own_orphan = sub { };
 if ( $mode eq 'unreadable' ) {
-    $append->("entered\n");
+    my $real_unreadable = \&Developer::Dashboard::SystemMenu::Runner::_note_unreadable;
+    my $inspected = 0;
+    *Developer::Dashboard::SystemMenu::Runner::_note_unreadable = sub {
+        my $unreadable = $real_unreadable->(@_);
+        $append->("inspect\n");
+        $append->("entered\n") if !$inspected++;
+        return $unreadable;
+    };
     *Developer::Dashboard::GoRoutine::process_row =
       sub { $append->("lookup\n"); die "unreadable\n" };
     *Developer::Dashboard::SystemMenu::Runner::_spawn_watcher =
@@ -4576,19 +4583,27 @@ LOOP
             ok( $watcher && -e $ready && kill( 0, $watcher ),
                 'monitor premise: watcher standing, identity unreadable' );
             my ( $monitor, $record ) = $drive->( 'unreadable', $dir, $state );
-            # Load-bearing: the monitor must enter its loop and
-            # inspect the live bare note, then stay up without
-            # spawning a replacement. A crash at startup or a
-            # loop never entered must not pass vacuously.
+            # Load-bearing: the monitor must inspect the live
+            # bare note before recording entry, then stay up
+            # without spawning a replacement. A crash at startup,
+            # a loop never entered, or an uninspected note must
+            # not pass vacuously.
             my $until = time + 30;
             select undef, undef, undef, 0.05
               while !grep( { $_ eq 'entered' || $_ eq 'lookup' || $_ eq 'spawned' } $lines->($record) )
               && time < $until;
             select undef, undef, undef, 1;
             my $mrow = eval { Developer::Dashboard::GoRoutine::process_row($monitor) };
+            my @observed = $lines->($record);
+            my $inspect_at = 0;
+            my $entered_at = 0;
+            for my $i ( 0 .. $#observed ) {
+                $inspect_at ||= $i + 1 if $observed[$i] eq 'inspect';
+                $entered_at ||= $i + 1 if $observed[$i] eq 'entered';
+            }
             my $polling = kill( 0, $monitor ) && $mrow
               && ( $mrow->{state} || '' ) !~ /\AZ/
-              && grep( { $_ eq 'entered' } $lines->($record) );
+              && $inspect_at && $entered_at && $inspect_at < $entered_at;
             _write( $state->{stopping_file}, "1\n" );
             my $ended = _all_gone($monitor);
             my @record = $lines->($record);

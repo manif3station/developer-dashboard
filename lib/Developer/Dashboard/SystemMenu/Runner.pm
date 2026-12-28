@@ -2091,6 +2091,32 @@ sub _collect_if_exited {
     return !process_running($pid) ? 1 : 0;
 }
 
+# _stop_spawned_child($self, $pid)
+# Ends one watcher child returned directly by _spawn_watcher
+# when its process identity note cannot be read. The parent
+# relationship proves this exact child before its pid can be
+# reused; completion is checked before signalling, then TERM
+# and bounded KILL/reap keep an unreadable identity from
+# trapping monitor recovery or allowing a duplicate watcher.
+# Input: runner object and the pid returned by the spawn call.
+# Output: true when the owned child was collected, false when
+#         its end could not be confirmed.
+sub _stop_spawned_child {
+    my ( $self, $pid ) = @_;
+    return 0 if !defined $pid || $pid !~ /\A\d+\z/ || $pid <= 1 || $pid == $$;
+    my $exited = eval { Developer::Dashboard::GoRoutine::process_exited($pid) };
+    if ($exited) {
+        my $reaped = eval { wait_process($pid); 1 };
+        return $reaped ? 1 : 0;
+    }
+    my $term_ok = eval { terminate_process( $pid, 'TERM' ); 1 };
+    warn "system menu replacement watcher TERM failed: $@" if !$term_ok;
+    return 1 if $self->_bounded_reap($pid);
+    my $kill_ok = eval { terminate_process( $pid, 'KILL' ); 1 };
+    warn "system menu replacement watcher KILL failed: $@" if !$kill_ok;
+    return $self->_bounded_reap($pid) ? 1 : 0;
+}
+
 # stop()
 # Requests native menu shutdown and waits until its worker process exits.
 # The worker stops cleanly on TERM (its signal handler asks the menu to
@@ -2217,13 +2243,18 @@ sub _watch_state_read {
 # supply the token it already captured with the child pid,
 # avoiding a second fallible lookup; other callers capture
 # the token here. A note whose token no longer matches the
-# process row names nobody.
+# process row names nobody. POSIX notes require a readable
+# start token: a bare live pid cannot distinguish the child
+# from a recycled, unrelated process and must not block
+# monitor recovery after the child exits. Windows has no
+# process-token source and retains its pid-only note format.
 sub _note_pid {
     my ( $file, $pid, $token ) = @_;
     if ( @_ < 3 ) {
         my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
         $token = $row ? ( $row->{start_token} || '' ) : '';
     }
+    return 0 if $^O ne 'MSWin32' && ( !defined $token || $token eq '' );
     return _watch_state_write( $file, "$pid $token\n" );
 }
 sub _noted_pid {
@@ -2259,6 +2290,12 @@ sub _note_unreadable {
     my ( $pid, $token ) = defined $note ? $note =~ /\A([0-9]+)(?: ([^\s]*))?/ : ();
     return 0 if !defined $pid;
     $pid += 0;
+    # The watcher owns this child. Completion is decisive even
+    # when an old bare note has no start token: a zombie child
+    # cannot be a live stranger, and waiting for process_running
+    # to turn false would trap recovery before the parent reaps it.
+    my $exited = eval { Developer::Dashboard::GoRoutine::process_exited($pid) };
+    return 0 if $exited;
     return 0 if !process_running($pid);
     return 1 if !defined $token || $token eq '';
     my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
@@ -2613,6 +2650,9 @@ sub monitor_main {
                   if $@;
                 my $member = { pid => $new, start_token => $row ? $row->{start_token} : undef };
                 my $identity = $self->_member_identity($member);
+                if ( $identity eq 'unreadable' && $self->_stop_spawned_child($new) ) {
+                    $identity = 'gone';
+                }
                 if ( $identity eq 'stands' ) {
                     $self->_signal_member( $member, 'TERM' );
                     $self->_bounded_reap($new);

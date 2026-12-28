@@ -8,6 +8,11 @@
   backoff, and shutdown retains ownership state when it cannot confirm cleanup.
   Repeated failures to publish a replacement watcher's identity now increase
   the capped retry delay after each failed child is confirmed ended.
+  POSIX watcher notes require a readable start token. A failed identity lookup
+  now ends and reaps the just-spawned child using its direct-child completion
+  state, and an exited child with an older bare pid note no longer blocks
+  monitor recovery. Live processes whose identity remains unproven are left
+  untouched, and duplicate watchers are not started while they may still run.
   Menu payloads are bounded at UTF-8-safe byte limits, and the menu root uses
   a collision-free identity when a collector is named `D2`.
 
