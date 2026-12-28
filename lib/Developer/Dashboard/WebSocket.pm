@@ -3947,7 +3947,6 @@ sub _capture_command_status {
             my $waited = waitpid( $pid, POSIX::WNOHANG() );
             if ( $waited == $pid ) {
                 my $word = $?;
-                $producer->{pid} = undef;
                 if ( $word & 127 ) {
                     $status->{signal} = $word & 127;
                 }

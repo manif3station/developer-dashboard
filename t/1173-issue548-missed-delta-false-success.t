@@ -1734,6 +1734,73 @@ $config->save_global( { %{ $config->load_global }, collectors => \@jobs } );
     }
 }
 
+# Exercise status capture against a real exited POSIX child. A failed
+# closing broadcast must leave the producer retryable after waitpid has
+# captured the status.
+SKIP: {
+    skip 'the POSIX waitpid status path is not used on Windows', 5
+      if $^O eq 'MSWin32';
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', 'exit 7' ], {} );
+    my $exited = 0;
+    for ( 1 .. 200 ) {
+        if ( Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+            $exited = 1;
+            last;
+        }
+        Time::HiRes::sleep(0.01);
+    }
+    ok( $exited, 'premise: the real child process has exited before status capture' );
+    my $seen_at = Time::HiRes::time() - 3;
+    my $producer = {
+        pid             => $pid,
+        command         => 'ws548.real-status-retry',
+        identity        => 'ws:cmd@ws548.real-status-retry',
+        offset          => 0,
+        in_queue        => '',
+        partial         => '',
+        exit_seen_at    => $seen_at,
+        output_moved_at => $seen_at,
+    };
+    my $state = { dirty => 0 };
+    my $broadcasts = 0;
+    my $closing_frames = 0;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::WebSocket::process_exited = sub { return 1 };
+        local *Developer::Dashboard::WebSocket::_poll_tail = sub { return };
+        local *Developer::Dashboard::WebSocket::_broadcast = sub {
+            my ( undef, undef, undef, undef, $kind ) = @_;
+            $broadcasts++;
+            $closing_frames++ if defined $kind && $kind eq 'closing';
+            die "real closing broadcast failed\n" if $broadcasts == 1;
+            return;
+        };
+        local *Developer::Dashboard::WebSocket::_collect_ended_producer = sub { return };
+        local *Developer::Dashboard::WebSocket::_detach_all = sub { return };
+        local *Developer::Dashboard::WebSocket::_close_producer_files = sub { return };
+        local *Developer::Dashboard::WebSocket::_forget_producer = sub { return };
+        my $first_finished = eval {
+            Developer::Dashboard::WebSocket::_tick_command( { idle_seconds => 2 }, $state, $producer );
+            1;
+        };
+        ok( !$first_finished && $@ =~ /real closing broadcast failed/,
+            'the first production closing broadcast failure is visible' );
+        is( $producer->{pid}, $pid,
+            'the producer pid remains after real status capture and failed broadcast' );
+        is( $producer->{exit_status}{exit_code}, 7,
+            'the production status capture records the real child exit code' );
+        my $retry_finished = eval {
+            Developer::Dashboard::WebSocket::_tick_command( { idle_seconds => 2 }, $state, $producer );
+            1;
+        };
+        ok( $retry_finished && $closing_frames == 2,
+            'the next production tick retries the closing frame with the captured status' )
+          or diag $@;
+    }
+    Developer::Dashboard::GoRoutine::release_child($pid);
+}
+
 # An empty builder result is not authoritative while a visible collector
 # remains configured, even when no baseline rows have reached the producer.
 {
