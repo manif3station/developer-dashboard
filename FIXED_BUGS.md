@@ -11,6 +11,70 @@
   native exit-status read exception now produces an explicit warning and an
   unknown status instead of escaping command-status capture.
 
+- Issue 618's saved-Ajax record sweep could race a publisher and remove a
+  record carrying an unjudged census. It now locks each record and retains
+  the uncertainty latch. No-listing cash-out judges retained pairs under the
+  record lock before cleanup, Windows bounded termination reserves the
+  command PID until its taskkill helper exits, and test fixtures avoid
+  signalling reaped or identity-unverified processes. Ordinary branch runs
+  of the native workflow also execute both focused suites.
+
+- Windows shutdown polling bypassed the runtime sleep callback while using
+  the shared stop deadline. It now passes that callback to the charged wait,
+  preserving the test seam and fractional deadline-aware sleep. The Windows
+  taskkill helper now receives a bounded chance to finish its process tree
+  before fallback cleanup. The focused regression also makes the POSIX
+  TERM-to-KILL premise deterministic and cleans up its native Windows fake
+  process tree.
+
+- Issue 618's native Windows test leg ran POSIX `ps` and process-group fixtures
+  whose fake executables cannot represent the Windows process APIs. Those
+  fixtures now run on Unix, while native Windows `taskkill`, CIM identity,
+  failed-KILL and shutdown checks remain active. The failed-KILL fixture also
+  supplies an answered Windows process listing so it tests the signal verdict
+  rather than failing at an unrelated missing listing.
+
+- A hung stop command could consume the entire shared deadline and then spend
+  extra time terminating and reaping its child. Commands now reserve that
+  cleanup window inside the shared ceiling and refuse to start when it cannot
+  be preserved.
+
+- A stop could wait beyond its shared deadline on a contended Ajax spawn-record
+  lock. Stop-time lock acquisition now polls nonblocking and returns failure at
+  the deadline. Windows taskkill output redirection also opens stdout and
+  stderr independently, avoiding a stray file in the working directory.
+
+- A stale Ajax cash-out snapshot could unlink a record after another process
+  published a sticky unjudged census or retained child pair. Record consumption
+  now reloads and judges the current generation under the sibling publisher
+  lock, persists newly merged pairs when the record stays, and treats empty
+  process-tree results as uncertain on both census paths. It takes a fresh
+  listing to judge reloaded pairs, and a signal escape does not reacquire a
+  lock held by interrupted cleanup.
+- Per-pid `ps` title and creation-time reads treated procps-ng's silent
+  missing-pid result as an unknown failure during stop. They now return the
+  normal absent-process result while retaining refusal for timeouts and real
+  scan failures. A creation-time read also refuses when `ps` cannot start,
+  rather than accepting an unavailable identity query as an absent process.
+- Web-state and collector publication lock acquisition could block beyond the
+  shared stop deadline. Both now use deadline-bounded nonblocking waits and
+  retain state on expiry, with unconfirmed collector cleanup kept in the unclean
+  stop verdict; post-KILL confirmation also respects the shared deadline.
+  Collector status and log locks now use the same deadline during stop work,
+  and user-stop status is written before loop-file removal while the collector
+  publication lock is held. Internal cleanup clears stale running counters
+  without recording a user-stop timestamp. Graceful TERM cleanup still
+  reconciles status after both loop files disappear, and internal rollback,
+  watchdog, and update stops explicitly avoid user-stop records.
+  Internal restart no longer records idle collectors as user stops, still
+  selects configured automatic idle collectors for restart, and reports
+  supervisor survivors and withheld restarts explicitly.
+- An all-scope restart could pass a stopped manual collector as an explicit
+  start, bypassing the on-demand schedule filter. Automatic restart selection
+  now keeps manual jobs out and preserves the existing standing-collector
+  result.
+
+
 - The Issue 547 native WSS notes overstated Windows runtime proof and Socket
   staging. They now state that Windows runs dependency installation and XS /
   native build checks only, while Linux AMD64, Linux ARM64 and macOS ARM64 run
@@ -283,6 +347,17 @@
 - Restoring a collector after deleting all collectors could
   reuse the cached empty status response and prompt summary.
   Both caches now track collector projection changes.
+
+
+- Stop commands could exceed their shared deadline or
+  report a clean result after an unreadable process-tree
+  census. Stop commands and scans now share one 180-second
+  deadline, and an unjudged live saved-Ajax census remains
+  latched when later listings become available.
+- Bounded POSIX command cleanup could reap its process-group leader before
+  signalling surviving descendants, allowing the numeric group id to be
+  reused. The leader now remains unreaped through the final group signal.
+  All-scope restart results also retain collectors that were left standing.
 
 - Housekeeper could remove an aged state root
   while a live loop or supervisor was still
