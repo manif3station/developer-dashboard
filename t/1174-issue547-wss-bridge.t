@@ -93,6 +93,7 @@ use warnings;
 #     remain unproved here until a Windows leg runs them.
 
 use Config ();
+use Capture::Tiny qw(capture);
 use Cwd qw(abs_path);
 use Digest::SHA qw(sha1);
 use Errno qw(EACCES EADDRINUSE EAGAIN EWOULDBLOCK);
@@ -946,6 +947,35 @@ sub _issue547_port_is_listening {
     }
     close $probe or die "issue 547 listener probe close failed: $!\n";
     return 0;
+}
+
+# _issue547_listener_ownership_diagnostic($port, $managed_pid)
+# Captures Linux listener and process-group ownership after a failed stop
+# predicate. Input: occupied TCP port and managed background pid. Output:
+# a diagnostic containing ss and ps results, or an explicit unavailable/error
+# description when the native inspection tools cannot run.
+sub _issue547_listener_ownership_diagnostic {
+    my ( $port, $managed_pid ) = @_;
+    return "listener ownership inspection is Linux-only (platform $^O)"
+      if $^O ne 'linux';
+    my $ss = command_in_path_direct('ss');
+    my $ps = command_in_path_direct('ps');
+    return 'listener ownership inspection unavailable: ss or ps is missing'
+      if !$ss || !$ps;
+    my ( $ss_out, $ss_err, $ss_exit ) = capture {
+        system( $ss, '-H', '-ltnp', 'sport = :' . $port );
+    };
+    my @owner_pids = $ss_out =~ /\bpid=(\d+)/g;
+    my %seen = map { $_ => 1 } grep { defined && /^\d+$/ } ( $managed_pid, @owner_pids );
+    my $pid_list = join ',', sort { $a <=> $b } keys %seen;
+    return "ss exit [$ss_exit] stdout [$ss_out] stderr [$ss_err]; "
+      . 'no listener or managed pid was reported for ps inspection'
+      if !length $pid_list;
+    my ( $ps_out, $ps_err, $ps_exit ) = capture {
+        system( $ps, '-o', 'pid=,ppid=,pgid=,args=', '-p', $pid_list );
+    };
+    return "ss exit [$ss_exit] stdout [$ss_out] stderr [$ss_err]; "
+      . "ps exit [$ps_exit] stdout [$ps_out] stderr [$ps_err]";
 }
 
 # _issue547_progress($stage)
@@ -3178,11 +3208,15 @@ sub _ac3_failure_names_certificate {
         };
         my $good_death = $@ // '';
         my $good_log_after = $slurp->($good_child_log) // '';
+        my $good_failure_diagnostic = _issue547_child_start_failure_diagnostic(
+            $good_death, $good_log_before, $good_log_after );
         _issue547_progress("$label: valid-certificate start returned");
         ok( $good_pid,
             "control: $label, the same background start on the valid pair and the same ports succeeds" )
-          or diag _issue547_child_start_failure_diagnostic(
-            $good_death, $good_log_before, $good_log_after );
+          or diag $good_failure_diagnostic;
+        diag "WSS listener owner immediately after failed start on port [$ws_port]: "
+          . _issue547_listener_ownership_diagnostic( $ws_port, $good_pid )
+          if !$good_pid && $good_failure_diagnostic =~ /Address already in use/i;
         my ( $ws_sock, $ws_status ) =
           $good_pid ? _tls_handshake( $ws_port, 10 ) : ();
         like( $ws_status // '', qr{^HTTP/1\.1 101},
@@ -3208,9 +3242,24 @@ sub _ac3_failure_names_certificate {
         Time::HiRes::sleep(0.2)
           while ( $listening->($web_port) || $listening->($ws_port) )
           && Time::HiRes::time() < $deadline;
-        ok( $stopped && !$listening->($web_port) && !$listening->($ws_port),
+        my $web_listener_remains = $listening->($web_port);
+        my $ws_listener_remains  = $listening->($ws_port);
+        ok( $stopped && !$web_listener_remains && !$ws_listener_remains,
             "control: $label, and the serve stops clean, both ports released" )
-          or diag "stop death [$stop_death]";
+          or do {
+            my $managed_pid_state = defined $good_pid && $good_pid =~ /^\d+$/
+              ? ( kill( 0, $good_pid ) ? 'alive' : 'not alive' )
+              : 'not started';
+            my $managed_pid_text = defined $good_pid ? $good_pid : 'not started';
+            diag "stop death [$stop_death]; managed pid [$managed_pid_text] state ["
+              . $managed_pid_state . "]; web port [$web_port] occupied [$web_listener_remains]; websocket port [$ws_port] occupied [$ws_listener_remains]";
+            diag "web listener owner: "
+              . _issue547_listener_ownership_diagnostic( $web_port, $good_pid )
+              if $web_listener_remains;
+            diag "websocket listener owner: "
+              . _issue547_listener_ownership_diagnostic( $ws_port, $good_pid )
+              if $ws_listener_remains;
+          };
 
         # Loop-back 11 (CodeRabbit, PR 557): a legacy pair the
         # foreground regenerates, refused in background. An
