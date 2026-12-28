@@ -48,17 +48,55 @@ local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
 delete $ENV{DEVELOPER_DASHBOARD_WEB_PORT};
 
-sub distinct_ports {
-    my ($n) = @_;
+sub _collect_distinct_ports {
+    my ( $n, $limit, $next_port ) = @_;
     my ( @p, %seen );
-    for my $try ( 1 .. 200 ) {
-        last if @p >= $n;
-        my $p = Local::WebSocketProbe::free_port();
+    my $attempts = 0;
+    while ( $attempts < $limit && @p < $n ) {
+        $attempts++;
+        my $p = $next_port->();
         next if $seen{$p}++ || $p == 80 || $p == 443;
         push @p, $p;
     }
-    BAIL_OUT("could not find $n distinct free ports in 200 tries") if @p < $n;
-    return @p;
+    return ( \@p, $attempts );
+}
+
+sub distinct_ports {
+    my ($n) = @_;
+    my ( $p, $attempts ) = _collect_distinct_ports(
+        $n,
+        200,
+        sub { Local::WebSocketProbe::free_port() },
+    );
+    BAIL_OUT("could not find $n distinct free ports in 200 tries") if @$p < $n;
+    return @$p;
+}
+
+my $collect_distinct_ports = __PACKAGE__->can('_collect_distinct_ports');
+ok( $collect_distinct_ports,
+    'port allocation exposes a deterministic bounded-retry contract for failure testing' );
+if ($collect_distinct_ports) {
+    my @candidate = ( 62001, 62001, 62002 );
+    my $calls = 0;
+    my ( $selected, $attempts ) = $collect_distinct_ports->(
+        2,
+        3,
+        sub { $calls++; shift @candidate },
+    );
+    is_deeply( $selected, [ 62001, 62002 ],
+        'port allocation retries duplicates until it has distinct candidates' );
+    is( $attempts, 3, 'port allocation reports its bounded attempt count' );
+    is( $calls, 3, 'port allocation invokes its source only within the retry budget' );
+
+    my $failed_calls = 0;
+    my ( $partial, $failed_attempts ) = $collect_distinct_ports->(
+        2,
+        4,
+        sub { $failed_calls++; return 62003 },
+    );
+    is_deeply( $partial, [62003], 'exhausted allocation returns only the distinct ports obtained' );
+    is( $failed_attempts, 4, 'exhausted allocation stops at its configured attempt limit' );
+    is( $failed_calls, 4, 'exhausted allocation never calls its port source beyond the limit' );
 }
 
 my ( $server, $ws );
@@ -73,7 +111,22 @@ sub start_with {
     is( $st->{port}, $web{port}, "premise: config serving port $web{port}" );
     $server = Developer::Dashboard::WebSocket->new( paths => $paths );
     my $started = eval { $server->start; 1 };
-    BAIL_OUT("websocket listener on $ws did not start: $@") if !$started;
+    if ( !$started ) {
+        my $start_error = $@ || 'unknown startup error';
+        my @threads = eval { require threads; threads->list() };
+        my $thread_state = @threads
+          ? join ',', map {
+              join ':', $_->tid, ( $_->is_running ? 'running' : 'stopped' ),
+                ( $_->is_joinable ? 'joinable' : 'not-joinable' )
+          } @threads
+          : 'unavailable';
+        my $source = $INC{'Developer/Dashboard/WebSocket.pm'} || 'not-loaded';
+        BAIL_OUT(
+            "websocket listener on $ws did not start: $start_error"
+              . "; source=$source; generation=$server->{generation};"
+              . " run_context=$server->{ctx_run}; threads=$thread_state"
+        );
+    }
     my $probe = IO::Socket::INET->new( PeerAddr => '127.0.0.1', PeerPort => $ws, Proto => 'tcp', Timeout => 5 );
     ok( $probe, "premise: listener really bound 127.0.0.1:$ws" )
       or BAIL_OUT("listener $ws not accepting after start");
@@ -565,6 +618,16 @@ Origin upgrades through the WebSocket companion.
 
 =over 4
 
+=item C<_collect_distinct_ports($count, $limit, $next_port)>
+
+Collects distinct candidates using at most C<$limit> calls to the supplied
+port source. The arguments are the number of ports required, the maximum
+number of attempts, and a callback that returns the next candidate. It
+returns an array reference of unique non-default ports and the number of
+attempts used, including when the budget is exhausted. The deterministic
+callback lets this test pin both duplicate retries and bounded failure
+without relying on host port pressure.
+
 =item C<distinct_ports($count)>
 
 Gets the requested number of distinct available TCP port numbers, excluding
@@ -577,7 +640,9 @@ return value is the list of selected port numbers.
 Writes isolated web settings and starts the WebSocket listener for the test.
 The arguments are the web setting key/value pairs, including listener and
 serving ports. It returns no value and bails out with the startup error if the
-listener cannot bind.
+listener cannot bind. The bailout also records the loaded WebSocket source,
+generation, run-context name, and live Perl thread states when setup does not
+complete, so a startup stall can be traced without broad process inspection.
 
 =item C<hs(@header_lines)>
 
