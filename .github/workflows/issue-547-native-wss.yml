@@ -181,20 +181,41 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
             progress_file="$(cygpath -u "$RUNNER_TEMP")/issue547-wss-progress.txt"
+            rm -f "$progress_file"
             export DD_ISSUE547_PROGRESS_FILE="$(cygpath -w "$progress_file")"
             prove -j 10 -blv t/1174-issue547-wss-bridge.t t/1179-issue547-steward-owner-watch.t &
             proof_pid=$!
+            trap 'kill "$proof_pid" 2>/dev/null || true' EXIT
             proof_started=$SECONDS
+            proof_deadline=900
             last_stage='no Windows stage marker yet'
             while kill -0 "$proof_pid" 2>/dev/null; do
               sleep 60
-              if [ -f "$progress_file" ]; then
-                last_stage=$(tail -n 1 "$progress_file")
+              if ! kill -0 "$proof_pid" 2>/dev/null; then
+                break
               fi
+              if [ -f "$progress_file" ]; then
+                last_stage=$(tail -n 1 "$progress_file" || true)
+              fi
+              elapsed=$((SECONDS - proof_started))
               printf 'Issue 547 Windows proof still running after %s seconds; last stage: %s\n' \
-                "$((SECONDS - proof_started))" "$last_stage"
+                "$elapsed" "$last_stage"
+              if [ "$elapsed" -ge "$proof_deadline" ]; then
+                printf 'Issue 547 Windows proof exceeded its %s-second bound; terminating prove.\n' \
+                  "$proof_deadline"
+                kill "$proof_pid" 2>/dev/null || true
+                wait "$proof_pid" 2>/dev/null || true
+                trap - EXIT
+                exit 124
+              fi
             done
-            wait "$proof_pid"
+            if wait "$proof_pid"; then
+              proof_status=0
+            else
+              proof_status=$?
+            fi
+            trap - EXIT
+            exit "$proof_status"
           else
             prove -j 10 -blv t/1174-issue547-wss-bridge.t t/1179-issue547-steward-owner-watch.t
           fi
