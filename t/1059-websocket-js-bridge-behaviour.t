@@ -42,8 +42,12 @@ my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
 
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
+my $expected_state_root = File::Spec->catdir( $home, 'state' );
+local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $expected_state_root;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
-my $port = Local::WebSocketProbe::free_port();
+is( $paths->state_base_root, $expected_state_root,
+    'the fixture state root is isolated inside its temporary home' );
+my $port = 0;
 Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
 my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
 
@@ -120,6 +124,7 @@ if ($server) {
     $started = eval { $server->start; 1 } ? 1 : 0;
     $startup_error = $@ if !$started;
 }
+$port = $server->port if $started;
 diag "WebSocket server startup failed: $startup_error" if !$started;
 SKIP: {
     skip 'this perl is built without interpreter threads', 1

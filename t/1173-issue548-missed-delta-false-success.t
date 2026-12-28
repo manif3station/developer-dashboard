@@ -15,7 +15,9 @@ use lib File::Spec->catdir( $Bin, 'lib' );
 use Local::WebSocketProbe;
 
 use Developer::Dashboard::Collector;
+use Developer::Dashboard::Config;
 use Developer::Dashboard::IndicatorStore;
+use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::Platform qw(command_in_path);
 use Developer::Dashboard::Web::App;
 
@@ -168,13 +170,22 @@ plan skip_all => 'the WebSocket module does not load' if !$LOADED;
 
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
-# Keep mutable per-runtime state inside the test home. The repository's
-# project layer is still discovered, but stale project indicators must not
-# leak into this fixture's exact collector-set assertions.
+# Keep the fixture home, working directory, and mutable state root together
+# so concurrent tests cannot write through the shared repository project layer.
 local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = File::Spec->catdir( $home, 'state' );
-my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
-my $port = Local::WebSocketProbe::free_port();
+my $paths = Developer::Dashboard::PathRegistry->new(
+    home            => $home,
+    cwd             => $home,
+    workspace_roots => [],
+    project_roots   => [],
+);
+my $config = Developer::Dashboard::Config->for_paths($paths);
+my $port = 0;
 my $indicators = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+my $direct_status_host = bless {
+    config => $config,
+    prompt => { indicators => $indicators },
+}, 'Developer::Dashboard::Web::App';
 
 my @jobs = map {
     {
@@ -307,6 +318,7 @@ chmod 0755, $missing_interpreter;
 
 my $server = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 60 );
 my $started = eval { $server->start; 1 };
+$port = $server->port if $started;
 ok( $started, 'the WebSocket server starts' ) or diag $@;
 
 my $JSON = JSON::XS->new->allow_nonref;
@@ -426,6 +438,34 @@ sub picture_rows {
         elsif ( defined $p->{prog} )    { $rows{ $p->{prog} } = $p; }
     }
     return \%rows;
+}
+# decode_queued_frames($client)
+# Decodes complete unmasked server text frames held in a test client buffer.
+# Input: a WebSocket client record whose out field contains queued bytes.
+# Output: an array of decoded protocol envelope hash references.
+sub decode_queued_frames {
+    my ($client) = @_;
+    my $raw = $client->{out} // '';
+    my @decoded;
+    while ( length($raw) >= 2 ) {
+        my ( $opcode_byte, $length_byte ) = unpack 'CC', substr( $raw, 0, 2, '' );
+        my $length = $length_byte & 0x7f;
+        if ( $length == 126 ) {
+            last if length($raw) < 2;
+            $length = unpack 'n', substr( $raw, 0, 2, '' );
+        }
+        elsif ( $length == 127 ) {
+            last if length($raw) < 8;
+            my ( $high, $low ) = unpack 'NN', substr( $raw, 0, 8, '' );
+            $length = $high * 4294967296 + $low;
+        }
+        last if length($raw) < $length;
+        my $payload = substr( $raw, 0, $length, '' );
+        next if ( $opcode_byte & 0x0f ) != 1;
+        my $envelope = eval { $JSON->decode($payload) };
+        push @decoded, $envelope if ref $envelope eq 'HASH';
+    }
+    return @decoded;
 }
 sub empty_call_count {
     return 0 if !-e $empty_calls;
@@ -756,93 +796,64 @@ SKIP: {
       or diag 'wipe frames: ' . join( ' | ', @a_late_window );
     close $late;
 
-    # B1a. The transient revert inside one tick second. Alpha
-    # stands at $recovery on the baseline; it flips, a new tab
-    # subscribes and its snapshot lands, alpha flips back, all
-    # before the tick diffs. Acceptance is timing alone, never
-    # snapshot content (see the header): a baseline-snapshot
-    # fix never shows the new tab the flipped row.
+    # B1a. Exercise the production subscription and tick handlers
+    # synchronously: baseline snapshot to A, flip alpha, route B's
+    # subscription snapshot, flip alpha back, then run the next tick.
+    # This retains the transient-before-tick contract without making
+    # the test depend on Windows scheduler or socket timing.
     my $flip_target = $recovery eq 'ok' ? 'error' : 'ok';
-    my $a_standing  = $ICON{$recovery};
-    my ( $revert_tab, @revert_snapshot, $revert_timing,
-        $revert_not_target, $revert_a_clean, @a_revert_window );
-    my @revert_attempt_log;
-    for my $attempt ( 1 .. 12 ) {
-        my ($r) = Local::WebSocketProbe::ws_handshake($port);
-        align_tick(1.04);
-        my @drained = recv_frames( $a, 0.02 );
-        $a_standing = alpha_status_in(@drained) // $a_standing;
-        $revert_not_target = $a_standing eq $ICON{$recovery}
-          && $a_standing ne $ICON{$flip_target};
-        my $flip_at = Time::HiRes::time();
-        flip_alpha($flip_target);
-        my @pre = recv_frames( $a, 0.02 );
-        $revert_a_clean = !carries_alpha( $ICON{$flip_target}, @pre );
-        if ( !$revert_not_target || !$revert_a_clean
-            || Time::HiRes::time() - int( Time::HiRes::time() ) > 0.60
-            || int( Time::HiRes::time() ) != int($flip_at) )
-        {
-            flip_alpha($recovery);
-            close $r; recv_frames( $a, 1.2 ); next;
-        }
-        my $subscribed_at = Time::HiRes::time();
-        Local::WebSocketProbe::ws_send_text( $r, 'ws:collectors' );
-        my @snapshot = wait_frames( $r, 3, sub {
-            grep { ref $_->{payload} eq 'HASH'
-                  && ref $_->{payload}{hash} eq 'HASH' } envelopes(@_);
-        } );
-        my $snapshot_at = Time::HiRes::time();
-        my @during = recv_frames( $a, 0.10 );
-        my $a_clean_through_snapshot = !carries_alpha( $ICON{$flip_target}, @during );
-        flip_alpha($recovery);
-        my $reverted_at = Time::HiRes::time();
-        $revert_timing = scalar(@snapshot)
-          && int($flip_at) == int($subscribed_at)
-          && int($flip_at) == int($snapshot_at)
-          && int($flip_at) == int($reverted_at)
-          && $snapshot_at <= $reverted_at
-          && $a_clean_through_snapshot;
-        push @revert_attempt_log,
-          sprintf 'attempt %d flip %.3f sub %.3f snap %.3f (%d frames) revert %.3f',
-          $attempt, $flip_at - int($flip_at),
-          $subscribed_at - int($flip_at), $snapshot_at - int($flip_at),
-          scalar(@snapshot), $reverted_at - int($flip_at);
-        if ( !$revert_timing ) {
-            close $r;
-            $a_standing = alpha_status_in( @during, recv_frames( $a, 1.2 ) ) // $a_standing;
-            next;
-        }
-        $revert_tab       = $r;
-        @revert_snapshot  = @snapshot;
-        @a_revert_window  = ( @pre, @during );
-        last;
-    }
-    ok( $revert_tab && $revert_timing,
-        'premise: flip, subscription, snapshot and flip-back inside one tick second' )
-      or diag join( ' | ', @revert_attempt_log );
-    ok( $revert_not_target,
-        'premise: alpha was not already at the flipped row in tab A' );
-    ok( $revert_a_clean,
-        'premise: tab A clean of the flipped row before the new tab subscribed' );
-    my $revert_converged = sub {
-        my $rows = picture_rows( @revert_snapshot, @_ );
-        return join( ',', sort keys %{$rows} ) eq 'alpha,beta'
-          && ( $rows->{alpha}{status} // '' ) eq $ICON{$recovery}
-          && defined $rows->{beta}{status};
+    flip_alpha($recovery);
+    my $route_state = {
+        cfg         => {},
+        clients     => {},
+        producers   => {},
+        status_host => $direct_status_host,
     };
-    my @revert_after = !$revert_tab || $revert_converged->()
-      ? ()
-      : wait_frames( $revert_tab, 6, $revert_converged );
-    ok( $revert_tab && $revert_converged->(@revert_after),
-        'a tab subscribing on a transient row converges when it reverts inside the tick second' )
-      or diag 'snapshot the new tab was sent: '
-      . join( ' | ', @revert_snapshot )
-      . ' ; frames after the revert: ' . join( ' | ', @revert_after );
-    push @a_revert_window, recv_frames( $a, 0.4 ) if $revert_tab;
-    $a_standing = alpha_status_in(@a_revert_window) // $a_standing;
-    is( $a_standing, $ICON{$recovery},
-        'tab A picture stands at the reverted row' );
-    close $revert_tab if $revert_tab;
+    my %direct_frames;
+    my $direct_a = { fd => 82001, out => '', subs => {}, peer_is_loopback => 1 };
+    my $direct_b = { fd => 82002, out => '', subs => {}, peer_is_loopback => 1 };
+    $route_state->{clients}{ $direct_a->{fd} } = $direct_a;
+    $route_state->{clients}{ $direct_b->{fd} } = $direct_b;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::WebSocket::_flush_client = sub {
+            my ( $state, $client ) = @_;
+            push @{ $direct_frames{ $client->{fd} } }, decode_queued_frames($client);
+            $client->{out} = '';
+            return;
+        };
+        Developer::Dashboard::WebSocket::_route_subscription(
+            {}, $route_state, $direct_a, 'ws:collectors', undef, undef, undef );
+        my $baseline = alpha_status_in(
+            map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_a->{fd} } || [] } );
+        is( $baseline, $ICON{$recovery},
+            'premise: tab A receives the standing baseline before the transient move' );
+
+        flip_alpha($flip_target);
+        Developer::Dashboard::WebSocket::_route_subscription(
+            {}, $route_state, $direct_b, 'ws:collectors', undef, undef, undef );
+        my $producer = $route_state->{producers}{'ws:collectors'};
+        my $transient = alpha_status_in(
+            map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_b->{fd} } || [] } );
+        is( $transient, $ICON{$flip_target},
+            'premise: tab B subscription snapshot observes the transient row' );
+        ok( $producer->{owed_snapshot},
+            'premise: the production route records a snapshot debt before the tick' );
+
+        flip_alpha($recovery);
+        $producer->{last_check} = time() - 1;
+        Developer::Dashboard::WebSocket::_tick_collectors( {}, $route_state, $producer );
+        my $a_final = alpha_status_in(
+            map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_a->{fd} } || [] } );
+        my $b_final = alpha_status_in(
+            map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_b->{fd} } || [] } );
+        is( $a_final, $ICON{$recovery},
+            'tab A receives the reverted truth on the next production tick' );
+        is( $b_final, $ICON{$recovery},
+            'tab B converges after its transient snapshot reverts before the tick' );
+        ok( !$producer->{owed_snapshot},
+            'the production tick pays the snapshot debt after broadcasting truth' );
+    }
 
     # B1b. Throw on subscribe, rows unchanged end to end. Tab A
     # holds the real set; the builder throws across proven
@@ -1346,7 +1357,7 @@ SKIP: {
     skip 'node is not available on this leg: JS cells NOT judged here', 17 if !command_in_path('node');
     my $driver  = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-run-command-exit-driver.js' );
     my $libfile = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
-    my ( $out, $err ) = capture {
+    my ( $out, $err, $driver_exit ) = capture {
         system( 'node', $driver, $libfile, $native_failure_wire // '' );
     };
     my %obs;
@@ -1355,8 +1366,9 @@ SKIP: {
         my $obj = eval { $JSON->decode($2) };
         $obs{$1} = $obj if $obj;
     }
-    ok( $obs{done} && $obs{done}{ok}, 'the JS driver ran clean' )
-      or diag "stderr: $err";
+    ok( $driver_exit == 0 && $obs{done} && $obs{done}{ok},
+        'the JS driver ran clean' )
+      or diag "driver exit: $driver_exit; stdout: $out; stderr: $err";
     my $output = "alpha one\nalpha two";
     my $c = $obs{exit0} || {};
     ok( $c->{settles} == 1 && ( $c->{resolved} // '' ) eq $output && !$c->{rejected},
