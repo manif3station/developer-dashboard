@@ -165,6 +165,13 @@ use Developer::Dashboard::Web::App;
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
 
+# Status writes below exercise the production IndicatorStore and
+# collector/WebSocket flow. This test does not cover Windows ACL policy;
+# use Platform's documented test-mode seam so a platform ACL subprocess
+# cannot affect the protocol assertions.
+local $ENV{DD_TEST_MODE} = 1;
+ok( $ENV{DD_TEST_MODE}, 'fixture uses the documented ACL test-mode seam' );
+
 my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
 BAIL_OUT("the WebSocket module does not load: $@") if !$LOADED;
 
@@ -383,10 +390,16 @@ sub carries_alpha {
     return 0;
 }
 my %ICON = ( ok => '&#x1F7E2;', error => '&#x1F534;' );
+my $setter_persistence_pinned = 0;
 sub flip_alpha {
     my ($status) = @_;
     my $rec = $indicators->get_indicator('alpha');
     $indicators->set_indicator( 'alpha', %{$rec}, status => $status );
+    if ( !$setter_persistence_pinned++ ) {
+        my $persisted = $indicators->get_indicator('alpha');
+        is( $persisted->{status}, $status,
+            'test-mode indicator setter persists status through IndicatorStore' );
+    }
     return;
 }
 
