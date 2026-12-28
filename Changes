@@ -11,6 +11,17 @@ Unreleased
     for distribution archives and fails in a checkout if the workflow is
     missing.
 
+  - The system menu monitor now increases its capped retry backoff when a
+    replacement watcher cannot publish its identity note. Each failed child
+    must be confirmed ended before another replacement starts, and the
+    foreground service remains available during retries. POSIX watcher notes
+    now require a readable start token; the monitor cleans up a newly spawned
+    child by its direct-child completion state when identity lookup fails, and
+    an exited child with an older bare pid note no longer blocks recovery.
+    The monitor collects exited bare-note children before replacement, retries
+    unreadable replacement cleanup until it confirms, and never sends KILL
+    after the direct child has been reaped.
+
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product
     card shadow. User-authored header, navigation, and other content are not
@@ -173,6 +184,13 @@ Unreleased
     application heartbeat envelope as well as a protocol ping under the
     production default bound, so a ping-only regression cannot pass Phase A.
 
+  - The optional macOS System Menu no longer blocks the foreground service
+    when its worker fails to start or ends. A dedicated watcher restarts
+    failed workers with capped backoff, shutdown keeps unconfirmed ownership
+    visible for retry, and menu hint/detail payloads have UTF-8-safe byte
+    limits. Root identity is collision-free while collector names and icons
+    stay unchanged.
+
 6.59  2026-12-14
 
   - The editor no longer offers an uneditable standing bookmark
@@ -250,6 +268,26 @@ Unreleased
   - Housekeeping in the distribution: SECURITY.md
     is excluded from the tarball beside
     SECURITY_CHECKS.md.
+  - Housekeeping now checks every collector and
+    supervisor process record in an aged state
+    root. A live or unproven holder, worker PID,
+    EPERM probe, unreadable record, or incomplete
+    directory census keeps the whole root and is
+    named in the run summary. Torn roots without a
+    discoverable holder are removed only after the
+    existing age threshold; collector directories
+    are inspected regardless of suffix-like names.
+    Active or unknown collector loop states without
+    a valid PID are retained. Complete worker PID arrays
+    and token maps are recovered from torn loop records
+    only when their key is an object member; null means
+    no workers. Incomplete collections and partial file
+    reads retain the root. Any live or unproven
+    collector PID that appears after the census is
+    checked before removal. Final rechecks probe every distinct positive
+    numeric token in unchanged collector and supervisor PID files, including
+    tokens after a non-bare first line; new or changed invalid entries remain
+    refusals.
   - The compiled prompt engine now bounds UTF-8 label counting at the NUL
     terminator. Malformed and truncated bytes count once each; valid prompt
     output remains unchanged.

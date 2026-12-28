@@ -423,6 +423,18 @@ sub _transient_url_forbidden_response {
     ];
 }
 
+# _transient_code_token_response()
+# Refuses caller-supplied tokens that carry executable page or Ajax code.
+# Input: none.
+# Output: response array reference with a 403 plain-text refusal.
+sub _transient_code_token_response {
+    return [
+        403,
+        'text/plain; charset=utf-8',
+        "Caller-supplied CODE tokens are disabled. Save the page or handler before running it.\n",
+    ];
+}
+
 # _editor_disabled()
 # Reports whether the web service is running in read-only no-editor mode.
 # Input: none.
@@ -1126,6 +1138,15 @@ sub dispatch_request {
     # a bookmark forward re-dispatched as GET inherits it whole.
     local $self->{_error_shell_request} = $self->{_error_shell_request} || \%args;
 
+    # no_editor is enforced at the execution boundary, before route-specific
+    # handlers can run an Ajax file, stop a singleton, or dispatch an action.
+    # Static, status, skill-page, and saved-page render requests remain readable.
+    my $readonly_route = $path eq '/ajax' || $path =~ m{\A/ajax/}
+      || ( $method eq 'POST' && $path eq '/action' )
+      || ( $method eq 'POST' && $path =~ m{\A/app/.+/action/[^/]+\z} );
+    return $self->_no_editor_shell_or_standing
+      if $readonly_route && $self->_editor_disabled;
+
     if ( $path =~ m{^/app/(.+)$} ) {
         # PATH_INFO stands decoded once already, and validation
         # judges one decode past it. Decoding again here judged a
@@ -1221,6 +1242,12 @@ sub dispatch_request {
         return $self->skill_route_response( skill_name => $1, route => $2, %args );
     }
     return $self->transient_action_response(%args) if $path eq '/action' && $method eq 'POST';
+    my $custom_spec = $self->_skill_dispatcher->resolve_custom_route_path($path);
+    if ( $custom_spec && ( $custom_spec->{kind} || '' ) eq 'ajax'
+        && $self->_editor_disabled )
+    {
+        return $self->_no_editor_shell_or_standing;
+    }
     if ( my $custom_route = $self->_custom_skill_route_response( %args, route_path => $path ) ) {
         return $custom_route;
     }
@@ -1729,7 +1756,19 @@ sub root_response {
         return $self->_page_response( $page, $mode );
     }
 
-    if ( defined $params->{token} && length $params->{token} ) { my $token = $params->{token};
+    my $root_token = defined $params->{token} && length $params->{token}
+      ? $params->{token}
+      : defined $body_params->{token} && length $body_params->{token}
+      ? $body_params->{token}
+      : undef;
+    # The request parser has already decoded one form-encoding layer. A
+    # re-encoded token leaves one percent-escaped layer behind; normalise that
+    # bounded remainder before any transient-page handling.
+    $root_token = uri_unescape($root_token)
+      if defined $root_token && $root_token =~ /%[0-9A-Fa-f]{2}/;
+    if ( defined $root_token ) { my $token = $root_token;
+        my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
+        return _invalid_mode_response() if $bad_mode;
         # Issue 740: the root token road alone shells for a
         # browser, real and garbage tokens byte-identical and
         # the token nowhere in it; the query-instruction and
@@ -1739,16 +1778,30 @@ sub root_response {
               'The owner can switch them on with DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS=1.' )
           : _transient_url_forbidden_response()
           if !_transient_url_tokens_allowed();
+        my $instruction = eval { decode_payload($token) };
+        return _invalid_instruction_response() if !defined $instruction || $instruction eq '';
+        my $candidate = _instruction_page_or_undef($instruction);
+        return _invalid_instruction_response() if !$candidate;
+        my $codes = $candidate->{meta}{codes};
+        return $self->_no_editor_shell_or_standing
+          if $self->_editor_disabled
+          && ref($codes) eq 'ARRAY' && @{$codes};
+        return _transient_code_token_response()
+          if ref($codes) eq 'ARRAY' && @{$codes};
+        my $transient_body = $candidate->{layout}{body};
+        my $has_template = !ref($transient_body) && defined $transient_body
+          && index( $transient_body, '[%' ) >= 0;
+        return $self->_no_editor_shell_or_standing
+          if $has_template && $self->_editor_disabled;
+        return _transient_code_token_response() if $has_template;
+        my $page = $self->{pages}->load_transient_page($token);
         # Issue 658: judged before the page is even loaded, the
         # body beside the query, so an unknown or contradicted
         # mode refuses without executing first, no-editor
         # included; source under no-editor keeps its 403.
-        my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
-        return _invalid_mode_response() if $bad_mode;
         $mode ||= 'edit';
         return $self->_no_editor_shell_or_standing if $self->_editor_disabled && $mode eq 'source';
         $mode = 'render' if $self->_editor_disabled && $mode eq 'edit';
-        my $page = $self->{pages}->load_transient_page($token);
         $page->{meta}{raw_instruction} = $page->canonical_instruction;
         $page = $self->_page_with_runtime_state(
             $page,
@@ -1806,8 +1859,12 @@ sub apps_redirect_response {
 # Output: response array reference.
 sub legacy_ajax_response {
     my ( $self, %args ) = @_;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my %request_params = ( %{$params}, %{$body_params} );
+    return _transient_code_token_response()
+      if ( $request_params{file} // '' ) eq ''
+      && defined $request_params{token} && length $request_params{token};
     return _transient_url_forbidden_response() if !$self->_legacy_ajax_allowed( \%request_params );
     return $self->_legacy_ajax_response(
         params       => \%request_params,
@@ -1822,10 +1879,13 @@ sub legacy_ajax_response {
 # Output: response array reference.
 sub legacy_ajax_file_response {
     my ( $self, %args ) = @_;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my $ajax_file = $args{ajax_file} // '';
     my ( $params, $body_params ) = $self->_request_params(%args);
     my %request_params = ( %{$params}, %{$body_params}, file => $ajax_file );
-    return _transient_url_forbidden_response() if !$self->_legacy_ajax_allowed( \%request_params );
+    my %policy_params = %request_params;
+    delete $policy_params{token};
+    return _transient_url_forbidden_response() if !$self->_legacy_ajax_allowed( \%policy_params );
     return $self->_legacy_ajax_response(
         params       => \%request_params,
         remote_addr  => $args{remote_addr},
@@ -1840,6 +1900,7 @@ sub legacy_ajax_file_response {
 # Output: response array reference.
 sub skill_ajax_file_response {
     my ( $self, %args ) = @_;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my $skill_name = $args{skill_name} // '';
     my $ajax_file  = $args{ajax_file}  // '';
     return [ 400, 'text/plain; charset=utf-8', "Invalid skill name\n" ] if $skill_name eq '';
@@ -1857,7 +1918,9 @@ sub skill_ajax_file_response {
     my $dispatcher = $self->_skill_dispatcher;
     my $skill_spec = $dispatcher->resolve_route_segments( [ grep { $_ ne '' } split m{/+}, $skill_name ] );
     my $skill_layers = $skill_spec ? ( $skill_spec->{skill_layers} || [] ) : [];
-    return _transient_url_forbidden_response() if !$self->_legacy_ajax_allowed( \%request_params );
+    my %policy_params = %request_params;
+    delete $policy_params{token};
+    return _transient_url_forbidden_response() if !$self->_legacy_ajax_allowed( \%policy_params );
     return $self->_legacy_ajax_response(
         params          => \%request_params,
         saved_ajax_path => $saved_ajax_path,
@@ -2184,6 +2247,7 @@ sub skill_static_file_response {
 # Output: response array reference.
 sub transient_action_response {
     my ( $self, %args ) = @_;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $headers = $args{headers} || {};
     my $path = $args{path} || '/action';
@@ -7678,13 +7742,7 @@ sub _legacy_ajax_response {
     my $type  = $params->{type} || 'text';
     my $code;
     my $saved_path = '';
-    if ( defined $params->{token} && length $params->{token} ) { my $token = $params->{token};
-        $code = eval { decode_payload($token) };
-        # Issue 656: never the raw $@, which names the module by
-        # its absolute install path.
-        return [ 400, 'text/plain; charset=utf-8', _ajax_error_bytes($@) ] if $@;
-    }
-    elsif ( ( $args{saved_ajax_path} // '' ) ne '' ) {
+    if ( ( $args{saved_ajax_path} // '' ) ne '' ) {
         $saved_path = $args{saved_ajax_path};
         return [ 404, 'text/plain; charset=utf-8', "Ajax handler not found\n" ] if !-f $saved_path;
     }
@@ -7708,6 +7766,13 @@ sub _legacy_ajax_response {
             File::Spec->catdir( $runtime_root, 'dashboards', 'ajax' ),
             empty_fallback => 0,
           );
+    }
+    elsif ( defined $params->{token} && length $params->{token}
+        && ( $params->{file} // '' ) eq '' ) { my $token = $params->{token};
+        $code = eval { decode_payload($token) };
+        # Issue 656: never the raw $@, which names the module by
+        # its absolute install path.
+        return [ 400, 'text/plain; charset=utf-8', _ajax_error_bytes($@) ] if $@;
     }
     else {
         return [ 400, 'text/plain; charset=utf-8', "missing token\n" ];
@@ -7772,10 +7837,12 @@ sub _ajax_content_type {
 # precedence over file and saved_ajax_path, so a request carrying a token reaches
 # tokenized code execution no matter what file value travels beside it.
 # Input: flat request parameter hash reference.
-# Output: boolean true when no token is present or transient token URLs are enabled.
+# Output: boolean true when no caller token is present, a saved file is selected,
+# or transient token URLs are enabled for the bare token route.
 sub _legacy_ajax_allowed {
     my ( $self, $params ) = @_;
     return 1 if ref($params) ne 'HASH';
+    return 1 if ( $params->{file} // '' ) ne '';
     return 1 if ( $params->{token} // '' ) eq '';
     return _transient_url_tokens_allowed();
 }
@@ -7796,6 +7863,7 @@ sub _legacy_ajax_allowed {
 # per-user ownership tracking is added.
 sub ajax_singleton_stop_response {
     my ( $self, %args ) = @_;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my ($params) = $self->_request_params(%args);
     my $singleton = $self->{runtime}->_normalize_saved_ajax_singleton( $params->{singleton} );
     return [ 500, 'text/plain; charset=utf-8', "Singleton worker did not stop\n" ]

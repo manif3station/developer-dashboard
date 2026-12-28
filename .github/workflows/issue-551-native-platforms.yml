@@ -1,0 +1,123 @@
+name: Issue 551 native platform proof
+
+# Native proof for the System Menu lifecycle pins in Issue 551.
+
+on:
+  pull_request:
+    branches:
+      - revolution
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-551-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-platform-proof:
+    name: ${{ matrix.name }}
+    if: github.event_name != 'pull_request' || github.head_ref == 'test/issue551-menu-isolation'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux AMD64
+            runner: ubuntu-24.04
+            arch: X64
+          - name: Linux ARM64
+            runner: ubuntu-24.04-arm
+            arch: ARM64
+          - name: macOS ARM64
+            runner: macos-15
+            arch: ARM64
+          - name: Windows AMD64
+            runner: windows-2025
+            arch: X64
+
+    steps:
+      - name: Check out Issue 551 branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify native runner architecture
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          if [[ "$RUNNER_ARCH" != "$EXPECTED_ARCH" ]]; then
+            printf 'Expected native runner architecture %s, got %s\n' "$EXPECTED_ARCH" "$RUNNER_ARCH" >&2
+            exit 1
+          fi
+          printf 'Verified native runner architecture: %s\n' "$RUNNER_ARCH"
+
+      - name: Set up threaded Perl 5.40 on Unix
+        if: runner.os != 'Windows'
+        uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
+        with:
+          perl-version: '5.40'
+          multi-thread: true
+
+      - name: Install declared dependencies on Unix
+        if: runner.os != 'Windows'
+        run: cpanm --installdeps --notest .
+
+      - name: Install declared dependencies on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $expatInclude = Join-Path $strawberryRoot 'c\include'
+          $expatLibrary = Join-Path $strawberryRoot 'c\lib'
+          $strawberryBin = Join-Path $strawberryRoot 'c\bin'
+          if (!(Test-Path (Join-Path $expatInclude 'expat.h')) -or !(Test-Path $expatLibrary)) {
+            throw "Strawberry Perl Expat development files missing: $expatInclude / $expatLibrary"
+          }
+          $env:EXPATINCPATH = $expatInclude
+          $env:EXPATLIBPATH = $expatLibrary
+          $env:PATH = "$strawberryBin;$env:PATH"
+          cpanm --verbose --installdeps --notest .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build XS and native targets on Unix
+        if: runner.os != 'Windows'
+        run: |
+          perl Makefile.PL
+          make -j 10
+
+      - name: Build XS and native targets on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $strawberryBin = Join-Path $strawberryRoot 'c\bin'
+          $env:PATH = "$strawberryBin;$env:PATH"
+          $gccPath = (Get-Command gcc).Source
+          if (!$gccPath.StartsWith($strawberryBin, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Expected Strawberry GCC under $strawberryBin, resolved $gccPath"
+          }
+          perl Makefile.PL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gmake -j 10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Report native Perl platform
+        run: perl -V
+
+      - name: Run Issue 551 focused proof
+        if: runner.os != 'Windows'
+        run: >-
+          prove -j 10 -b -lv
+          t/1176-issue551-menu-isolation.t
+          t/1176-issue551-replacement-note-retry.t
+          t/1176-issue551-stop-verdict.t
+
+      - name: Explain Windows focused-proof skip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "Issue 551 focused tests are skipped on Windows because these lifecycle cells use POSIX process control; Windows is checked for native architecture and XS build only." >> $env:GITHUB_STEP_SUMMARY
