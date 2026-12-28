@@ -830,14 +830,18 @@ SKIP: {
         my $tick_second = time();
         $producer->{last_check} = $tick_second - 2;
         Developer::Dashboard::WebSocket::_tick_collectors( {}, $route_state, $producer );
-        my $a_final = alpha_status_in(
+        my $a_final = picture_rows(
             map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_a->{fd} } || [] } );
-        my $b_final = alpha_status_in(
+        my $b_final = picture_rows(
             map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_b->{fd} } || [] } );
-        is( $a_final, $ICON{$recovery},
-            'tab A receives the reverted truth on the next production tick' );
-        is( $b_final, $ICON{$recovery},
-            'tab B converges after the row reverts before the next production tick' );
+        ok( join( ',', sort keys %{$a_final} ) eq 'alpha,beta'
+              && ( $a_final->{alpha}{status} // '' ) eq $ICON{$recovery}
+              && defined $a_final->{beta}{status},
+            'tab A keeps the full collector picture with the reverted alpha status' );
+        ok( join( ',', sort keys %{$b_final} ) eq 'alpha,beta'
+              && ( $b_final->{alpha}{status} // '' ) eq $ICON{$recovery}
+              && defined $b_final->{beta}{status},
+            'tab B keeps the full collector picture with the reverted alpha status' );
         ok( $producer->{last_check} >= $tick_second,
             'the production tick ran after the transient row reverted' );
     }
