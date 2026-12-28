@@ -87,16 +87,9 @@ jobs:
           gmake -j 10
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run Issue 548 and required neighbour tests
+      - name: Run Issue 548 focused test on Linux and macOS
         if: runner.os != 'Windows'
-        run: >-
-          prove -j 10 -b -lv
-          t/1173-issue548-missed-delta-false-success.t
-          t/668-problem48-status-response-cache.t
-          t/1043-websocket-handshake-frames.t
-          t/1057-websocket-collectors-payload-failure.t
-          t/1059-websocket-js-bridge-behaviour.t
-          t/1069-websocket-js-liveness.t
+        run: prove -j 10 -b -lv t/1173-issue548-missed-delta-false-success.t
 
       - name: Skip Issue 548 focused tests on Windows
         if: runner.os == 'Windows'

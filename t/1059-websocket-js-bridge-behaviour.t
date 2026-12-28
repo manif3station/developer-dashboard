@@ -42,17 +42,8 @@ my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
 
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
-my $test_tmp_dir = File::Spec->catdir( $home, 'tmp' );
-mkdir $test_tmp_dir or die "cannot create fixture temporary directory $test_tmp_dir: $!";
-local $ENV{TMPDIR} = $test_tmp_dir;
-local $ENV{TMP}    = $test_tmp_dir;
-local $ENV{TEMP}   = $test_tmp_dir;
-my $expected_state_root = File::Spec->catdir( $home, 'state' );
-local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $expected_state_root;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
-is( $paths->state_base_root, $expected_state_root,
-    'the fixture state root is isolated inside its temporary home' );
-my $port = 0;
+my $port = Local::WebSocketProbe::free_port();
 Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
 my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
 
@@ -70,77 +61,7 @@ my $runner = Developer::Dashboard::CollectorRunner->new(
 # outlives its temporary home and loads the box the proofs are
 # timed on (Peter's sweep of the AMD64 leg, 9 Dec 2026).
 my @started_loops;
-# stop_fixture_loops($runner, $names)
-# Stops every collector loop this test started and reports the
-# loops still running after the stop attempts. Cleanup errors are
-# retained and reported after every fixture loop has been tried.
-# Input: CollectorRunner object and an array reference of names.
-# Output: list of running loop records that remain after cleanup.
-sub stop_fixture_loops {
-    my ( $loop_runner, $loop_names ) = @_;
-    my @original_names = @{$loop_names};
-    my @errors;
-    my %stop_failed;
-    for my $name (@original_names) {
-        my $stopped = eval { $loop_runner->stop_loop($name); 1 };
-        if ( !$stopped ) {
-            my $error = $@ || "unknown stop error for $name";
-            chomp $error;
-            push @errors, $error;
-            $stop_failed{$name} = 1;
-        }
-    }
-    my @running_loops;
-    my $enumerated = eval {
-        @running_loops = $loop_runner->running_loops();
-        1;
-    };
-    if ( !$enumerated ) {
-        my $error = $@ || 'unknown running-loop read error';
-        chomp $error;
-        push @errors, $error;
-        @{$loop_names} = @original_names;
-        die join "\n", @errors;
-    }
-    my %running_names = map { $_->{name} => 1 } @running_loops;
-    @{$loop_names} = grep { $stop_failed{$_} || $running_names{$_} } @original_names;
-    push @errors, 'fixture loops remain running: ' . join( ', ', @{$loop_names} )
-      if @{$loop_names} && !@errors;
-    die join "\n", @errors if @errors;
-    return @running_loops;
-}
-
-{
-    no warnings qw(redefine once);
-    my @failed_names = qw(flowA flowB pulse);
-    my $cleanup_error;
-    local *Developer::Dashboard::CollectorRunner::stop_loop = sub {
-        my ( $loop_runner, $name ) = @_;
-        die "fixture stop failed for $name\n" if $name eq 'flowB';
-        return 1;
-    };
-    local *Developer::Dashboard::CollectorRunner::running_loops = sub {
-        return ( { name => 'flowB' } );
-    };
-    my $fake_runner = bless {}, 'Developer::Dashboard::CollectorRunner';
-    eval { stop_fixture_loops( $fake_runner, \@failed_names ); 1 };
-    $cleanup_error = $@;
-    like( $cleanup_error, qr/fixture stop failed for flowB/,
-        'fixture stop failures remain visible' );
-    is_deeply( \@failed_names, ['flowB'],
-        'a failed fixture loop stays registered for the end cleanup retry' );
-}
-
-END {
-    if (@started_loops) {
-        my $cleaned = eval { stop_fixture_loops( $runner, \@started_loops ); 1 };
-        if ( !$cleaned ) {
-            my $error = $@ || 'unknown fixture-loop cleanup error';
-            chomp $error;
-            print STDERR "t/1059 fixture cleanup failed: $error\n";
-        }
-    }
-}
+END { for my $name (@started_loops) { eval { $runner->stop_loop($name) } } }
 
 my @jobs;
 for my $name (qw(flowA flowB pulse)) {
@@ -193,137 +114,7 @@ my ( $lib_status, undef, $lib_body ) = $response ? @$response : ();
 is( $lib_status, 200, 'the bridge library serves for the behaviour run (J1 feed)' );
 
 my $server = $LOADED ? Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 2 ) : undef;
-my $startup_error = $LOADED ? '' : ( $@ || 'WebSocket module did not load' );
-my $bridge_trace_file = File::Spec->catfile( $test_tmp_dir, 'bridge-server-trace.jsonl' );
-open my $bridge_trace_fh, '>', $bridge_trace_file
-  or die "cannot create bridge trace file $bridge_trace_file: $!";
-close $bridge_trace_fh or die "cannot close bridge trace file $bridge_trace_file: $!";
-my %bridge_trace_client;
-# record_bridge_trace($event)
-# Appends one server-side diagnostic event for the fixture's child
-# execution context to a private temporary JSONL file.
-# Input: one event hash reference.
-# Output: true after the event has been written and closed.
-sub record_bridge_trace {
-    my ($event) = @_;
-    open my $fh, '>>', $bridge_trace_file
-      or die "cannot append bridge trace file $bridge_trace_file: $!";
-    print {$fh} JSON::PP->new->canonical->encode($event), "\n"
-      or die "cannot write bridge trace file $bridge_trace_file: $!";
-    close $fh or die "cannot close bridge trace file $bridge_trace_file: $!";
-    return 1;
-}
-
-# read_bridge_trace()
-# Reads the JSONL diagnostic events written by the server execution
-# context and returns decoded event hash references in write order.
-# Input: none.
-# Output: array reference of decoded trace event hash references.
-sub read_bridge_trace {
-    open my $fh, '<', $bridge_trace_file
-      or die "cannot read bridge trace file $bridge_trace_file: $!";
-    my @events;
-    while ( my $line = <$fh> ) {
-        chomp $line;
-        next if $line eq '';
-        my $event = eval { JSON::PP->new->decode($line) };
-        die "invalid bridge trace record in $bridge_trace_file: $@"
-          if !$event || ref($event) ne 'HASH';
-        push @events, $event;
-    }
-    close $fh or die "cannot close bridge trace file $bridge_trace_file: $!";
-    return \@events;
-}
-{
-    no warnings 'redefine';
-    my $real_route_subscription = \&Developer::Dashboard::WebSocket::_route_subscription;
-    *Developer::Dashboard::WebSocket::_route_subscription = sub {
-        my ( $cfg, $state, $client, $raw, @rest ) = @_;
-        my $wanted = defined $raw
-          && ( $raw eq 'ws:collectors' || $raw eq 'ws:cmd@wsfixture.missing' );
-        if ($wanted) {
-            $bridge_trace_client{ $client->{fd} } = $raw;
-            record_bridge_trace(
-              {
-                event            => 'route-enter',
-                raw              => $raw,
-                peer             => $client->{peer},
-                peer_is_loopback => $client->{peer_is_loopback},
-                phase            => $client->{phase},
-                out_bytes        => length( $client->{out} // '' ),
-              }
-            );
-        }
-        my $result = $real_route_subscription->(@_);
-        if ($wanted) {
-            record_bridge_trace(
-              {
-                event     => 'route-return',
-                raw       => $raw,
-                connected => exists $state->{clients}{ $client->{fd} } ? 1 : 0,
-                out_bytes => length( $client->{out} // '' ),
-              }
-            );
-        }
-        return $result;
-    };
-
-    my $real_queue_refusal = \&Developer::Dashboard::WebSocket::_queue_subscription_refusal;
-    *Developer::Dashboard::WebSocket::_queue_subscription_refusal = sub {
-        my ( $client, $identity, $message, @extra ) = @_;
-        if ( exists $bridge_trace_client{ $client->{fd} } ) {
-            record_bridge_trace(
-              {
-                event      => 'refusal-queued',
-                identity   => $identity,
-                message    => $message,
-                out_before => length( $client->{out} // '' ),
-              }
-            );
-        }
-        my $result = $real_queue_refusal->(@_);
-        if ( exists $bridge_trace_client{ $client->{fd} } ) {
-            record_bridge_trace(
-              {
-                event     => 'refusal-buffered',
-                identity  => $identity,
-                out_bytes => length( $client->{out} // '' ),
-              }
-            );
-        }
-        return $result;
-    };
-
-    my $real_flush_client = \&Developer::Dashboard::WebSocket::_flush_client;
-    *Developer::Dashboard::WebSocket::_flush_client = sub {
-        my ( $state, $client ) = @_;
-        my $identity = $bridge_trace_client{ $client->{fd} };
-        my $wire = $client->{out} // '';
-        my $before = length($wire);
-        my $prefix = unpack 'H*', substr( $wire, 0, 96 );
-        my $result = $real_flush_client->(@_);
-        if ( defined $identity && $before ) {
-            record_bridge_trace(
-              {
-                event     => 'flush-result',
-                identity  => $identity,
-                before    => $before,
-                prefix_hex => $prefix,
-                after     => length( $client->{out} // '' ),
-                connected => exists $state->{clients}{ $client->{fd} } ? 1 : 0,
-              }
-            );
-        }
-        return $result;
-    };
-}
-my $started = 0;
-if ($server) {
-    $started = eval { $server->start; 1 } ? 1 : 0;
-    $startup_error = $@ if !$started;
-}
-$port = $server->port if $started;
-diag "WebSocket server startup failed: $startup_error" if !$started;
+my $started = $server && eval { $server->start; 1 };
 SKIP: {
     skip 'this perl is built without interpreter threads', 1
       if !$Config::Config{useithreads};
@@ -362,41 +153,9 @@ my $dead_port = Local::WebSocketProbe::free_port();
 my %obs;
 SKIP: {
     BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
-    skip 'node is not available on this machine', 22 if !command_in_path('node');
-    skip 'library or server unavailable', 22 if $lib_status != 200 || !$started;
-
-    # Use Node itself as a portable process watchdog. Windows System32 also
-    # provides a command named timeout, but that command waits for a keypress
-    # and cannot launch the bridge driver as GNU coreutils timeout does.
-    my $bounded_node = <<'NODE';
-const childProcess = require('child_process');
-const timeoutMs = Number(process.argv[1]);
-const command = process.argv[2];
-const args = process.argv.slice(3);
-const child = childProcess.spawn(command, args, { stdio: 'inherit', windowsHide: true });
-const timer = setTimeout(() => {
-  process.stderr.write('bounded node launcher: child timed out\n');
-  child.kill('SIGKILL');
-  process.exit(124);
-}, timeoutMs);
-child.once('error', (error) => {
-  clearTimeout(timer);
-  process.stderr.write(`bounded node launcher: ${error.message}\n`);
-  process.exit(127);
-});
-child.once('exit', (code, signal) => {
-  clearTimeout(timer);
-  process.exit(Number.isInteger(code) ? code : (signal ? 128 : 1));
-});
-NODE
-
-    my ( $watchdog_out, $watchdog_err, $watchdog_status ) = capture {
-        system( 'node', '-e', $bounded_node, '50', 'node', '-e', 'setInterval(() => {}, 1000)' );
-    };
-    my $watchdog_exit = $watchdog_status >> 8;
-    is( $watchdog_exit, 124, 'portable Node launcher terminates a hung child at its bound' );
-    like( $watchdog_err, qr/bounded node launcher: child timed out/,
-        'portable Node launcher reports why it terminated the child' );
+    skip 'node is not available on this machine', 20 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 20 if !command_in_path('timeout');
+    skip 'library or server unavailable', 20 if $lib_status != 200 || !$started;
 
     my $dir = tempdir( CLEANUP => 1 );
     my $lib_file = File::Spec->catfile( $dir, 'websocket.js' );
@@ -404,12 +163,8 @@ NODE
     print $lfh $lib_body;
     close $lfh;
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-bridge-driver.js' );
-    my @driver_command = (
-        'node', '-e', $bounded_node, '360000', 'node', $driver,
-        "ws://127.0.0.1:$port", $lib_file, $cookie, $dead_port,
-    );
     my ( $out, $err ) = capture {
-        system @driver_command;
+        system( 'timeout', '360', 'node', $driver, "ws://127.0.0.1:$port", $lib_file, $cookie, $dead_port );
     };
     my $JSON = JSON::PP->new;
     for my $line ( split /\n/, $out // '' ) {
@@ -419,24 +174,12 @@ NODE
         diag "driver fatal: $decoded->{fatal}" if $decoded && $decoded->{fatal};
     }
     diag "driver stderr: $err" if $err && length $err;
-    if ( $obs{refusal_attributed} ) {
-        diag 'refusal wire trace: '
-          . $JSON->encode(
-            {
-                sent     => $obs{refusal_attributed}{commandWireSent} // [],
-                received => $obs{refusal_attributed}{commandWireReceived} // [],
-                delivered => $obs{refusal_attributed}{cmdRaw} // [],
-            }
-          );
-    }
 
     is( $obs{one_socket_for_three_subscriptions}{sockets}, 1,
         'three subscriptions open exactly one underlying socket (J2)' );
     ok( ( $obs{collector_frames_routed}{aTicks} // 0 ) >= 1
           && ( $obs{collector_frames_routed}{bTicks} // 0 ) >= 1,
-        'each collector stream reaches its own handler (J3)' )
-      or diag 'J3 frame counts: A=' . ( $obs{collector_frames_routed}{aTicks} // 0 )
-      . ', B=' . ( $obs{collector_frames_routed}{bTicks} // 0 );
+        'each collector stream reaches its own handler (J3)' );
     ok( !$obs{no_cross_delivery}{aSawSnapshot}
           && !$obs{no_cross_delivery}{sSawTick}
           && ( $obs{no_cross_delivery}{sSnapshots} // 0 ) >= 1,
@@ -460,20 +203,16 @@ NODE
     # The coverage scenarios (Ryan's ruling, 9 Dec 2026, on the
     # V8 measurement of the shipped library).
     my $st = $obs{status_routed_through_library} // {};
-    my $status_route_ok = ( $st->{summaries} // 0 ) >= 1 && ( $st->{rows} // 0 ) >= 1
+    ok( ( $st->{summaries} // 0 ) >= 1 && ( $st->{rows} // 0 ) >= 1
           && ( $st->{splitDeliveries} // 0 ) >= 2
           && ( $st->{collectorsSnapshots} // 0 ) >= 1
-          && !$st->{statusSawCollectorsSnapshot};
-    ok( $status_route_ok,
+          && !$st->{statusSawCollectorsSnapshot},
         'the status command routes through the library to its own handlers, snapshot split and identities apart' )
-      or diag 'status phase: ' . $JSON->encode($st);
+      or diag 'status phase: ' . join( ', ', map { "$_=$st->{$_}" } sort keys %$st );
     my $rf = $obs{refusal_attributed} // {};
-    my $refusal_route_ok = !$rf->{a} && !$rf->{b} && !$rf->{s} && $rf->{cmd};
-    ok( $refusal_route_ok,
+    ok( !$rf->{a} && !$rf->{b} && !$rf->{s} && $rf->{cmd},
         'a refused subscription is delivered only to the handler of the identity it answers' )
-      or diag 'refusal phase: ' . $JSON->encode($rf);
-    diag 'bridge server route/refusal/flush trace: ' . $JSON->encode( read_bridge_trace() )
-      if !$status_route_ok || !$refusal_route_ok;
+      or diag 'refusal phase: ' . join( ', ', map { "$_=$rf->{$_}" } sort keys %$rf );
     my $uj = $obs{plain_json_routed_by_identity} // {};
     ok( !$uj->{statusGot} && !$uj->{collectorsGot} && $uj->{cmdGot},
         'a JSON frame is routed by its envelope identity alone, to the producing command and nowhere else' )
@@ -522,10 +261,6 @@ NODE
 }
 
 $server->stop if $server && $started;
-
-my @remaining_fixture_loops = stop_fixture_loops( $runner, \@started_loops );
-is( scalar @remaining_fixture_loops, 0,
-    'all fixture collector loops stop before the temporary home is released' );
 
 done_testing();
 

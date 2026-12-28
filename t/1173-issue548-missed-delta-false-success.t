@@ -213,7 +213,14 @@ my @jobs = map {
 } qw(alpha beta);
 $config->save_global( { %{ $config->load_global }, collectors => \@jobs } );
 Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
-Developer::Dashboard::Collector->new( paths => $paths )->write_job($_) for @jobs;
+my $collector_store = Developer::Dashboard::Collector->new( paths => $paths );
+$collector_store->write_job( $_->{name}, $_ ) for @jobs;
+my $stored_alpha = $collector_store->read_job('alpha');
+is_deeply(
+    $stored_alpha ? [ $stored_alpha->{name}, $stored_alpha->{indicator}{name} ] : [],
+    [ 'alpha', 'alpha' ],
+    'collector jobs are persisted under their names before the WebSocket proof',
+);
 
 # The empty-payload flag, installed before the serving routine
 # starts so its interpreter carries the wrapper.
@@ -1726,6 +1733,38 @@ $config->save_global( { %{ $config->load_global }, collectors => \@jobs } );
         ok( !defined $producer->{pid}, 'the producer pid clears after the closing broadcast succeeds' );
     }
 }
+
+# An empty builder result is not authoritative while a visible collector
+# remains configured, even when no baseline rows have reached the producer.
+{
+    my @empty_broadcasts;
+    my $empty_state = {};
+    my $empty_producer = {
+        kind          => 'collectors',
+        last_check    => Time::HiRes::time() - 2,
+        last_rows     => {},
+        last_order    => [],
+        last_payload  => undef,
+        owed_snapshot => 1,
+        subscribers   => { test => {} },
+    };
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::WebSocket::_status_payload = sub {
+            return { hash => {}, array => [] };
+        };
+        local *Developer::Dashboard::WebSocket::_collectors_visible_configured = sub { return 1 };
+        local *Developer::Dashboard::WebSocket::_broadcast = sub {
+            push @empty_broadcasts, [@_];
+            return;
+        };
+        Developer::Dashboard::WebSocket::_tick_collectors( {}, $empty_state, $empty_producer );
+    }
+    is( scalar @empty_broadcasts, 0,
+        'an empty payload with an empty baseline does not broadcast while a collector is visible' );
+    ok( $empty_producer->{owed_snapshot},
+        'an empty payload with an empty baseline leaves the full snapshot owed' );
+}
 done_testing();
 
 __END__
@@ -1771,7 +1810,10 @@ its exact closing envelope is passed to the JavaScript driver, which must
 reject it as an unread-status error without inventing a code or signal. The
 malformed-config status pin keeps canonical priority order. A failed
 closing-frame broadcast retains the producer pid so a later tick can retry;
-the pid clears only after the retry succeeds.
+the pid clears only after the retry succeeds. A configured collector's
+empty builder payload is rejected even before the producer has a baseline,
+leaving a full snapshot owed; fixture jobs are also read back under their
+own names before the WebSocket proof begins.
 
 =head1 WHY IT EXISTS
 
