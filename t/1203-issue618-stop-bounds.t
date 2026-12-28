@@ -1772,6 +1772,9 @@ my $result = eval {
         open my $cfh, '<', $childfile
           or die "leader staging wrote no child file: $!";
         my $child = <$cfh>; close $cfh; $child =~ s/\D//g;
+        my $child_start = $child
+          ? Developer::Dashboard::PageRuntime::_saved_ajax_start_token($child)
+          : undef;
         if ( $shape eq 'gone' ) {
             # The spawned child exits after its own perl
             # startup, so the staging wait covers a cold
@@ -1842,7 +1845,7 @@ my $result = eval {
         my $v = eval { $rt->stop_web };
         my $died = $@; push @warnings, $died if $died;
         my $child_alive = ( $child && kill( 0, $child ) ) ? 1 : 0;
-        _cleanup_owned_child($child) if $child;
+        _cleanup_captured_process( $child, $child_start ) if $child;
         sprintf '%s/%d/%d/%d/%d',
           $died ? 'die' : !defined $v ? 'undef' : $v,
           -f $record ? 1 : 0, $cleaned, $child_alive, $premise }
@@ -2626,6 +2629,23 @@ if (@polls618) {
 _mark618('after-cell');
 _finish618( $t0, $result, $err, \@warnings );
 PERL
+
+# Stop an owned child driver and wait for its reap. The input
+# is the PID returned by open3; the output reports whether this
+# process sent the terminating signal.
+sub _cleanup_owned_child {
+    my ($pid) = @_;
+    return 0 if !defined $pid || $pid !~ /\A\d+\z/ || $pid < 1;
+    local $?;
+    my $wait = waitpid( $pid, WNOHANG );
+    return 0 if $wait != 0;
+    my $sent = kill 9, $pid;
+    waitpid( $pid, 0 );
+    return $sent ? 1 : 0;
+}
+
+ok( __PACKAGE__->can('_cleanup_owned_child'),
+    'outer test process has its own owned-child cleanup helper' );
 
 my @drivers;
 END {
