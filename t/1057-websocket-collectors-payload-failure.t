@@ -37,7 +37,7 @@ my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
-my $port = Local::WebSocketProbe::free_port();
+my $port = 0;
 
 my $job = {
     name      => 'indrun',
@@ -53,10 +53,13 @@ $collector_store->write_job($job);
 
 my $server = $LOADED ? Developer::Dashboard::WebSocket->new( paths => $paths ) : undef;
 my $started = $server && eval { $server->start; 1 };
+my $start_error = $@ if !$started;
+$port = $server->port if $started;
 SKIP: {
     skip 'this perl is built without interpreter threads', 1
       if !$Config::Config{useithreads};
-    ok( $started, 'the WebSocket server starts' );
+    ok( $started, 'the WebSocket server starts' )
+      or diag 'WebSocket server startup error: ' . ( $start_error || 'no exception was reported' );
 }
 
 my $JSON = JSON::PP->new;
@@ -94,7 +97,7 @@ sub write_file {
 }
 
 SKIP: {
-    skip 'server did not start', 5 if !$started;
+    skip 'server did not start', 6 if !$started;
 
     # Control: with the builder healthy, a subscription is answered
     # with the snapshot.
@@ -102,6 +105,7 @@ SKIP: {
     Local::WebSocketProbe::ws_send_text( $one, 'ws:collectors' );
     my $snapshot = read_snapshot( $one, 8 );
     ok( $snapshot, 'control: a healthy builder answers with the snapshot' );
+    my $control_snapshot = $snapshot ? $JSON->decode( $JSON->encode($snapshot) ) : undef;
     close $one;
 
     # Break the builder: corrupt indrun's indicator record wherever
@@ -112,6 +116,9 @@ SKIP: {
       or diag 'roots: ' . join( ', ', $paths->indicators_roots );
     my %original = map { $_ => slurp($_) } @record_files;
     write_file( $_, "this is not json\n" ) for @record_files;
+    my $all_records_malformed = !grep { ( slurp($_) // '' ) ne "this is not json\n" } @record_files;
+    ok( $all_records_malformed,
+        'every existing indicator record is malformed before the failure probe' );
 
     # A fresh subscription gets the last valid snapshot while the
     # builder is broken - and the failure must not be silent: a
@@ -122,7 +129,7 @@ SKIP: {
         Local::WebSocketProbe::ws_send_text( $two, 'ws:collectors' );
         $cached_snapshot = read_snapshot( $two, 8 );
     };
-    is_deeply( $cached_snapshot, $snapshot,
+    is_deeply( $cached_snapshot, $control_snapshot,
         'with the builder broken, the last valid snapshot is sent' );
     like( $captured, qr/status payload|indicator|websocket/i,
         'a warning naming the failure is emitted while the builder is broken' )
@@ -134,17 +141,53 @@ SKIP: {
     $job->{indicator}{alias} = 'recovered';
     $config->save_global( { %{ $config->load_global }, collectors => [$job] } );
     $collector_store->write_job($job);
-    Time::HiRes::sleep(1.5);
     my ( $three, undef ) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $three, 'ws:collectors' );
-    my $recovered = read_snapshot( $three, 8 );
-    ok( $recovered, 'with the record restored, the snapshot flows again' );
+    my $recovered;
+    my $recovery_deadline = time() + 8;
+    while ( time() < $recovery_deadline ) {
+        my $candidate = read_snapshot( $three, 1 );
+        if ( $candidate && ( $candidate->{hash}{indrun}{alias} // '' ) eq 'recovered' ) {
+            $recovered = $candidate;
+            last;
+        }
+    }
+    ok( $recovered, 'with the record restored, a fresh snapshot arrives before the deadline' );
     is( $recovered ? $recovered->{hash}{indrun}{alias} : undef, 'recovered',
         'the recovery snapshot contains the new configured value, not the cached snapshot' );
     close $three;
 }
 
 $server->stop if $server && $started;
+
+# An empty payload is not authoritative while a visible collector is
+# configured, even when the shared baseline is empty. A waiting full
+# snapshot must remain owed until the builder supplies truthful rows.
+my @collector_broadcasts;
+my $empty_state = {};
+my $empty_producer = {
+    kind          => 'collectors',
+    last_check    => time() - 1,
+    last_rows     => {},
+    last_order    => [],
+    last_payload  => undef,
+    owed_snapshot => 1,
+    subscribers   => { test => {} },
+};
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::WebSocket::_status_payload = sub { return { hash => {}, array => [] } };
+    local *Developer::Dashboard::WebSocket::_collectors_visible_configured = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_broadcast = sub {
+        push @collector_broadcasts, [@_];
+        return;
+    };
+    Developer::Dashboard::WebSocket::_tick_collectors( {}, $empty_state, $empty_producer );
+}
+is( scalar @collector_broadcasts, 0,
+    'an empty payload does not broadcast while a visible collector is configured' );
+ok( $empty_producer->{owed_snapshot},
+    'an empty payload with an empty baseline leaves the full snapshot owed' );
 
 done_testing();
 
@@ -156,11 +199,13 @@ t/1057-websocket-collectors-payload-failure.t - a throwing status payload builde
 
 =head1 PURPOSE
 
-Pins the fix shape for the PR 203 Q finding on the ws:collectors
-snapshot path: when the /system/status payload builder throws, the
-WebSocket module emits a warning naming the failure and sends the
-last valid snapshot when one is available; when the builder recovers,
-snapshots flow again.
+Pins the ws:collectors snapshot failure and recovery contract. When
+the /system/status payload builder throws, the WebSocket module emits
+a warning naming the failure and sends the last valid snapshot when
+one is available; when the builder recovers, snapshots flow again.
+An empty builder payload while a visible collector is configured is
+not authoritative even with an empty baseline: it must not broadcast
+an empty snapshot or pay a pending full-snapshot debt.
 
 =head1 WHY IT EXISTS
 
@@ -170,12 +215,15 @@ page blank with nothing in any log - the worst failure shape this
 feature can have. This file breaks the builder for real, by
 corrupting the fixture collector's indicator record so the sync's
 decode throws, and proves the failure is loud and the recovery is
-clean.
+clean. Its focused producer pin covers the empty-baseline case where
+an empty payload cannot safely clear a subscriber's outstanding
+snapshot debt.
 
 =head1 WHEN TO USE
 
 Run when changing the ws:collectors producer, its payload builder
-call, or its error handling in the WebSocket module.
+call, its error handling, or its empty-payload baseline guard in the
+WebSocket module.
 
 =head1 HOW TO USE
 
@@ -185,20 +233,25 @@ and captures the server process's stderr around the broken window.
 
 =head1 WHAT USES IT
 
-The item 82 TDD branch; Robin's fix for the silent snapshot failure
-is verified against it.
+The Issue 548 test branch verifies the status snapshot failure,
+recovery, and empty-payload guard against it.
 
 =head1 EXAMPLES
 
 With indrun's status.json replaced by non-JSON text, a fresh
 ws:collectors subscription receives the last valid snapshot, and the
 captured stderr carries a warning about the status payload failure;
-restoring the file restores fresh snapshots.
+restoring the file restores fresh snapshots. With an empty baseline,
+a configured visible collector, and a full snapshot still owed, the
+producer emits no empty broadcast and keeps the debt pending.
 
 =head1 EXPECTED STATE
 
 When a valid snapshot has already been cached, a broken builder
 still emits its warning and the new subscriber receives that last
 valid snapshot; a restored builder supplies fresh snapshots again.
+An empty payload with a configured visible collector does not
+broadcast when the baseline is empty and does not clear the owed
+snapshot state.
 
 =cut

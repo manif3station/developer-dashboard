@@ -3765,18 +3765,16 @@ sub _tick_collectors {
     my $payload = _status_payload($state) or return;
     my $rows = _payload_rows($payload);
     my $order = _payload_order($payload);
-    # Issue 548: an empty payload while tabs hold real rows is
-    # a wipe only when collectors still stand configured. The
-    # builder returning empty then (its no-store shape) must
-    # send nothing and leave the baseline standing, so the
-    # next real move still diffs and converges. When no
+    # Issue 548: an empty payload while a visible collector
+    # still stands configured is never authoritative, even
+    # when the shared baseline is empty. The builder returning
+    # empty then (its no-store shape) must send nothing and
+    # leave any owed full snapshot standing, so the next real
+    # payload still converges. When no
     # indicator collector is configured the empty state is
     # the truth - all deleted - and it goes out below like
     # any set change.
-    return
-      if !keys %{$rows}
-      && keys %{ $producer->{last_rows} }
-      && _collectors_visible_configured($state);
+    return if !keys %{$rows} && _collectors_visible_configured($state);
     # Past the guard the payload is truthful, empty only
     # when all are deleted: it is the snapshot a tab
     # subscribing inside a later empty window is sent.

@@ -298,7 +298,9 @@ sub read_bridge_trace {
     *Developer::Dashboard::WebSocket::_flush_client = sub {
         my ( $state, $client ) = @_;
         my $identity = $bridge_trace_client{ $client->{fd} };
-        my $before = length( $client->{out} // '' );
+        my $wire = $client->{out} // '';
+        my $before = length($wire);
+        my $prefix = unpack 'H*', substr( $wire, 0, 96 );
         my $result = $real_flush_client->(@_);
         if ( defined $identity && $before ) {
             record_bridge_trace(
@@ -306,6 +308,7 @@ sub read_bridge_trace {
                 event     => 'flush-result',
                 identity  => $identity,
                 before    => $before,
+                prefix_hex => $prefix,
                 after     => length( $client->{out} // '' ),
                 connected => exists $state->{clients}{ $client->{fd} } ? 1 : 0,
               }

@@ -1674,6 +1674,58 @@ for my $name (qw(issue548-unmanaged-empty-live issue548-stale-managed)) {
       or die "cannot remove issue548 test indicator '$name': $!";
 }
 $config->save_global( { %{ $config->load_global }, collectors => \@jobs } );
+
+# A closing frame must land before the producer pid is cleared. If
+# broadcasting the close fails, the next command tick must retry it.
+{
+    my $exit_seen_at = Time::HiRes::time() - 3;
+    my $producer = {
+        pid             => 424242,
+        command         => 'ws548.closing-retry',
+        identity        => 'ws:cmd@ws548.closing-retry',
+        offset          => 0,
+        in_queue        => '',
+        partial         => '',
+        exit_seen_at    => $exit_seen_at,
+        output_moved_at => $exit_seen_at,
+    };
+    my $state = { dirty => 0 };
+    my $broadcasts = 0;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::WebSocket::process_exited = sub { return 1 };
+        local *Developer::Dashboard::WebSocket::_poll_tail = sub { return };
+        local *Developer::Dashboard::WebSocket::_capture_command_status = sub {
+            return { exit_code => 0, signal => undef };
+        };
+        local *Developer::Dashboard::WebSocket::_broadcast = sub {
+            $broadcasts++;
+            die "closing broadcast failed\n" if $broadcasts == 1;
+            return;
+        };
+        local *Developer::Dashboard::WebSocket::_collect_ended_producer = sub { return };
+        local *Developer::Dashboard::WebSocket::_detach_all = sub { return };
+        local *Developer::Dashboard::WebSocket::_close_producer_files = sub { return };
+        local *Developer::Dashboard::WebSocket::_forget_producer = sub { return };
+        my $first_finished = eval {
+            Developer::Dashboard::WebSocket::_tick_command( { idle_seconds => 2 }, $state, $producer );
+            1;
+        };
+        my $first_error = $@;
+        ok( !$first_finished && $first_error =~ /closing broadcast failed/,
+            'a failed closing broadcast remains visible to the command guard' );
+        is( $producer->{pid}, 424242,
+            'the producer pid remains available after a failed closing broadcast' );
+        my $retry_finished = eval {
+            Developer::Dashboard::WebSocket::_tick_command( { idle_seconds => 2 }, $state, $producer );
+            1;
+        };
+        ok( $retry_finished, 'the next command tick retries and completes the closing broadcast' )
+          or diag $@;
+        is( $broadcasts, 2, 'the closing frame is attempted again on the next tick' );
+        ok( !defined $producer->{pid}, 'the producer pid clears after the closing broadcast succeeds' );
+    }
+}
 done_testing();
 
 __END__
@@ -1717,7 +1769,9 @@ fast-child pin checks that native spawn retains its process handle before
 resume. A throwing native exit-status read is driven through the command tick;
 its exact closing envelope is passed to the JavaScript driver, which must
 reject it as an unread-status error without inventing a code or signal. The
-malformed-config status pin keeps canonical priority order.
+malformed-config status pin keeps canonical priority order. A failed
+closing-frame broadcast retains the producer pid so a later tick can retry;
+the pid clears only after the retry succeeds.
 
 =head1 WHY IT EXISTS
 
