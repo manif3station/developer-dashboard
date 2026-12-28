@@ -122,10 +122,12 @@ sub dashboard_lib_roots {
 # perl5lib_list(%args)
 # Builds one ordered PERL5LIB search path that keeps dashboard libraries and
 # Perl core directories ahead of inherited user-local paths while preserving
-# any extra runtime-specific library roots.
+# explicit runtime-prepend and extra library roots.
 # Input: optional env hash reference, optional existing path list array
 # reference, optional extra path list array reference, and optional dashboard
-# lib path string.
+# lib path string. The environment may set
+# DEVELOPER_DASHBOARD_PERL5LIB_PREPEND to a path-separated list of libraries
+# that must precede build and core XS directories.
 # Output: ordered list of PERL5LIB directory paths.
 sub perl5lib_list {
     my ( $class, %args ) = @_;
@@ -136,6 +138,8 @@ sub perl5lib_list {
     my @existing = ref( $args{existing} ) eq 'ARRAY'
       ? @{ $args{existing} }
       : grep { $_ ne '' } split /\Q$path_sep\E/, ( $env->{PERL5LIB} || '' );
+    my @environment_prepend = grep { $_ ne '' }
+      split /\Q$path_sep\E/, ( $env->{DEVELOPER_DASHBOARD_PERL5LIB_PREPEND} || '' );
 
     # A source checkout's native build must win over an installed copy of the
     # same XS extension. Installed distributions have no sibling blib tree, so
@@ -173,6 +177,7 @@ sub perl5lib_list {
               ? $class->dashboard_lib_roots( $args{dashboard_lib} )
               : ()
         ),
+        @environment_prepend,
         @build_arch,
         @{ $args{extra} || [] },
         $class->core_inc_paths,
@@ -348,11 +353,14 @@ active interpreter.
 =head2 perl5lib_list
 
 Builds the ordered list of C<PERL5LIB> paths using the dashboard lib path,
-the checkout's C<blib/arch> directory when its native extension has been built,
-runtime-specific extra paths, the active interpreter's core directories, the
-checkout's C<local/lib/perl5> dependency library when present, and the
-inherited environment. The built checkout extension precedes installed
-Perl libraries so its XS symbols remain paired with the source modules.
+optional C<DEVELOPER_DASHBOARD_PERL5LIB_PREPEND> paths, the checkout's
+C<blib/arch> directory when its native extension has been built, runtime-
+specific extra paths, the active interpreter's core directories, the checkout's
+C<local/lib/perl5> dependency library when present, and the inherited
+environment. Explicit prepend paths can keep a staged module and its native XS
+bootstrap together ahead of older copies. Without that override, the built
+checkout extension precedes installed Perl libraries so its XS symbols remain
+paired with the source modules.
 
 =head2 perl5lib_env
 

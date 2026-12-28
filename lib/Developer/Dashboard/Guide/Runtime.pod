@@ -154,7 +154,10 @@ C<d2 serve --ssl> enables HTTPS in the web service, whose PSGI backend is the da
 certificate and key, keeps that certificate on a browser-correct SAN profile
 covering localhost, loopback IPs, the concrete non-wildcard bind host, and any
 configured C<web.ssl_subject_alt_names>, regenerates older dashboard certs when
-they are stale, redirects non-HTTPS requests to the matching C<https://...>
+they are stale - an existing pair outside its validity window excepted: an
+expired or not yet valid certificate fails the start naming it, never a
+silent replacement, and the operator removes or replaces the pair
+deliberately - redirects non-HTTPS requests to the matching C<https://...>
 URL, and reuses the saved SSL setting on later C<d2 restart> runs unless
 you override it
 
