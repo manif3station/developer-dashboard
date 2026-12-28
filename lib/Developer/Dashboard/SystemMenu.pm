@@ -580,13 +580,146 @@ sub _filing_name_for {
     return $record_name;
 }
 
+# _cap_payload($text, $cap)
+# Caps one menu payload at its bound (issue 551): text at or
+# under the cap stands byte exact; text over it keeps a
+# substantial head and tail behind a named marker carrying
+# the true byte count, marker included in the bound, so the
+# elision is never silent and the tail, where the error
+# usually is, always stands. The menu caps its own read on
+# purpose: a capture can predate any runner cap or arrive
+# by another writer, and an unbounded payload was recomposed
+# every poll.
+# Input: payload text and its cap in bytes.
+# Output: the payload, capped where it stood over.
+# _utf8_sequence_length($bytes, $offset)
+# Finds a UTF-8 lead byte's expected sequence length.
+# Input is an unflagged byte string and byte offset. Output is
+# 2, 3 or 4 for a valid lead range, otherwise zero.
+sub _utf8_sequence_length {
+    my ( $bytes, $offset ) = @_;
+    my $lead = unpack 'C', substr( $bytes, $offset, 1 );
+    return 2 if $lead >= 0xC2 && $lead <= 0xDF;
+    return 3 if $lead >= 0xE0 && $lead <= 0xEF;
+    return 4 if $lead >= 0xF0 && $lead <= 0xF4;
+    return 0;
+}
+
+# _valid_utf8_sequence_at($bytes, $offset)
+# Validates one complete UTF-8 sequence at a byte offset,
+# independently of invalid bytes elsewhere in the payload.
+# Input is an unflagged byte string and offset. Output is the
+# sequence length, or zero when no valid sequence starts there.
+sub _valid_utf8_sequence_at {
+    my ( $bytes, $offset ) = @_;
+    my $length = _utf8_sequence_length( $bytes, $offset );
+    return 0 if !$length || $offset + $length > length $bytes;
+    my @octets = unpack 'C*', substr( $bytes, $offset, $length );
+    return 0 if grep { $_ < 0x80 || $_ > 0xBF } @octets[ 1 .. $#octets ];
+    return 0 if $octets[0] == 0xE0 && $octets[1] < 0xA0;
+    return 0 if $octets[0] == 0xED && $octets[1] > 0x9F;
+    return 0 if $octets[0] == 0xF0 && $octets[1] < 0x90;
+    return 0 if $octets[0] == 0xF4 && $octets[1] > 0x8F;
+    return $length;
+}
+
+sub _cap_payload {
+    my ( $text, $cap ) = @_;
+    return '' if !defined $text;
+    # The ruling is bytes, marker included (issue 551
+    # reviewer round): a decoded status can make the hint a
+    # character string standing under 500 characters and
+    # well over 500 bytes, so the judgement and the cut run
+    # on the UTF-8 bytes, and a character payload is handed
+    # back as characters.
+    my $was_utf8 = utf8::is_utf8($text);
+    my $bytes    = $text;
+    if ($was_utf8) {
+        require Encode;
+        $bytes = Encode::encode( 'UTF-8', $text );
+    }
+    my $total = length $bytes;
+    return $text if $total <= $cap;
+    my $marker = "\n... elided: $total bytes captured, showing head and tail ...\n";
+    if ( length($marker) > $cap ) {
+        my $compact = "...$total...";
+        $compact = substr( $compact, 0, $cap );
+        return $was_utf8 ? Encode::decode( 'UTF-8', $compact ) : $compact;
+    }
+    my $keep = $cap - length $marker;
+    my $head = int( $keep / 2 );
+    my $tail_start = $total - ( $keep - $head );
+    my $safe_head = $head;
+    if ($head) {
+        my $scan_start = $head > 3 ? $head - 3 : 0;
+        for my $start ( $scan_start .. $head - 1 ) {
+            my $length = _valid_utf8_sequence_at( $bytes, $start );
+            if ( $length && $start + $length > $head ) {
+                $safe_head = $start;
+                last;
+            }
+        }
+    }
+    my $safe_tail = $tail_start;
+    if ($tail_start) {
+        my $scan_start = $tail_start > 3 ? $tail_start - 3 : 0;
+        for my $start ( $scan_start .. $tail_start - 1 ) {
+            my $length = _valid_utf8_sequence_at( $bytes, $start );
+            if ( $length && $start + $length > $tail_start ) {
+                $safe_tail = $start + $length;
+                last;
+            }
+        }
+    }
+    my $head_text = substr( $bytes, 0, $safe_head );
+    my $tail_text = $keep ? substr( $bytes, $safe_tail ) : '';
+    my $capped = $head_text . $marker . $tail_text;
+    return $was_utf8 ? Encode::decode( 'UTF-8', $capped ) : $capped;
+}
+
+# _root_identity(@entries)
+# The summary root's menu name (issue 551): D2, unless a
+# collector entry already takes that name, where the root
+# carries a reserved internal identity instead - and that
+# identity is itself checked against the entry set, so no
+# collector name, reserved spelling included, can collide
+# with the root and die the whole menu on the duplicate-name
+# validation. The collector keeps its own name either way.
+# Projection, wire and refresh all derive the name here from
+# the entry set, so every lookup finds the same root.
+# Input: the summary menu entries.
+# Output: the root name, unique against the entries.
+sub _root_identity {
+    my %taken = map { $_->{name} => 1 } @_;
+    return 'D2' if !$taken{'D2'};
+    my $reserved = '__d2_dashboard_root__';
+    $reserved .= '_' while $taken{$reserved};
+    return $reserved;
+}
+
+# _summary_root_identity($summary, @entries)
+# Preserves the projected root name while it remains unique
+# among refreshed collector entries, otherwise chooses a new
+# reserved identity. Input is the prior summary and its
+# refreshed entries. Output is a collision-free root name.
+sub _summary_root_identity {
+    my ( $summary, @entries ) = @_;
+    my %used = map { defined $_->{name} ? ( $_->{name} => 1 ) : () } @entries;
+    my $name = $summary->{name};
+    return $name
+      if defined $name && !ref($name) && $name ne '' && !$used{$name};
+    return _root_identity(@entries);
+}
+
 # _entry_payloads($entry, $collector)
 # Builds one macOS entry's hover hint and detail payloads from the
 # collector's last captured state only - building them never runs
-# anything. The detail is the full captured output (stdout with
-# stderr appended, the collector store's own combined shape); the
-# hint is a summary naming the entry's status and capture time
-# with the first captured line. A collector with no capture yet
+# anything. The detail is the captured output (stdout with
+# stderr appended, the collector store's own combined shape),
+# capped at 64 KB under issue 551; the hint is a summary
+# naming the entry's status and capture time with the first
+# captured line, capped at 500 - each keeping head and tail
+# behind the named true-size marker where it stood over. A collector with no capture yet
 # gets one plain statement for both payloads. The capture is read
 # under the collector's filing name (see _filing_name_for): the
 # entry stands under its record name, and a separately-named
@@ -1196,7 +1329,12 @@ sub _entry_payloads {
       : 'missing';
     my $hint = "$status - captured $last_run";
     $hint .= ": $first" if $first ne '';
-    return ( $hint, $detail );
+    # Issue 551 caps, judged on the composed payloads: the
+    # hint at 500, the detail at 64 KB, each keeping head
+    # and tail behind the named true-size marker where it
+    # stood over. The no-output statement stands under
+    # either cap and is untouched.
+    return ( _cap_payload( $hint, 500 ), _cap_payload( $detail, 65_536 ) );
 }
 
 # _entry_click($name)
@@ -1521,7 +1659,7 @@ sub _macos_summary_items {
     my $counts = _bucket_counts(@entries);
     return [
         {
-            name   => 'D2',
+            name   => _root_identity(@entries),
             counts => $counts,
             title  => _summary_title($counts),
             menu   => \@entries,
@@ -1626,7 +1764,7 @@ sub refresh_summary {
         }
         my $counts = _bucket_counts(@entries);
         return {
-            name   => 'D2',
+            name   => _summary_root_identity( $summary, @entries ),
             counts => $counts,
             title  => _summary_title($counts),
             menu   => \@entries,
@@ -1653,7 +1791,7 @@ sub refresh_summary {
 
     my $counts = _bucket_counts(@entries);
     return {
-        name   => 'D2',
+        name   => _summary_root_identity( $summary, @entries ),
         counts => $counts,
         title  => _summary_title($counts),
         menu   => \@entries,
@@ -1803,8 +1941,11 @@ Pure projection, no native framework loaded and no process started: configuratio
 and indicator state in, menu data out, so the selection rules are testable on any
 machine. C<items_for_platform> takes a config hash, an indicator-state array and a
 platform name and returns the ordered entries; for C<macos>, the supported
-platform, that is either an empty array or exactly one C<D2> summary item listing
-the collectors that opted in through their own indicator hash. C<wire_items>
+platform, that is either an empty array or exactly one summary item listing the
+collectors that opted in through their own indicator hash. Its root name is
+C<D2> unless an opted-in collector already uses that name; then it receives a
+reserved unique name. Consumers must use the returned summary item's C<name>
+for root lookups. C<wire_items>
 translates projected items into the helper's wire form, each listed collector a
 live entry carrying its text and a click rather than greyed text.
 C<refresh_summary> recomputes a summary item against the listed collectors' live
@@ -1833,11 +1974,14 @@ travels untouched.
   my $summary = Developer::Dashboard::SystemMenu->refresh_summary(
       $summary, \@sources, \@records, \%config );
 
-Rebuilds the D2 summary item for one refresh cycle and returns it fresh:
-name, bucket counts, the title those counts make, and the menu entries. The
-summary hash reference with its menu array, and the source records array,
-are required in shape and die when mistyped; indicator records and config
-are optional and likewise checked when given. With the current config,
+Rebuilds the summary item for one refresh cycle and returns it fresh: name,
+bucket counts, the title those counts make, and the menu entries. Its existing
+root name is preserved while it remains unique among refreshed collectors; a
+collision receives a reserved unique name. Consumers must use the returned
+summary item's C<name> for root lookups. The summary hash reference with its
+menu array, and the source records array, are required in shape and die when
+mistyped; indicator records and config are optional and likewise checked when
+given. With the current config,
 membership itself is re-projected, so a collector added, removed, toggled or
 user-stopped lands on this cycle, a timer window pausing a member before its
 run state derives. Without it, the standing entries keep their membership
@@ -1927,8 +2071,11 @@ indicator hash, joined with their current states. The top-level indicators
 array plays no part on macOS in either direction. The result is an empty
 array when no collector opted in or every collector that opted in is
 disabled, and otherwise exactly one summary item,
-C<{ name =E<gt> 'D2', counts =E<gt> {...}, title =E<gt> $title, menu =E<gt>
-[...] }>, whose menu lists the opted-in collectors that are not disabled in
+C<{ name =E<gt> $root_name, counts =E<gt> {...}, title =E<gt> $title, menu =E<gt>
+[...] }>. The root name is C<D2> unless an opted-in collector already uses
+C<D2>; in that case the root receives a reserved, unique name. Consumers
+must use the returned summary item's C<name> for root lookups rather than
+assuming a fixed spelling. The menu lists the opted-in collectors that are not disabled in
 configuration order
 with their name, icon, label and status. The counts bucket the listed
 collectors
