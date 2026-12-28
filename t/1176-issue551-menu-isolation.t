@@ -4649,8 +4649,9 @@ LOOP
                 'backoff premise: monitor loop ended clean after 8 restoration attempts' )
               or diag "record=@rec", $child_diag->($dir);
             my @want = ( 1, 2, 4, 8, 16, 30, 30 );
-            my $waits_mismatch = grep { abs( $waits[$_] - $want[$_] ) > 0.11 }
-              ( 0 .. $#want );
+            my $waits_mismatch = @waits == @want
+              ? grep { abs( $waits[$_] - $want[$_] ) > 0.11 } ( 0 .. $#want )
+              : 1;
             ok( @waits == @want && !$waits_mismatch,
                 'backoff capped: elapsed monitor retry gaps double to 30 and stay there' )
               or diag "record=@rec", $child_diag->($dir);
