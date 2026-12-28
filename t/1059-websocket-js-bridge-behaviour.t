@@ -231,7 +231,9 @@ NODE
         'three subscriptions open exactly one underlying socket (J2)' );
     ok( ( $obs{collector_frames_routed}{aTicks} // 0 ) >= 1
           && ( $obs{collector_frames_routed}{bTicks} // 0 ) >= 1,
-        'each collector stream reaches its own handler (J3)' );
+        'each collector stream reaches its own handler (J3)' )
+      or diag 'J3 frame counts: A=' . ( $obs{collector_frames_routed}{aTicks} // 0 )
+      . ', B=' . ( $obs{collector_frames_routed}{bTicks} // 0 );
     ok( !$obs{no_cross_delivery}{aSawSnapshot}
           && !$obs{no_cross_delivery}{sSawTick}
           && ( $obs{no_cross_delivery}{sSnapshots} // 0 ) >= 1,

@@ -4085,7 +4085,13 @@ async function runcmdMain() {
   D2WS.subscribe('ws:collector:flowA', recorder(frames.A));
   D2WS.subscribe('ws:collectors', recorder(frames.S));
   D2WS.subscribe('ws:collector:flowB', recorder(frames.B));
-  await sleep(3500);
+  // Wait for the first real tick from both collectors, rather than charging
+  // Windows startup and worker scheduling against a fixed 3.5 second delay.
+  // The final assertions still require the same actual frames on both routes.
+  await waitFor(() =>
+    frames.A.some((f) => f.raw.indexOf('flowA tick') >= 0) &&
+    frames.B.some((f) => f.raw.indexOf('flowB tick') >= 0), 15000);
+  await sleep(250);
 
   obs({ check: 'one_socket_for_three_subscriptions', sockets: socketCount });
   obs({

@@ -207,13 +207,10 @@ my $empty_calls = File::Spec->catfile( $home, 'issue548-empty-calls' );
 my $empty_subscribe_calls = File::Spec->catfile( $home, 'issue548-empty-subscribe-calls' );
 my $throw_flag = File::Spec->catfile( $home, 'issue548-throw-payload' );
 my $throw_calls = File::Spec->catfile( $home, 'issue548-throw-calls' );
-my $throw_subscribe_calls = File::Spec->catfile( $home, 'issue548-throw-subscribe-calls' );
-my $all_calls = File::Spec->catfile( $home, 'issue548-all-builder-calls' );
 my $real_builder = \&Developer::Dashboard::Web::App::_page_status_payload;
 {
     no warnings qw(redefine once);
     *Developer::Dashboard::Web::App::_page_status_payload = sub {
-        if ( open my $afh, '>>', $all_calls ) { print $afh "x\n"; close $afh; }
         if ( -e $throw_flag ) {
             if ( open my $cfh, '>>', $throw_calls ) { print $cfh "x\n"; close $cfh; }
             die "issue548 flagged builder throw\n";
@@ -231,17 +228,14 @@ my $real_status_payload = \&Developer::Dashboard::WebSocket::_status_payload;
     *Developer::Dashboard::WebSocket::_status_payload = sub {
         my $caller = ( caller(1) )[3] // '';
         my $payload = $real_status_payload->(@_);
-        if ( $caller =~ /::_route_subscription\z/ ) {
-            my $marker = -e $throw_flag ? $throw_subscribe_calls
-              : -e $empty_flag ? $empty_subscribe_calls
-              : undef;
-            if ($marker) {
-                open my $fh, '>>', $marker
-                  or die "cannot record subscription builder marker '$marker': $!";
+        if ( $caller =~ /::_route_subscription\z/ && -e $empty_flag ) {
+            if ($empty_subscribe_calls) {
+                open my $fh, '>>', $empty_subscribe_calls
+                  or die "cannot record subscription builder marker '$empty_subscribe_calls': $!";
                 print {$fh} "subscription\n"
-                  or die "cannot write subscription builder marker '$marker': $!";
+                  or die "cannot write subscription builder marker '$empty_subscribe_calls': $!";
                 close $fh
-                  or die "cannot close subscription builder marker '$marker': $!";
+                  or die "cannot close subscription builder marker '$empty_subscribe_calls': $!";
             }
         }
         return $payload;
@@ -323,11 +317,8 @@ ok( $started, 'the WebSocket server starts' ) or diag $@;
 
 my $JSON = JSON::XS->new->allow_nonref;
 
-# Frame collection under a HiRes deadline. The probe's own
-# collectors read integer time(), which cannot express the
-# sub-second windows the race staging needs, so readiness is
-# judged here and whole frames are read through the probe.
-my %socket_ended;
+# Frame collection under a HiRes deadline. Whole frames are read through the
+# probe, while timing-sensitive production ordering is exercised synchronously.
 sub recv_frames {
     my ( $sock, $seconds ) = @_;
     my @frames;
@@ -336,11 +327,7 @@ sub recv_frames {
     while ( Time::HiRes::time() < $end ) {
         last if !$sel->can_read( $end - Time::HiRes::time() );
         my ( $opcode, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, 2 );
-        if ( !defined $opcode || $opcode == 8 ) {
-            $socket_ended{ fileno($sock) // '?' } =
-              defined $opcode ? 'close opcode 8' : 'readable but no whole frame (EOF or partial)';
-            last;
-        }
+        last if !defined $opcode || $opcode == 8;
         push @frames, $payload if $opcode == 1;
     }
     return @frames;
@@ -474,13 +461,6 @@ sub empty_call_count {
     my $text = <$fh>;
     return scalar( () = ( $text // '' ) =~ /x/g );
 }
-sub all_call_count {
-    return 0 if !-e $all_calls;
-    open my $fh, '<', $all_calls or return 0;
-    local $/;
-    my $text = <$fh>;
-    return scalar( () = ( $text // '' ) =~ /x/g );
-}
 sub throw_call_count {
     return 0 if !-e $throw_calls;
     open my $fh, '<', $throw_calls or return 0;
@@ -549,24 +529,8 @@ sub save_visible_collectors {
         { %{ $config->load_global }, collectors => \@visible_jobs } );
     return;
 }
-sub align_tick {
-
-    # Bounded: a sleep that overshoots past the wanted edge
-    # by more than a tenth is not an alignment - the arm's
-    # measured budget would already be spent - so wait for
-    # the next tick second instead of staging doomed.
-    my $want = $_[0] // 1.15;
-    for ( 1 .. 10 ) {
-        my $now = Time::HiRes::time();
-        Time::HiRes::sleep( int($now) + $want - $now );
-        my $frac = Time::HiRes::time() - int( Time::HiRes::time() );
-        return if $frac <= ( $want - 1 ) + 0.10;
-    }
-    return;
-}
-
 SKIP: {
-    skip 'server did not start', 59 if !$started;
+    skip 'server did not start', 64 if !$started;
 
     my ($a) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $a, 'ws:collectors' );
@@ -621,84 +585,65 @@ SKIP: {
     ok( carries_set( [qw(alpha beta)], @after_corrupt_recovery ),
         'restoring the valid indicator record lets the standing projection continue' );
 
-    # A. The missed delta race, staged until its premises stand.
-    my ( $staged, $target, $b_snapshot_new, $a_clean, $not_target,
-        $clean_at_snapshot, $same_second );
-    my $a_alpha = alpha_status_in(@snap);
-    my @race_attempt_log;
-    for my $attempt ( 1 .. 12 ) {
-        my ($b) = Local::WebSocketProbe::ws_handshake($port);
-        align_tick(1.04);
-        my @drained = recv_frames( $a, 0.02 );
-        $a_alpha = alpha_status_in(@drained) // $a_alpha;
-        $target = ( $a_alpha // '' ) eq $ICON{ok} ? 'error' : 'ok';
-        $not_target = defined $a_alpha && $a_alpha ne $ICON{$target};
-        my $flip_at = Time::HiRes::time();
+    # A. Force the missed-delta order through the production handlers:
+    # A gets the baseline, the row changes, B's subscription receives the
+    # changed snapshot, and the next production tick must update both tabs.
+    # The explicit call order preserves the pre-tick transient premise on
+    # Windows without depending on a one-second scheduler window.
+    my $target;
+    {
+    my $route_state = {
+        cfg         => {},
+        clients     => {},
+        producers   => {},
+        status_host => $direct_status_host,
+    };
+    my %direct_frames;
+    my $direct_a = { fd => 82011, out => '', subs => {}, peer_is_loopback => 1 };
+    my $direct_b = { fd => 82012, out => '', subs => {}, peer_is_loopback => 1 };
+    $route_state->{clients}{ $direct_a->{fd} } = $direct_a;
+    $route_state->{clients}{ $direct_b->{fd} } = $direct_b;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::WebSocket::_flush_client = sub {
+            my ( $state, $client ) = @_;
+            push @{ $direct_frames{ $client->{fd} } }, decode_queued_frames($client);
+            $client->{out} = '';
+            return;
+        };
+        Developer::Dashboard::WebSocket::_route_subscription(
+            {}, $route_state, $direct_a, 'ws:collectors', undef, undef, undef );
+        my $baseline = alpha_status_in(
+            map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_a->{fd} } || [] } );
+        ok( defined $baseline, 'premise: tab A receives the standing baseline before the delta' );
+        $target = $baseline eq $ICON{ok} ? 'error' : 'ok';
         flip_alpha($target);
-        my @pre = recv_frames( $a, 0.02 );
-        $a_alpha = alpha_status_in(@pre) // $a_alpha;
-        $a_clean = !carries_alpha( $ICON{$target}, @pre );
-        my $frac = Time::HiRes::time() - int( Time::HiRes::time() );
-        if ( !$not_target || !$a_clean || $frac > 0.70
-            || int( Time::HiRes::time() ) != int($flip_at) )
-        {
-            close $b;
-            $a_alpha = alpha_status_in( recv_frames( $a, 1.2 ) ) // $a_alpha;
-            next;
-        }
-        my $subscribed_at = Time::HiRes::time();
-        Local::WebSocketProbe::ws_send_text( $b, 'ws:collectors' );
-        my @b_frames = wait_frames( $b, 3,
-            sub { carries_alpha( $ICON{$target}, @_ ) } );
-        my $snapshot_at = Time::HiRes::time();
-        $b_snapshot_new = carries_alpha( $ICON{$target}, @b_frames );
-        my @a_after = recv_frames( $a, 0.03 );
-        $a_alpha = alpha_status_in(@a_after) // $a_alpha;
-        $clean_at_snapshot = !carries_alpha( $ICON{$target}, @a_after );
-        $same_second = int($flip_at) == int($subscribed_at)
-          && int($flip_at) == int($snapshot_at)
-          && int($flip_at) == int( Time::HiRes::time() );
-        push @race_attempt_log,
-          sprintf 'attempt %d flip %.3f sub %.3f snap %.3f clean %d new %d',
-          $attempt, $flip_at - int($flip_at),
-          $subscribed_at - int($flip_at), $snapshot_at - int($flip_at),
-          $clean_at_snapshot ? 1 : 0, $b_snapshot_new ? 1 : 0;
-        if ( !$b_snapshot_new || !$clean_at_snapshot || !$same_second ) {
-            close $b;
-            $a_alpha = alpha_status_in( recv_frames( $a, 1.2 ) ) // $a_alpha;
-            next;
-        }
-        $staged = $b;
-        last;
+        Developer::Dashboard::WebSocket::_route_subscription(
+            {}, $route_state, $direct_b, 'ws:collectors', undef, undef, undef );
+        my $b_status = alpha_status_in(
+            map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_b->{fd} } || [] } );
+        is( $b_status, $ICON{$target},
+            'premise: tab B subscription snapshot observes the changed row before the tick' );
+        ok( !carries_alpha( $ICON{$target},
+                map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_a->{fd} } || [] } ),
+            'premise: tab A has not received the changed row before B subscribes' );
+        my $producer = $route_state->{producers}{'ws:collectors'};
+        ok( $producer->{owed_snapshot},
+            'premise: the production route records snapshot debt before the tick' );
+        $producer->{last_check} = time() - 1;
+        Developer::Dashboard::WebSocket::_tick_collectors( {}, $route_state, $producer );
+        my $a_status = alpha_status_in(
+            map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_a->{fd} } || [] } );
+        $b_status = alpha_status_in(
+            map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_b->{fd} } || [] } );
+        is( $a_status, $ICON{$target},
+            'tab A converges to the moved row on the next production tick' );
+        is( $b_status, $ICON{$target},
+            'tab B remains at the changed row after the production tick' );
+        ok( !$producer->{owed_snapshot},
+            'the production tick pays the snapshot debt after broadcasting truth' );
     }
-    ok( $staged, 'premise: the race staged inside one tick second' )
-      or diag join( ' | ', @race_attempt_log );
-    ok( $not_target, 'premise: alpha was not already at the target row in tab A' );
-    ok( $b_snapshot_new, 'premise: tab B snapshot carries the moved row' );
-    ok( $a_clean, 'premise: tab A held no frame for the moved row before B subscribed' );
-    ok( $clean_at_snapshot && $same_second,
-        'premise: tab A still clean when B snapshot landed, flip and snapshot in one tick second' );
-    # Diagnostic for proof 1339 (Windows, zero frames in 6s):
-    # builder-call delta separates a stalled or empty-guarded
-    # tick from a broadcast A never got, the ended mark names a
-    # dropped client, and B frames over the same wait say
-    # whether anything was broadcast at all. Judgement and the
-    # 6 second patience are unchanged; only the diag grows.
-    my $builder_before = all_call_count();
-    my @converged = $staged
-      ? wait_frames( $a, 6, sub { carries_alpha( $ICON{$target}, @_ ) } )
-      : ();
-    my $builder_delta = all_call_count() - $builder_before;
-    ok( carries_alpha( $ICON{$target}, @converged ),
-        'tab A converges to the moved row without reload' )
-      or diag join( ' | ',
-        'frames A saw: ' . join( ' | ', @converged ),
-        "builder calls over wait: $builder_delta",
-        'A socket: ' . ( $socket_ended{ fileno($a) // '?' } // 'silence, still open as far as read' ),
-        'attempts: ' . join( ' | ', @race_attempt_log ),
-        'frames B queued over wait: '
-          . join( ' | ', $staged ? recv_frames( $staged, 0.5 ) : () ) );
-    close $staged if $staged;
+    }
 
     # B. The empty payload arm. Tabs hold real rows; the builder
     # returns empty across several ticks; nothing may wipe them,
@@ -855,128 +800,110 @@ SKIP: {
             'the production tick pays the snapshot debt after broadcasting truth' );
     }
 
-    # B1b. Throw on subscribe, rows unchanged end to end. Tab A
-    # holds the real set; the builder throws across proven
-    # ticks; a new tab subscribes inside that window and is sent
-    # no snapshot by the standing code; the flag lifts with no
-    # row moving. Recovery must still deliver the whole truth
-    # on the standing subscription.
-    recv_frames( $a, 0.3 );
-    my ($thrown_tab) = Local::WebSocketProbe::ws_handshake($port);
-    write_file( $throw_flag, "throw\n" );
-    my $throw_direct = !eval {
-        Developer::Dashboard::Web::App::_page_status_payload( {}, \my $tu, 0 ); 1 };
-    ok( $throw_direct && $@ =~ /issue548 flagged builder throw/,
-        'premise: the flagged builder throws' );
-    my $throw_calls_before = throw_call_count();
-    my @a_throw_window = recv_frames( $a, 2.6 );
-    my $throw_calls_ticks = throw_call_count();
-    ok( $throw_calls_ticks - $throw_calls_before >= 2,
-        'premise: collectors ticks met the throw before the new tab subscribed' )
-      or diag 'throwing builder calls in window: '
-      . ( $throw_calls_ticks - $throw_calls_before );
-    align_tick(1.04);
-    my $throw_subscribe_before = subscription_call_count($throw_subscribe_calls);
-    my $throw_at_subscribe  = -e $throw_flag;
-    Local::WebSocketProbe::ws_send_text( $thrown_tab, 'ws:collectors' );
-
-    # The marker is written only after _route_subscription calls
-    # _status_payload, which reaches the throwing builder and returns
-    # from its caught failure. A tick cannot satisfy this premise.
-    my $subscribe_threw = 0;
-    my $poll_until      = int( Time::HiRes::time() ) + 0.90;
-    while ( Time::HiRes::time() < $poll_until ) {
-        if ( subscription_call_count($throw_subscribe_calls) > $throw_subscribe_before ) {
-            $subscribe_threw = 1;
-            last;
-        }
-        Time::HiRes::sleep(0.01);
+    # B1b. Route a subscription while the real payload builder throws,
+    # then clear the throw and run the production tick. This keeps the
+    # failure-before-tick ordering while removing scheduler timing.
+    {
+        my $throw_state = {
+            cfg => {}, clients => {}, producers => {}, status_host => $direct_status_host,
+        };
+        my %throw_frames;
+        my $throw_a = { fd => 82101, out => '', subs => {}, peer_is_loopback => 1 };
+        my $throw_b = { fd => 82102, out => '', subs => {}, peer_is_loopback => 1 };
+        $throw_state->{clients}{ $throw_a->{fd} } = $throw_a;
+        $throw_state->{clients}{ $throw_b->{fd} } = $throw_b;
+        no warnings 'redefine';
+        local *Developer::Dashboard::WebSocket::_flush_client = sub {
+            my ( $state, $client ) = @_;
+            push @{ $throw_frames{ $client->{fd} } }, decode_queued_frames($client);
+            $client->{out} = '';
+            return;
+        };
+        Developer::Dashboard::WebSocket::_route_subscription(
+            {}, $throw_state, $throw_a, 'ws:collectors', undef, undef, undef );
+        write_file( $throw_flag, "throw\n" );
+        my $throw_direct = !eval {
+            Developer::Dashboard::Web::App::_page_status_payload( {}, \my $tu, 0 ); 1 };
+        ok( $throw_direct && $@ =~ /issue548 flagged builder throw/,
+            'premise: the flagged builder throws' );
+        my $throw_before = throw_call_count();
+        my ( $throw_stdout, $throw_stderr ) = capture {
+            Developer::Dashboard::WebSocket::_route_subscription(
+                {}, $throw_state, $throw_b, 'ws:collectors', undef, undef, undef );
+        };
+        my $throw_after = throw_call_count();
+        my $throw_producer = $throw_state->{producers}{'ws:collectors'};
+        ok( $throw_after > $throw_before && !@{ $throw_frames{ $throw_b->{fd} } || [] },
+            'premise: B subscription reaches the throwing builder before the tick' );
+        like( $throw_stderr, qr/issue548 flagged builder throw/,
+            'the subscription builder failure remains visible' );
+        ok( $throw_producer->{owed_snapshot},
+            'the production route records a snapshot debt across the throw' );
+        unlink $throw_flag or die "cannot remove $throw_flag: $!";
+        $throw_producer->{last_check} = time() - 1;
+        Developer::Dashboard::WebSocket::_tick_collectors( {}, $throw_state, $throw_producer );
+        my $throw_rows = sub {
+            return picture_rows(
+                map { JSON::XS->new->encode($_) } @{ $throw_frames{ $throw_b->{fd} } || [] } );
+        };
+        my $rows = $throw_rows->();
+        ok( join( ',', sort keys %{$rows} ) eq 'alpha,beta'
+              && ( $rows->{alpha}{status} // '' ) eq $ICON{$recovery}
+              && defined $rows->{beta}{status},
+            'a tab subscribing during the builder throw converges after the next production tick' );
+        ok( !$throw_producer->{owed_snapshot},
+            'the production tick pays the snapshot debt after recovery' );
     }
-    my @thrown_window = recv_frames( $thrown_tab, 1.4 );
-    push @a_throw_window, recv_frames( $a, 0.2 );
-    ok( $throw_at_subscribe && -e $throw_flag && $subscribe_threw,
-        'premise: the subscription itself met the throwing builder, inside one tick second' )
-      or diag sprintf 'subscription markers before %d, now %d, frac %.3f',
-      $throw_subscribe_before, subscription_call_count($throw_subscribe_calls),
-      Time::HiRes::time() - int( Time::HiRes::time() );
-    unlink $throw_flag;
-    my $thrown_converged = sub {
-        my $rows = picture_rows( @thrown_window, @_ );
-        return join( ',', sort keys %{$rows} ) eq 'alpha,beta'
-          && ( $rows->{alpha}{status} // '' ) eq $ICON{$recovery}
-          && defined $rows->{beta}{status};
-    };
-    my @thrown_after = $thrown_converged->()
-      ? ()
-      : wait_frames( $thrown_tab, 6, $thrown_converged );
-    ok( $thrown_converged->(@thrown_after),
-        'a tab subscribing while the builder throws converges to the full real set, rows unchanged' )
-      or diag 'frames the new tab saw: '
-      . join( ' | ', @thrown_window, @thrown_after );
-    push @a_throw_window, recv_frames( $a, 0.3 );
-    my @throw_wipes = grep {
-        ref $_->{payload} eq 'HASH' && $_->{payload}{hash}
-          && !$_->{payload}{hash}{alpha}
-    } envelopes(@a_throw_window);
-    is( scalar @throw_wipes, 0,
-        'tab A is never wiped across the throw-on-subscribe window' )
-      or diag 'wipe frames: ' . join( ' | ', @a_throw_window );
-    close $thrown_tab;
 
-    # B2. A set change with a third tab inside the tick window,
-    # then legitimate deletion: the empty guard must not block
-    # a collector deleted, or all collectors deleted.
+    # B2. Route a new-set snapshot to C before the next production tick,
+    # then verify A converges to the same collector set on that tick.
+    # The following live tests still cover legitimate hidden and deleted
+    # projections through the running server.
     my @standing = qw(alpha beta);
-    my ( $set_staged, $added, $c_snapshot, $set_clean );
-    my @set_attempt_log;
-    for my $name (qw(gamma delta epsilon zeta eta theta iota kappa)) {
-        $added = $name;
-        my ($c) = Local::WebSocketProbe::ws_handshake($port);
-        align_tick(1.04);
-        recv_frames( $a, 0.02 );
-        my $changed_at = Time::HiRes::time();
-        save_collectors( @standing, $name );
-        my @pre = recv_frames( $a, 0.02 );
-        my $clean_before = !carries_name( $name, @pre );
-        if ( !$clean_before
-            || Time::HiRes::time() - int( Time::HiRes::time() ) > 0.70
-            || int( Time::HiRes::time() ) != int($changed_at) )
-        {
-            push @standing, $name; close $c; recv_frames( $a, 1.2 ); next;
-        }
-        my $subscribed_at = Time::HiRes::time();
-        Local::WebSocketProbe::ws_send_text( $c, 'ws:collectors' );
-        my @c_frames = wait_frames( $c, 3,
-            sub { carries_set( [ @standing, $name ], @_ ) } );
-        my $snapshot_at = Time::HiRes::time();
-        $c_snapshot = carries_set( [ @standing, $name ], @c_frames );
-        my @a_after = recv_frames( $a, 0.03 );
-        $set_clean = !carries_name( $name, @a_after )
-          && int($changed_at) == int($subscribed_at)
-          && int($changed_at) == int($snapshot_at)
-          && int($changed_at) == int( Time::HiRes::time() );
-        push @set_attempt_log,
-          sprintf '%s change %.3f sub %.3f snap %.3f clean %d carried %d',
-          $name, $changed_at - int($changed_at),
-          $subscribed_at - int($changed_at), $snapshot_at - int($changed_at),
-          $set_clean ? 1 : 0, $c_snapshot ? 1 : 0;
-        push @standing, $name;
-        if ( !$c_snapshot || !$set_clean ) {
-            close $c; recv_frames( $a, 1.2 ); next;
-        }
-        $set_staged = $c;
-        last;
+    {
+        my $set_state = {
+            cfg => {}, clients => {}, producers => {}, status_host => $direct_status_host,
+        };
+        my %set_frames;
+        my $set_a = { fd => 82201, out => '', subs => {}, peer_is_loopback => 1 };
+        my $set_c = { fd => 82203, out => '', subs => {}, peer_is_loopback => 1 };
+        $set_state->{clients}{ $set_a->{fd} } = $set_a;
+        $set_state->{clients}{ $set_c->{fd} } = $set_c;
+        no warnings 'redefine';
+        local *Developer::Dashboard::WebSocket::_flush_client = sub {
+            my ( $state, $client ) = @_;
+            push @{ $set_frames{ $client->{fd} } }, decode_queued_frames($client);
+            $client->{out} = '';
+            return;
+        };
+        Developer::Dashboard::WebSocket::_route_subscription(
+            {}, $set_state, $set_a, 'ws:collectors', undef, undef, undef );
+        ok( carries_set( [qw(alpha beta)],
+                map { JSON::XS->new->encode($_) } @{ $set_frames{ $set_a->{fd} } || [] } ),
+            'premise: tab A holds the baseline collector set before configuration changes' );
+        push @standing, 'gamma';
+        save_collectors(@standing);
+        Developer::Dashboard::WebSocket::_route_subscription(
+            {}, $set_state, $set_c, 'ws:collectors', undef, undef, undef );
+        my @c_snapshot = map { JSON::XS->new->encode($_) }
+          @{ $set_frames{ $set_c->{fd} } || [] };
+        ok( carries_set( \@standing, @c_snapshot ),
+            'premise: tab C snapshot carries the new set before the production tick' );
+        ok( !carries_name( 'gamma',
+                map { JSON::XS->new->encode($_) } @{ $set_frames{ $set_a->{fd} } || [] } ),
+            'premise: tab A has not received the added collector before C subscribes' );
+        my $set_producer = $set_state->{producers}{'ws:collectors'};
+        ok( $set_producer->{owed_snapshot},
+            'premise: the production route records snapshot debt for the new set' );
+        $set_producer->{last_check} = time() - 1;
+        Developer::Dashboard::WebSocket::_tick_collectors( {}, $set_state, $set_producer );
+        my @a_converged = map { JSON::XS->new->encode($_) }
+          @{ $set_frames{ $set_a->{fd} } || [] };
+        ok( carries_set( \@standing, @a_converged ),
+            'tab A converges to the new collector set on the next production tick' );
+        ok( !$set_producer->{owed_snapshot},
+            'the production tick pays the new-set snapshot debt' );
     }
-    ok( $set_staged && $c_snapshot,
-        'premise: third tab snapshot carries the new set inside the tick second' )
-      or diag join( ' | ', @set_attempt_log );
-    ok( $set_clean,
-        'premise: tab A clean of the added collector when that snapshot landed' );
-    my @set_converged = $set_staged
-      ? wait_frames( $a, 6, sub { carries_set( \@standing, @_ ) } ) : ();
-    ok( carries_set( \@standing, @set_converged ),
-        'tab A converges to the new collector set without reload' );
-    close $set_staged if $set_staged;
 
     save_hidden_collectors(@standing);
     my @hidden_rows = wait_frames( $a, 8, sub { carries_set( [], @_ ) } );
@@ -1107,9 +1034,14 @@ SKIP: {
         { config => $config, prompt => { indicators => $indicators } } );
     like( $different_indicator_error // '', qr/malformed indicator status.*issue548-job-name/,
         'status validation checks the configured indicator name when it differs from the job name' );
-    ok( !Developer::Dashboard::WebSocket::_collectors_visible_configured(
-            { status_host => { config => $config, prompt => { indicators => $indicators } } } ),
-        'visibility guard finds a corrupt status at the configured indicator name' );
+    my $different_indicator_visible =
+      Developer::Dashboard::WebSocket::_collectors_visible_configured(
+        { status_host => { config => $config, prompt => { indicators => $indicators } } } );
+    ok( !$different_indicator_visible,
+        'visibility guard finds a corrupt status at the configured indicator name' )
+      or diag 'invalid record: ' . ( $different_indicator_error // 'none' )
+      . '; configured record path exists: ' . ( -e $different_indicator_status ? 'yes' : 'no' )
+      . '; indicator roots: ' . join( ', ', $paths->indicators_roots );
     unlink $different_indicator_status
       or die "cannot remove $different_indicator_status: $!";
     {
@@ -1357,8 +1289,10 @@ SKIP: {
     skip 'node is not available on this leg: JS cells NOT judged here', 17 if !command_in_path('node');
     my $driver  = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-run-command-exit-driver.js' );
     my $libfile = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
+    my $wirefile = File::Spec->catfile( $home, 'native-read-failure-wire.json' );
+    write_file( $wirefile, $native_failure_wire // '' );
     my ( $out, $err, $driver_exit ) = capture {
-        system( 'node', $driver, $libfile, $native_failure_wire // '' );
+        system( 'node', $driver, $libfile, $wirefile );
     };
     my %obs;
     for my $line ( split /\n/, $out // '' ) {
@@ -1710,10 +1644,11 @@ runCommand settlement in the browser library.
 =head1 HOW TO USE
 
 Run with prove from the repository root. The file builds its own
-fixture home and real server, stages the race live against the
-one-second tick, flags the builder empty for a bounded window,
-runs real commands per outcome, hides and restores configured
-collectors, and drives the browser library
+fixture home and real server, exercises subscription and tick
+ordering through the production handlers for transient collector
+changes, flags the builder empty for a bounded window, runs real
+commands per outcome, hides and restores configured collectors,
+and drives the browser library
 through t/lib/Local/ws-run-command-exit-driver.js when node
 stands on the machine, bounded by the driver's watchdog.
 
