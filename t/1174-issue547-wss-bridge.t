@@ -591,6 +591,11 @@ my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
             %runtime_start_args = %args;
             return 4321;
         };
+        local *Developer::Dashboard::RuntimeManager::_start_web_windows_background = sub {
+            my ( $self, %args ) = @_;
+            %runtime_start_args = %args;
+            return 4321;
+        };
         local *Developer::Dashboard::Web::Server::get_ssl_cert_paths = sub {
             return ( '/tmp/issue547-web.crt', '/tmp/issue547-web.key' );
         };
