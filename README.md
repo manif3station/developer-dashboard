@@ -732,6 +732,25 @@ Its `runtime.json` metadata is rewritten
 only when missing, stale, or not owner-only; an unchanged owner-owned regular
 file is left untouched, and a metadata symlink is refused.
 
+Before the housekeeper removes an aged, non-active state root, it walks the
+whole root for collector and supervisor pidfiles and JSON records, including
+persisted worker PID lists and token maps. Any live or unproven PID, EPERM
+probe, unreadable record, incomplete directory census, or unknown supervisor
+state keeps the root and all its records unchanged. Collector directories are
+inspected even when their names contain `.pid` or `.json`. A torn record is
+eligible for age-based removal only after the existing age threshold and only
+when the full walk finds no live holder. A collector loop record with an
+ active or unknown status and no valid numeric PID also keeps its root.
+complete worker PID array or token map is recovered from a torn loop record
+only when its key is an object member, while a `null` collection means there
+are no workers. An incomplete worker collection keeps the root because its
+holders cannot be fully inspected. A file read error after partial bytes also keeps the root. A
+live or unproven collector PID that appears after the census is checked again
+before removal. Final rechecks probe every distinct positive numeric token in
+unchanged collector and supervisor PID files, including tokens after a non-bare
+first line; new or changed invalid entries remain refusals.
+The housekeeper result names each retained root and gives the reason.
+
 For each path-registry instance, the account name used in the state-root path
 is reused while the relevant environment values stay unchanged; changes to
 those values are detected and resolved again.
@@ -962,6 +981,41 @@ Helper sessions show a Logout link in the page chrome. Logging out removes both
 the helper session and that helper account. Helper page views also show the
 helper username in the top-right chrome instead of the local system account.
 Exact-loopback admin requests do not show a Logout link.
+
+# SYSTEM MENU SERVICE ISOLATION
+
+The macOS System Menu is an optional surface around the foreground dashboard
+service. `SystemMenu::Runner->run_with` keeps the service callback running when
+menu startup or a later worker start fails, and reports the menu failure on
+stderr. A dedicated watcher process owns the menu worker and restarts an
+unexpectedly ended worker with growing backoff capped at 30 seconds. Service
+shutdown stops and joins the watcher and worker; an unconfirmed shutdown stays
+visible and keeps ownership state for a later retry.
+
+If a replacement watcher starts but its identity note cannot be published,
+the monitor confirms cleanup of that child, reports the failure, and retries
+with growing backoff capped at 30 seconds while the foreground service remains
+available.
+
+On POSIX, watcher notes require a readable process start token. If identity
+capture fails, the monitor ends and reaps the child it just spawned before it
+retries; an older bare pid note for an exited child does not block recovery.
+Live processes with unproven identity remain untouched, and the monitor does
+not start a duplicate watcher while their status is uncertain. The monitor
+collects an exited child named by an older bare pid note before replacing it.
+Unreadable replacement cleanup retries until the child is confirmed gone, and
+the bounded reap result prevents a second signal after the child has been
+collected.
+
+Menu hints are capped at 500 bytes. Detail text is capped at 64 KB with a
+head, tail, and byte-count marker. UTF-8 boundaries are preserved. The menu
+root normally uses the visible name `D2`; when a collector takes that name,
+the root receives a collision-free internal identity that stays consistent
+across projection, wire updates, and refreshes. Collector names and icons
+remain unchanged. The menu worker uses processes and does not require Perl
+interpreter threads. The `Issue 551 native platform proof` workflow runs the
+ticket pin on native Linux AMD64, Linux ARM64, macOS ARM64, and Windows AMD64
+runners; Windows cells that stage POSIX-only menu shapes are named skips.
 
 # RENDERED PAGE PRINTING
 
