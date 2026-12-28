@@ -307,7 +307,22 @@ sub _with_staged {
         push @terminated, $_[1];
         return 9;
     };
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return $staged };
+    # Issue 618 composition: bounded scan commands spawn
+    # through GoRoutine too, so only the long-lived serve
+    # (and supervisor) child is staged, named by its env
+    # marker; every other argv - ss, lsof, netstat, the
+    # PowerShell fallback - really runs, or the staged
+    # table on PATH is never read and readiness judges
+    # an empty world.
+    my $real_spawn = \&Developer::Dashboard::GoRoutine::spawn;
+    local *Developer::Dashboard::GoRoutine::spawn = sub {
+        my ( $argv, $spawn_opts ) = @_;
+        my $env = ( $spawn_opts && $spawn_opts->{env} ) || {};
+        return $staged
+          if $env->{DEVELOPER_DASHBOARD_WEB_SERVICE}
+          || $env->{DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR};
+        return $real_spawn->(@_);
+    };
     my $answer;
     if ( $opts->{real_table} ) {
 

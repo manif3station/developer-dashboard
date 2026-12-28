@@ -6,7 +6,6 @@ use warnings;
 our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
-use Fcntl qw(LOCK_EX);
 use Developer::Dashboard::PathIdentity qw(current_working_directory);
 use File::Spec;
 use File::Temp qw(tempfile);
@@ -48,6 +47,12 @@ use Developer::Dashboard::ProcessSupervision qw(
     _close_inherited_fds
     _dashboard_core_helper_path
     _taskkill_command
+    _bounded_system
+    _stop_deadline_spent
+    _charged_sleep
+    _lock_file_until_stop_deadline
+    _refuse_unknown_stop_scan
+    _rethrow_unknown_stop_scan
 );
 
 our $SIGNAL_RUNNER;
@@ -1483,7 +1488,7 @@ sub _signal_proven {
     return 0 if !$self->_census_row_still_live_holder( $pid, $proof );
     if ( $signal eq 'TASKKILL' ) {
         my @taskkill = ( _taskkill_command(), '/PID', $pid, '/F' );
-        my ( $out, $err, $status ) = capture { system @taskkill };
+        my ( $out, $err, $status ) = capture { _bounded_system @taskkill };
         return 1 if defined $status && $status == 0;
 
         # A proven target that ended between the live-holder
@@ -1820,6 +1825,12 @@ sub _taskkill_verified_worker {
         require Developer::Dashboard::RuntimeManager;
         Developer::Dashboard::RuntimeManager->_windows_process_tree_rows;
     };
+
+    # Issue 618: the eval must not swallow the unknown
+    # refusal itself. Swallowed, a tree nobody listed read
+    # as no listing and the root was taskkilled clean over
+    # it; the refusal travels and nobody is signalled.
+    _rethrow_unknown_stop_scan($@);
     my @targets;
     if ($rows) {
         my ($root) = grep { $_->{pid} == $pid } @{$rows};
@@ -2023,7 +2034,7 @@ sub _terminate_loop_workers {
     for my $pid ( keys %{$active_workers} ) {
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
 
         # A command child that ignores SIGTERM can still be
@@ -2080,7 +2091,7 @@ sub _terminate_loop_workers {
         # waits and reaps; it exits at once when the child is gone.
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         $self->_reap_child_process($pid);
 
@@ -2101,7 +2112,7 @@ sub _terminate_loop_workers {
         for ( 1 .. 20 ) {
             last if !grep { $self->_pid_is_running($_) }
               keys %{ $tree_proven{$pid} || {} };
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         @group_survivors =
           grep { !/\A\d+\z/ || kill 0, $_ } @group_survivors;
@@ -2299,7 +2310,7 @@ sub _kill_proven_group_members {
         last
           if !grep { $self->_pid_is_running( $_->{pid} ) }
           @{ $census->{proven} }, @{ $census->{refused} };
-        sleep 0.1;
+        _charged_sleep 0.1;
     }
     my %survivor = map { $_ => 1 }
       grep { $self->_pid_is_running($_) }
@@ -2385,7 +2396,7 @@ sub _process_group_census_rows {
     }
     my ( $table, undef, $exit_code ) = capture {
         local $ENV{TZ} = 'UTC';
-        system 'ps', '-eo', 'pid=,ppid=,pgid=,stat=,lstart=';
+        _bounded_system 'ps', '-eo', 'pid=,ppid=,pgid=,stat=,lstart=';
         return $? >> 8;
     };
     return undef if ( defined $exit_code && $exit_code != 0 ) || !$table;
@@ -2476,10 +2487,17 @@ sub _worker_process_identity {
         q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; $t = ''; if ($null -ne $_.CreationDate) { $t = $_.CreationDate.ToUniversalTime().Ticks.ToString() }; [Console]::Out.WriteLine($cmd + [char]9 + $t) }},
         $pid,
     );
-    my ( $line, undef, $exit_code ) = capture {
-        system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
+    my ( $line, $stderr, $exit_code ) = capture {
+        _bounded_system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
         return $? >> 8;
     };
+    # Issue 618: unknown refuses at the per-pid identity
+    # scan too. No answer read as a negative answer deleted
+    # a live recorded worker as a bystander under a clean
+    # verdict, and left a live loop tokenless. Inside a
+    # stop a 124 dies by name, record and active set kept;
+    # outside one the query degrades as it always did.
+    _refuse_unknown_stop_scan( $exit_code, 'collector process identity', $stderr );
     return ( undef, undef ) if defined $exit_code && $exit_code != 0;
     return ( undef, undef ) if !defined $line;
     $line =~ s/\s+$//;
@@ -2636,11 +2654,15 @@ sub _process_creation_epoch_posix {
             return $btime + $start_ticks / $hz;
         }
     }
-    my ( $lstart, undef, $exit_code ) = capture {
+    my ( $lstart, $stderr, $exit_code ) = capture {
         local $ENV{TZ} = 'UTC';
-        system 'ps', '-o', 'lstart=', '-p', $pid;
+        _bounded_system 'ps', '-o', 'lstart=', '-p', $pid;
         return $? >> 8;
     };
+    # Issue 618: a creation time the bound ended is
+    # unknown, never the failed creation bound that reads
+    # a live recorded worker as a bystander.
+    _refuse_unknown_stop_scan( $exit_code, 'collector process creation time', $stderr, undef, $lstart, 1, $pid );
     return if defined $exit_code && $exit_code != 0;
     return if !defined $lstart;
     $lstart =~ s/\s+/ /g;
@@ -2806,12 +2828,15 @@ sub _check_loop_lifetime_owner {
     $self->_shutdown_loop( $name, 'lifetime-owner-gone', $active_workers );
 }
 
-# stop_loop($name)
+# stop_loop($name, $options)
 # Stops a managed collector loop by collector name.
-# Input: collector name string.
+# Input: collector name string and optional hash with record_user_stop boolean.
 # Output: stopped pid integer or undef when missing.
 sub stop_loop {
-    my ( $self, $name ) = @_;
+    my ( $self, $name, $options ) = @_;
+    my $record_user_stop = ref($options) eq 'HASH'
+      && exists $options->{record_user_stop}
+      ? ( $options->{record_user_stop} ? 1 : 0 ) : 1;
     my $pidfile = $self->_pidfile($name);
 
     # A missing pidfile does not mean nothing is running. Returning here - which
@@ -2918,6 +2943,9 @@ sub stop_loop {
         $cleanup_snapshot = { state_absent => 1, pidfile_pid => $recorded_pid };
     }
     my @state_worker_pids = $self->_state_active_worker_pids($name);
+    # Reconcile stale running status after every confirmed cleanup. User
+    # stops write stopped_at; internal stops only clear running counters.
+    my $mark_stopped = 1;
     my $workers_stopped = 1;
     my $already_reaped = $pid ? $self->_reap_child_process($pid) : 0;
     my $same_namespace = $pid ? $self->_same_pid_namespace($pid) : 0;
@@ -2959,7 +2987,7 @@ sub stop_loop {
         my $grace = 20 + 20 * scalar(@state_worker_pids);
         for ( 1 .. $grace ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         # On Windows the loop's SIGTERM handler can never run (Perl kill TERM
         # terminates the process without delivering the signal), so the record
@@ -3005,7 +3033,7 @@ sub stop_loop {
           if $self->_pid_is_running($pid) && !$withheld;
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         # Backstop after the loop is gone: sweep any worker the loop did not
         # reap (the KILL escalation path skips its handler). Fix A keeps the
@@ -3038,12 +3066,19 @@ sub stop_loop {
               if !$workers_stopped;
         }
     }
-    $self->{collectors}->mark_stopped($name);
     if ( $pid && !$same_namespace ) {
-        $self->_cleanup_loop_files( $name, $cleanup_snapshot, $workers_stopped );
+        my $cleaned = $self->_cleanup_loop_files(
+            $name, $cleanup_snapshot, $workers_stopped,
+            $mark_stopped, $record_user_stop );
+        die "Collector '$name' state-file cleanup was not confirmed; record retained\n"
+          if !$cleaned;
         return $pid;
     }
-    $self->_cleanup_loop_files( $name, $cleanup_snapshot, $workers_stopped );
+    my $cleaned = $self->_cleanup_loop_files(
+        $name, $cleanup_snapshot, $workers_stopped,
+        $mark_stopped, $record_user_stop );
+    die "Collector '$name' state-file cleanup was not confirmed; record retained\n"
+      if !$cleaned;
 
     # Nobody found returns what the pidfile recorded (a zero
     # or torn entry, or undef where no pidfile stood): the
@@ -3716,10 +3751,14 @@ sub _read_process_title {
             q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; [Console]::Out.WriteLine($cmd) }},
             $pid,
         );
-        my ( $title, undef, $exit_code ) = capture {
-            system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
+        my ( $title, $stderr, $exit_code ) = capture {
+            _bounded_system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
             return $? >> 8;
         };
+        # Issue 618: unknown refuses. A hung title scan made
+        # a live loop unrecognized, so its stop marked it
+        # stopped and destroyed its record over it.
+        _refuse_unknown_stop_scan( $exit_code, 'collector process title', $stderr );
         return if defined $exit_code && $exit_code != 0;
         return if !defined $title;
         $title =~ s/\s+$//;
@@ -3727,10 +3766,11 @@ sub _read_process_title {
         return $title;
     }
 
-    my ( $title, undef, $exit_code ) = capture {
-        system 'ps', '-o', 'args=', '-p', $pid;
+    my ( $title, $stderr, $exit_code ) = capture {
+        _bounded_system 'ps', '-o', 'args=', '-p', $pid;
         return $? >> 8;
     };
+    _refuse_unknown_stop_scan( $exit_code, 'collector process title', $stderr, undef, $title, 1, $pid );
     return if defined $exit_code && $exit_code != 0;
     $title =~ s/\s+$// if defined $title;
     return $title;
@@ -3768,7 +3808,7 @@ sub _read_process_state {
     }
 
     my ( $state, undef, $exit_code ) = capture {
-        system 'ps', '-o', 'stat=', '-p', $pid;
+        _bounded_system 'ps', '-o', 'stat=', '-p', $pid;
         return $? >> 8;
     };
     return if defined $exit_code && $exit_code != 0;
@@ -3929,7 +3969,7 @@ sub _replace_path_via_powershell {
           . ' -Force',
     );
     my ( $stdout, $stderr, $exit_code ) = capture {
-        system $powershell, '-NoLogo', '-NoProfile', '-Command', join '; ', @script;
+        _bounded_system $powershell, '-NoLogo', '-NoProfile', '-Command', join '; ', @script;
         return $? >> 8;
     };
     return ( 1, '' ) if $exit_code == 0;
@@ -4022,13 +4062,15 @@ sub _spawn_windows_background_command {
 
 
 
-# _cleanup_loop_files($name, $expected)
+# _cleanup_loop_files($name, $expected, $workers_stopped, $mark_stopped, $record_user_stop)
 # Removes persisted loop files only while the publication lock protects the
 # expected generation and no active worker records remain.
 # Input: collector name string and expected state hash or state-absent snapshot.
+#        booleans for worker completion, status recording, and user-stop state.
 # Output: true when cleanup ran, false when current files must be retained.
 sub _cleanup_loop_files {
-    my ( $self, $name, $expected, $workers_stopped ) = @_;
+    my ( $self, $name, $expected, $workers_stopped, $mark_stopped,
+        $record_user_stop ) = @_;
     return $self->_with_loop_publication_lock( $name, sub {
         my $state_file = $self->_statefile($name);
         my $pidfile = $self->_pidfile($name);
@@ -4052,7 +4094,9 @@ sub _cleanup_loop_files {
         }
         elsif ( ref($expected) eq 'HASH' && !$expected->{state_absent} ) {
             return 0 if -e $pidfile || -l $pidfile;
-            return 1;
+            # The loop may have handled TERM and removed both files itself.
+            # With no pidfile there is no replacement generation to adopt;
+            # continue so the caller can reconcile status under this lock.
         }
         if ( ref($expected) eq 'HASH' && $expected->{state_absent}
             && defined $expected->{pidfile_pid} && -f $pidfile )
@@ -4061,9 +4105,40 @@ sub _cleanup_loop_files {
             chomp $recorded if defined $recorded;
             return 0 if !defined $recorded || $recorded ne "$expected->{pidfile_pid}";
         }
-        unlink $pidfile if -f $pidfile;
-        unlink $state_file if -f $state_file;
-        return 1;
+        if ($mark_stopped) {
+            my $recorded = eval {
+                if ($record_user_stop) {
+                    $self->{collectors}->record_stopped($name);
+                }
+                else {
+                    $self->{collectors}->clear_running($name);
+                }
+                1;
+            };
+            if ( !$recorded ) {
+                my $error = $@ || 'unknown status error';
+                chomp $error;
+                warn "Unable to record collector '$name' stopped status: $error\n";
+                return 0;
+            }
+        }
+        my $cleanup_ok = 1;
+        for my $file ( $state_file, $pidfile ) {
+            next if !-e $file && !-l $file;
+            my ( $removed, $error );
+            {
+                local $! = 0;
+                $removed = $self->_unlink_path($file);
+                $error = "$!" if !$removed;
+            }
+            next if $removed && !-e $file && !-l $file;
+            $error = 'path remains after removal attempt'
+              if !defined $error || $error eq '';
+            warn "Unable to remove collector state file $file: $error\n";
+            $cleanup_ok = 0;
+            last;
+        }
+        return $cleanup_ok ? 1 : 0;
     } );
 }
 
@@ -4081,7 +4156,10 @@ sub _with_loop_publication_lock {
     my $lockfile = File::Spec->catfile(
         $self->{paths}->collectors_root, ".${name}.publication.lock" );
     open my $lock, '>>', $lockfile or die "Unable to open collector publication lock $lockfile: $!";
-    flock( $lock, LOCK_EX ) or die "Unable to lock collector publication lock $lockfile: $!";
+    if ( !_lock_file_until_stop_deadline( $lock, $lockfile, 'collector publication' ) ) {
+        close $lock or die "Unable to close expired collector publication lock $lockfile: $!";
+        return 0;
+    }
     local $LOOP_PUBLICATION_LOCK_DEPTH{$name} = 1;
     my $wantarray = wantarray;
     my ( @result, $result );

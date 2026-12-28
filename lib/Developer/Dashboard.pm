@@ -1063,6 +1063,58 @@ processes with C<taskkill>. So a name-rejecting Perl
 is supported on the central path and not promised a clean stop on every
 path; that gap is a defect, not a property.
 
+Stop commands and process scans share one 180-second wall-clock deadline.
+A timeout or unreadable scan cannot be reported as a clean stop. On POSIX,
+if a saved-Ajax worker is live while its process-tree census cannot be read,
+the worker record is marked unjudged. A later successful listing does not
+clear that mark because a child may have left the visible tree during the
+unreadable interval; the record is kept and the stop reports the uncertainty.
+An empty process-tree result is unknown as well as a failed read, both for the
+initial census and for records published during escalation. Saved Ajax record
+locks use nonblocking waits during a stop. Before consuming a record, cleanup
+holds the same sibling lock as publishers, reloads the current generation,
+sticky unjudged mark and retained child pairs, and keeps the record if that
+state cannot be judged clear. It takes a fresh process listing to judge the
+reloaded pairs. Escape cleanup follows the same rule. When cleanup keeps a
+record, newly merged retained child pairs are written back while the sibling
+lock is still held. A signal escape re-entering interrupted cleanup keeps the
+record without reacquiring its active lock.
+Bounded external commands leave up to 2.5 seconds inside that deadline for
+termination and reaping; a command is not started when that cleanup window
+cannot be preserved.
+Windows shutdown polling uses the same deadline-charged wait and passes the
+runtime sleep callback so its polling seam remains observable.
+The Windows taskkill helper gets a bounded chance to finish the process tree
+before fallback cleanup; helper cleanup and command reaping stay inside the
+reserved deadline window.
+Bounded POSIX command cleanup keeps the process-group leader unreaped until
+the final signal is sent to any surviving group members, preventing a reused
+group id from receiving that signal. An all-scope restart reports collectors
+that remain live as C<left standing> entries in its result, with their stop
+details. Automatic restart selection excludes manual collectors even when a
+structured stop result says they stopped; manual jobs remain on-demand.
+Windows listener discovery accepts only the specific no-match response as an
+empty listener table. Other query errors refuse a clean stop, and a missing
+per-process title reader has no alternate road and also refuses. Per-pid C<ps>
+title and creation-time queries accept the silent missing-pid result as an
+absent process while still refusing timeouts and real scan errors. A
+creation-time query also refuses when C<ps> cannot start.
+Web-state and collector publication locks poll nonblocking against the shared
+stop deadline and retain state when the lock cannot be acquired in time.
+Collector status and log locks use the same deadline during stop operations and
+keep their established blocking behavior outside a stop. Stop status updates
+run before loop-file removal, and internal cleanup clears stale running counters
+without recording a user-stop timestamp. If a collector removes its own loop
+files after TERM, the waiting stop still reconciles status under the publication
+lock. Internal rollback, watchdog, and update stops do not create user-stop
+records.
+Unconfirmed collector cleanup remains an unclean stop result. Post-KILL confirmation
+uses that same deadline. Internal restart returns
+detailed stop results without recording idle collectors as user-stopped.
+Configured automatic idle collectors still take part in restart selection;
+manual collectors remain on-demand. A surviving supervisor and any automatic
+restarts withheld by it remain explicit in the result.
+
 Create a helper login user:
 
   d2 auth add-user <username> <password>

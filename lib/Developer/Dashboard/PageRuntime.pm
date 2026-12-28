@@ -9,6 +9,7 @@ use Capture::Tiny qw(capture);
 use Encode qw(decode encode FB_CROAK FB_QUIET LEAVE_SRC);
 use Developer::Dashboard::Codec qw(strip_transient_params);
 use Developer::Dashboard::DataHelper qw(j je);
+use Fcntl qw(:flock);
 use File::Spec;
 use File::Temp qw(tempfile);
 use bytes ();
@@ -1524,6 +1525,15 @@ sub _sweep_saved_ajax_spawn_records {
     closedir $dh;
     for my $name (@names) {
         my $path = File::Spec->catfile( $dir, $name );
+        my $lock_path = "$path.lock";
+        open my $lock_fh, '>>', $lock_path or do {
+            warn "Dashboard ajax spawn record $path could not be opened for sweep locking: $!; record retained\n";
+            next;
+        };
+        if ( !flock( $lock_fh, LOCK_EX | LOCK_NB ) ) {
+            warn "Dashboard ajax spawn record $path could not be locked for sweep: $!; record retained\n";
+            next;
+        }
         open my $fh, '<', $path or next;
         my $content = do { local $/; <$fh> };
         close $fh;
@@ -1531,13 +1541,14 @@ sub _sweep_saved_ajax_spawn_records {
         my %rec;
         my @pairs;
         for my $line ( split /\n/, $content ) {
-            $rec{$1} = $2 if $line =~ /\A(pid|pgid|starttime)=(.*)\z/;
+            $rec{$1} = $2 if $line =~ /\A(pid|pgid|starttime|census_unjudged)=(.*)\z/;
             if ( $line =~ /\Apair=(\d+):(\d+)(?::(\d+))?\z/ ) {
                 push @pairs,
                   [ $1 + 0, $2 + 0, defined $3 ? $3 + 0 : undef ];
             }
         }
         next if !defined $rec{pid} || $rec{pid} !~ /^\d+$/;
+        next if defined $rec{census_unjudged} && $rec{census_unjudged} eq '1';
         next if defined _saved_ajax_start_token( $rec{pid} );
         my $pgid = defined $rec{pgid} && $rec{pgid} =~ /^\d+$/ ? $rec{pgid} : $rec{pid};
         next if kill 0, -$pgid;
@@ -2941,6 +2952,11 @@ for the worker and its proven descendants to exit on their own, so a worker
 that installs a
 SIGTERM handler can reap its children, remove scratch files, and flush partial
 output before the SIGKILL escalation clears whatever is left.
+On the next POSIX saved-Ajax spawn, the record sweep takes the same stable
+sibling lock as publishers before reading or removing each record. It retains
+any record with a persisted C<census_unjudged> latch, and removes only an
+unlatched record whose worker, process group, and retained pairs are proved
+gone.
 
 On Windows, a saved Ajax worker's exit is confirmed before it is collected:
 the native process check reports whether the worker has exited, and nothing
