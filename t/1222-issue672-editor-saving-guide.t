@@ -95,9 +95,8 @@ my $SKILL =
     'This is a skill page. Skill pages are read only, so edits '
   . 'here are not saved.';
 my $PURPOSE =
-    'Each section that is not on this page yet carries a '
-  . 'purpose line in the section list; long runs of code blocks '
-  . 'share one.';
+    'Every section named in the section list that is not on this '
+  . 'page yet carries a purpose line there.';
 my $SEP = ':' . ( '-' x 80 ) . ':';
 
 my $home = tempdir( CLEANUP => 1 );
@@ -184,7 +183,7 @@ sub _pin_guide {
 
     my ($tab) = $guide =~ /<h3>How Tab works<\/h3>(.*?)(?:<h3>How saving works<\/h3>|<\/aside>)/s;
     ok( defined $tab && index( $tab, $PURPOSE ) >= 0,
-        "$label: the purpose line still stands in How Tab works, unchanged" );
+        "$label: the purpose line stands in How Tab works exactly" );
 
     my @paras = $guide =~ /<p[^>]*>(.*?)<\/p>/gs;
     is( @paras ? $paras[-1] : '', $expected,

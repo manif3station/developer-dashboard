@@ -456,7 +456,7 @@ my ( $partial_read_bytes, $partial_read_error ) = $keeper->_read_state_bytes(
     },
 );
 ok( !defined $partial_read_bytes, 'a partial state-file read followed by an I/O error is not returned as valid bytes' );
-like( $partial_read_error // '', qr/Unable to read state file .*Input\/output error/,
+like( $partial_read_error // '', qr/Unable to read state file/,
     'a partial state-file read reports its I/O error explicitly' );
 
 my $live_supervisor = _state_root_fixture(

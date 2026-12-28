@@ -1,0 +1,156 @@
+name: Issue 549 native WebSocket proof
+
+on:
+  pull_request:
+    branches:
+      - revolution
+    paths:
+      - '.github/workflows/issue-549-native-websocket.yml'
+      - 'lib/Developer/Dashboard/WebSocket.pm'
+      - 'lib/Developer/Dashboard/Guide/WebSocket.pod'
+      - 'share/public/js/websocket.js'
+      - 't/1069-websocket-js-liveness.t'
+      - 't/1177-issue549-websocket-unicode-liveness.t'
+      - 't/lib/Local/ws-549-driver.js'
+      - 't/lib/Local/ws-liveness-driver.js'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-549-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-websocket-proof:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux AMD64
+            runner: ubuntu-24.04
+          - name: Linux ARM64
+            runner: ubuntu-24.04-arm
+          - name: macOS ARM64
+            runner: macos-26
+          - name: Windows AMD64
+            runner: windows-2025
+
+    steps:
+      - name: Check out the ticket revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up threaded Perl 5.40
+        if: runner.os != 'Windows'
+        uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
+        with:
+          perl-version: '5.40'
+          multi-thread: true
+
+      - name: Install declared dependencies
+        if: runner.os != 'Windows'
+        run: cpanm --installdeps --notest .
+
+      - name: Install declared dependencies on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $expatInclude = Join-Path $strawberryRoot 'c\include'
+          $expatLibrary = Join-Path $strawberryRoot 'c\lib'
+          $strawberryBin = Join-Path $strawberryRoot 'c\bin'
+          if (!(Test-Path (Join-Path $expatInclude 'expat.h')) -or !(Test-Path $expatLibrary)) {
+            throw "Strawberry Perl Expat development files missing: $expatInclude / $expatLibrary"
+          }
+          $env:EXPATINCPATH = $expatInclude
+          $env:EXPATLIBPATH = $expatLibrary
+          $env:PATH = "$strawberryBin;$env:PATH"
+          cpanm --verbose --installdeps --notest .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Report native Perl platform
+        run: perl -V
+
+      - name: Build XS and native targets
+        if: runner.os != 'Windows'
+        run: |
+          perl Makefile.PL || {
+            exit_code=$?
+            echo "perl Makefile.PL failed with exit code ${exit_code}" >&2
+            exit "$exit_code"
+          }
+          make -j 10 || {
+            exit_code=$?
+            echo "make -j 10 failed with exit code ${exit_code}" >&2
+            exit "$exit_code"
+          }
+
+      - name: Build XS and native targets on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $strawberryTools = Join-Path $strawberryRoot 'c\bin'
+          $expatInclude = Join-Path $strawberryRoot 'c\include'
+          $expatLibrary = Join-Path $strawberryRoot 'c\lib'
+          if (!(Test-Path (Join-Path $strawberryTools 'gcc.exe'))) {
+            throw "Strawberry Perl compiler missing: $strawberryTools\gcc.exe"
+          }
+          if (!(Test-Path (Join-Path $expatInclude 'expat.h')) -or !(Test-Path $expatLibrary)) {
+            throw "Strawberry Perl Expat development files missing: $expatInclude / $expatLibrary"
+          }
+          $env:PATH = "$strawberryTools;$env:PATH"
+          $env:EXPATINCPATH = $expatInclude
+          $env:EXPATLIBPATH = $expatLibrary
+          $gcc = (Get-Command gcc).Source
+          Write-Host "Native compiler: $gcc"
+          if (!$gcc.StartsWith($strawberryTools, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Unexpected Windows compiler selected: $gcc"
+          }
+          perl Makefile.PL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gmake -j 10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install GNU timeout on macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install coreutils
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Require Unix liveness driver tools
+        if: runner.os != 'Windows'
+        run: |
+          command -v node >/dev/null 2>&1 || {
+            echo 'Node is required for the Issue 549 liveness driver.' >&2
+            exit 1
+          }
+          command -v timeout >/dev/null 2>&1 || {
+            echo 'GNU timeout is required for the Issue 549 liveness driver.' >&2
+            exit 1
+          }
+
+      - name: Run Issue 549 liveness tests on Unix
+        if: runner.os != 'Windows'
+        run: prove -j 10 -blv t/1069-websocket-js-liveness.t t/1177-issue549-websocket-unicode-liveness.t
+
+      - name: Run Issue 549 liveness tests on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $perlRoot = Split-Path $perlBin -Parent
+          $siteLib = Join-Path $perlRoot 'site\lib'
+          $env:PERL5LIB = $siteLib + ';' + $env:PERL5LIB
+          $env:PERL5OPT = "-I$siteLib" + ' ' + $env:PERL5OPT
+          perl -MSocket -e 'print "$Socket::VERSION $INC{q{Socket.pm}}\n"; exit($Socket::VERSION < 2.041 ? 1 : 0)'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows focused tests require the installed Strawberry Socket 2.041 or newer' }
+          $env:DD_REQUIRE_NODE = '1'
+          prove -j 10 -blv t/1069-websocket-js-liveness.t t/1177-issue549-websocket-unicode-liveness.t
+          if ($LASTEXITCODE -ne 0) { throw 'Issue 549 focused tests failed on native Windows' }
