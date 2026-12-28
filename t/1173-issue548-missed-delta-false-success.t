@@ -1052,11 +1052,19 @@ SKIP: {
         $macmenu_original = <$macmenu_fh>;
         close $macmenu_fh;
     }
-    write_file( $macmenu_status, "this is not json\n" );
+    my $isolated_status_root = File::Spec->catdir( $home, 'isolated-indicator-root' );
+    my $isolated_status_dir = File::Spec->catdir( $isolated_status_root, 'macmenu-test' );
+    make_path($isolated_status_dir);
+    my $isolated_status = File::Spec->catfile( $isolated_status_dir, 'status.json' );
+    write_file( $isolated_status, "this is not json\n" );
+    my $isolated_indicator_store = bless {
+        paths => bless( { roots => [$isolated_status_root] }, 'Local::Issue548RootPath' ),
+    }, 'Developer::Dashboard::IndicatorStore';
+    ok( !defined $isolated_indicator_store->_read_indicator_file_uncached($isolated_status),
+        'isolated malformed status fixture is invalid JSON' );
     ok( !Developer::Dashboard::WebSocket::_collectors_visible_configured(
-            { status_host => { config => $config, prompt => { indicators => $indicators } } } ),
+            { status_host => { config => $config, prompt => { indicators => $isolated_indicator_store } } } ),
         'a corrupt indicator record does not turn a broken payload into a retained snapshot' );
-    write_file( $macmenu_status, $macmenu_original );
     my $visible_job = {
         name => 'visible-test', command => q{perl -e "print 1"}, cwd => 'home',
         interval => 60,
