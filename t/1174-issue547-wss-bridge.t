@@ -267,7 +267,7 @@ my $native_workflow_path = File::Spec->catfile(
     $Bin, '..', '.github', 'workflows', 'issue-547-native-wss.yml'
 );
 SKIP: {
-    skip 'workflow contract is repository-only; distribution archives omit .github', 16
+    skip 'workflow contract is repository-only; distribution archives omit .github', 19
       if _issue547_should_skip_workflow_contract(
         -e $repository_metadata, -e $native_workflow_path );
     my $native_workflow_fh;
@@ -296,6 +296,12 @@ SKIP: {
     like( $native_workflow,
         qr/proofDeadline\s*=\s*900.*?\.Kill\(\$true\).*?exit\s+124/s,
         'issue 547 workflow contract: Windows terminates proof after its 15-minute diagnostic bound' );
+    like( $native_workflow, qr/\$null\s*=\s*\$proof\.Handle/,
+        'issue 547 workflow contract: Windows caches the proof process handle before reading its exit code' );
+    like( $native_workflow, qr/Get-Content\s+-Path\s+\$progressFile\s+-Tail\s+1\s+-ErrorAction\s+SilentlyContinue/,
+        'issue 547 workflow contract: Windows tolerates transient progress-file read sharing violations' );
+    like( $native_workflow, qr/Write-Host\s+"::error::.*?\.Kill\(\$true\)/s,
+        'issue 547 workflow contract: Windows reports timeout without aborting before process termination' );
     like( $native_workflow, qr/DD_REQUIRE_NODE/,
         'issue 547 workflow contract: Node-backed bridge cells cannot silently skip' );
     like( $native_workflow, qr/DD_REQUIRE_ITHREADS/,

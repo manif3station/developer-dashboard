@@ -187,6 +187,7 @@ jobs:
             '/d', '/c',
             'prove -j 10 -blv t/1174-issue547-wss-bridge.t t/1179-issue547-steward-owner-watch.t'
           ) -NoNewWindow -PassThru
+          $null = $proof.Handle
           $watch = [Diagnostics.Stopwatch]::StartNew()
           $proofDeadline = 900
           $lastStage = 'no Windows stage marker yet'
@@ -196,7 +197,7 @@ jobs:
             $proof.Refresh()
             if ($proof.HasExited) { break }
             if (Test-Path $progressFile) {
-              $marker = Get-Content -Path $progressFile -Tail 1
+              $marker = Get-Content -Path $progressFile -Tail 1 -ErrorAction SilentlyContinue
               if ($marker) { $lastStage = $marker }
             }
             $elapsed = [int]$watch.Elapsed.TotalSeconds
@@ -205,7 +206,7 @@ jobs:
               $lastHeartbeat = $elapsed
             }
             if ($elapsed -ge $proofDeadline) {
-              Write-Error "Issue 547 Windows proof exceeded its $proofDeadline-second bound; terminating prove."
+              Write-Host "::error::Issue 547 Windows proof exceeded its $proofDeadline-second bound; terminating prove."
               $proof.Kill($true)
               $proof.WaitForExit()
               exit 124
