@@ -78,22 +78,68 @@ my @started_loops;
 # Output: list of running loop records that remain after cleanup.
 sub stop_fixture_loops {
     my ( $loop_runner, $loop_names ) = @_;
+    my @original_names = @{$loop_names};
     my @errors;
-    for my $name ( @{$loop_names} ) {
+    my %stop_failed;
+    for my $name (@original_names) {
         my $stopped = eval { $loop_runner->stop_loop($name); 1 };
         if ( !$stopped ) {
             my $error = $@ || "unknown stop error for $name";
             chomp $error;
             push @errors, $error;
+            $stop_failed{$name} = 1;
         }
     }
-    @{$loop_names} = ();
+    my @running_loops;
+    my $enumerated = eval {
+        @running_loops = $loop_runner->running_loops();
+        1;
+    };
+    if ( !$enumerated ) {
+        my $error = $@ || 'unknown running-loop read error';
+        chomp $error;
+        push @errors, $error;
+        @{$loop_names} = @original_names;
+        die join "\n", @errors;
+    }
+    my %running_names = map { $_->{name} => 1 } @running_loops;
+    @{$loop_names} = grep { $stop_failed{$_} || $running_names{$_} } @original_names;
+    push @errors, 'fixture loops remain running: ' . join( ', ', @{$loop_names} )
+      if @{$loop_names} && !@errors;
     die join "\n", @errors if @errors;
-    return $loop_runner->running_loops();
+    return @running_loops;
+}
+
+{
+    no warnings qw(redefine once);
+    my @failed_names = qw(flowA flowB pulse);
+    my $cleanup_error;
+    local *Developer::Dashboard::CollectorRunner::stop_loop = sub {
+        my ( $loop_runner, $name ) = @_;
+        die "fixture stop failed for $name\n" if $name eq 'flowB';
+        return 1;
+    };
+    local *Developer::Dashboard::CollectorRunner::running_loops = sub {
+        return ( { name => 'flowB' } );
+    };
+    my $fake_runner = bless {}, 'Developer::Dashboard::CollectorRunner';
+    eval { stop_fixture_loops( $fake_runner, \@failed_names ); 1 };
+    $cleanup_error = $@;
+    like( $cleanup_error, qr/fixture stop failed for flowB/,
+        'fixture stop failures remain visible' );
+    is_deeply( \@failed_names, ['flowB'],
+        'a failed fixture loop stays registered for the end cleanup retry' );
 }
 
 END {
-    stop_fixture_loops( $runner, \@started_loops ) if @started_loops;
+    if (@started_loops) {
+        my $cleaned = eval { stop_fixture_loops( $runner, \@started_loops ); 1 };
+        if ( !$cleaned ) {
+            my $error = $@ || 'unknown fixture-loop cleanup error';
+            chomp $error;
+            print STDERR "t/1059 fixture cleanup failed: $error\n";
+        }
+    }
 }
 
 my @jobs;
