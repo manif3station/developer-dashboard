@@ -368,6 +368,12 @@ sub _state_root_holder_census {
                     }
                 }
                 else {
+                    if ( !_collect_torn_worker_pids( $raw, \@pids ) ) {
+                        return {
+                            retain => 1,
+                            reason => "Torn collector loop worker collection cannot be inspected safely in $path",
+                        };
+                    }
                     while ( $raw =~ /(?:\A|[\{,\s])(?:"|')?(?:[A-Za-z_]+_)?pid(?:"|')?\s*:\s*(?:"|')?([1-9][0-9]*)/g ) {
                         push @pids, $1;
                     }
@@ -434,21 +440,44 @@ sub _is_state_record_directory {
 # Output: ( raw file bytes, undef ) or ( undef, explicit error text ).
 sub _read_state_record {
     my ( $self, $path ) = @_;
+    return $self->_read_state_bytes($path);
+}
+
+# _read_state_bytes($path, $reader)
+# Reads a complete raw file and rejects any I/O error, including one after partial bytes.
+# Input: file path and optional read callback receiving filehandle, scalar reference, and
+#        maximum bytes; the callback returns bytes read or undef on error.
+# Output: (complete raw bytes, undef) or (undef, explicit error text).
+sub _read_state_bytes {
+    my ( $self, $path, $reader ) = @_;
     open my $fh, '<:raw', $path
-      or return ( undef, "Unable to read state record $path: $!" );
-    local $/;
-    $! = 0;
-    my $raw = <$fh>;
-    if ( !defined $raw ) {
-        my $read_error = $!;
-        if ($read_error) {
+      or return ( undef, "Unable to read state file $path: $!" );
+    my $raw = '';
+    my $read_chunk = $reader || sub {
+        my ( $handle, $chunk_ref, $limit ) = @_;
+        my $chunk = '';
+        my $count = sysread( $handle, $chunk, $limit );
+        ${$chunk_ref} = $chunk if defined $count;
+        return $count;
+    };
+    while (1) {
+        my $chunk = '';
+        $! = 0;
+        my $count = $read_chunk->( $fh, \$chunk, 65536 );
+        if ( !defined $count ) {
+            my $read_error = $! || 'unknown I/O error';
             close $fh;
-            return ( undef, "Unable to read state record $path: $read_error" );
+            return ( undef, "Unable to read state file $path: $read_error" );
         }
-        $raw = '';
+        last if $count == 0;
+        if ( $count < 0 || length($chunk) != $count ) {
+            close $fh;
+            return ( undef, "Unable to read state file $path: inconsistent read length" );
+        }
+        $raw .= $chunk;
     }
     close $fh
-      or return ( undef, "Unable to close state record $path: $!" );
+      or return ( undef, "Unable to close state file $path: $!" );
     return ( $raw, undef );
 }
 
@@ -493,6 +522,83 @@ sub _collect_record_pids {
         _collect_record_pids( $_, $pids ) for @{$record};
     }
     return 1;
+}
+
+# _collect_torn_worker_pids($raw, $pids)
+# Recovers complete persisted worker PID collections from an otherwise malformed loop record.
+# Input: raw torn record bytes and array reference receiving numeric PID strings.
+# Output: true when every worker collection is complete and inspectable, false otherwise.
+sub _collect_torn_worker_pids {
+    my ( $raw, $pids ) = @_;
+    while ( $raw =~ /["']active_worker_pids["']\s*:\s*/g ) {
+        my $start = pos($raw);
+        my $end = _matching_json_collection_end( $raw, $start, '[' );
+        return 0 if !defined $end;
+        my $collection = substr( $raw, $start, $end - $start + 1 );
+        my $workers = eval { json_decode_stored($collection) };
+        return 0 if $@ || ref($workers) ne 'ARRAY';
+        for my $pid ( @{$workers} ) {
+            return 0 if !defined $pid || ref($pid) || $pid !~ /\A[1-9][0-9]*\z/;
+            push @{$pids}, $pid;
+        }
+        pos($raw) = $end + 1;
+    }
+    while ( $raw =~ /["']active_worker_tokens["']\s*:\s*/g ) {
+        my $start = pos($raw);
+        my $end = _matching_json_collection_end( $raw, $start, '{' );
+        return 0 if !defined $end;
+        my $collection = substr( $raw, $start, $end - $start + 1 );
+        my $workers = eval { json_decode_stored($collection) };
+        return 0 if $@ || ref($workers) ne 'HASH';
+        for my $pid ( keys %{$workers} ) {
+            return 0 if $pid !~ /\A[1-9][0-9]*\z/;
+            push @{$pids}, $pid;
+        }
+        pos($raw) = $end + 1;
+    }
+    return 1;
+}
+
+# _matching_json_collection_end($raw, $start, $opening)
+# Finds the matching close delimiter for one worker collection while respecting JSON strings.
+# Input: raw record bytes, opening-delimiter offset, and expected opening bracket or brace.
+# Output: matching delimiter offset, or undef when the collection is incomplete or malformed.
+sub _matching_json_collection_end {
+    my ( $raw, $start, $opening ) = @_;
+    return if !defined $start || substr( $raw, $start, 1 ) ne $opening;
+    my @closing = ( $opening eq '[' ? ']' : '}' );
+    my $in_string = 0;
+    my $escaped = 0;
+    for ( my $index = $start + 1; $index < length($raw); $index++ ) {
+        my $char = substr( $raw, $index, 1 );
+        if ($in_string) {
+            if ($escaped) {
+                $escaped = 0;
+            }
+            elsif ( $char eq '\\' ) {
+                $escaped = 1;
+            }
+            elsif ( $char eq '"' ) {
+                $in_string = 0;
+            }
+            next;
+        }
+        if ( $char eq '"' ) {
+            $in_string = 1;
+            next;
+        }
+        if ( $char eq '[' ) {
+            push @closing, ']';
+        }
+        elsif ( $char eq '{' ) {
+            push @closing, '}';
+        }
+        elsif ( $char eq ']' || $char eq '}' ) {
+            return if !@closing || pop(@closing) ne $char;
+            return $index if !@closing;
+        }
+    }
+    return;
 }
 
 # _state_root_has_live_collectors($dir)
@@ -584,18 +690,9 @@ sub _state_root_has_live_collectors {
 # Output: (first line, undef, raw bytes) or (undef, visible error string).
 sub _read_collector_pidfile {
     my ( $self, $pidfile ) = @_;
-    open my $fh, '<:raw', $pidfile
-      or return ( undef, "Unable to read collector PID entry $pidfile: $!" );
-    local $/;
-    $! = 0;
-    my $raw = <$fh>;
-    my $read_error = $!;
-    if ( !defined $raw && $read_error ) {
-        close $fh;
-        return ( undef, "Unable to read collector PID entry $pidfile: $read_error" );
-    }
-    $raw = '' if !defined $raw;
-    close $fh or return ( undef, "Unable to close collector PID entry $pidfile: $!" );
+    my ( $raw, $read_error ) = $self->_read_state_bytes($pidfile);
+    return ( undef, "Unable to read collector PID entry $pidfile: $read_error" )
+      if defined $read_error;
     my ($pid) = split /\r?\n/, $raw, 2;
     return ( $pid, undef, $raw );
 }
@@ -615,18 +712,9 @@ sub _read_state_metadata {
     }
     return _state_metadata_result( $want_error, undef, "Runtime metadata cannot be safely read: $file" )
       if -l _ || !-f _;
-    open my $fh, '<:raw', $file
-      or return _state_metadata_result( $want_error, undef, "Unable to read runtime metadata $file: $!" );
-    local $/;
-    $! = 0;
-    my $raw = <$fh>;
-    my $read_error = $!;
-    if ( !defined $raw && $read_error ) {
-        close $fh;
-        return _state_metadata_result( $want_error, undef, "Unable to read runtime metadata $file: $read_error" );
-    }
-    close $fh
-      or return _state_metadata_result( $want_error, undef, "Unable to close runtime metadata $file: $!" );
+    my ( $raw, $read_error ) = $self->_read_state_bytes($file);
+    return _state_metadata_result( $want_error, undef, "Unable to read runtime metadata $file: $read_error" )
+      if defined $read_error;
     my $data = eval { json_decode_stored($raw) };
     return _state_metadata_result( $want_error, undef, "Runtime metadata is invalid: $file", 'undef' )
       if !$data || ref($data) ne 'HASH';

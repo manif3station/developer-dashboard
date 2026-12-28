@@ -8,7 +8,7 @@ use File::Basename qw(dirname);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
-use Errno qw(EPERM);
+use Errno qw(EIO EPERM);
 
 use lib 'lib';
 
@@ -234,6 +234,72 @@ ok( -d $live_worker_tokens, 'a live PID key in active_worker_tokens retains the 
 ok( grep( { $_->{path} eq $live_worker_tokens } @{ $worker_tokens_result->{retained} } ),
     'the active_worker_tokens retention is named' );
 
+my $torn_worker_array = _state_root_fixture(
+    'issue736-torn-worker-array',
+    7200,
+    {
+        'collectors/alpha/loop.json' =>
+          '{"pid":' . $dead_pid_fixture . ',"active_worker_pids":[' . $current_pid,
+        'runtime.json' => json_encode_stored({ runtime_root => '/gone/torn-worker-array' }),
+    },
+);
+my $torn_worker_array_bytes = _root_bytes($torn_worker_array);
+my $torn_worker_array_result = _cleanup_root( $torn_worker_array, 60 );
+ok( -d $torn_worker_array,
+    'an incomplete active_worker_pids collection retains the root when its contents cannot be fully inspected' );
+is_deeply( _root_bytes($torn_worker_array), $torn_worker_array_bytes,
+    'the torn worker-array holder root remains byte-identical' );
+ok( grep( { $_->{path} eq $torn_worker_array } @{ $torn_worker_array_result->{retained} } ),
+    'housekeeping names the root retained for an incomplete worker array' );
+
+my $torn_worker_tokens = _state_root_fixture(
+    'issue736-torn-worker-tokens',
+    7200,
+    {
+        'collectors/alpha/loop.json' =>
+          '{"pid":' . $dead_pid_fixture . ',"active_worker_tokens":{"' . $current_pid . '":',
+        'runtime.json' => json_encode_stored({ runtime_root => '/gone/torn-worker-tokens' }),
+    },
+);
+my $torn_worker_tokens_bytes = _root_bytes($torn_worker_tokens);
+my $torn_worker_tokens_result = _cleanup_root( $torn_worker_tokens, 60 );
+ok( -d $torn_worker_tokens,
+    'an incomplete active_worker_tokens map retains the root when its contents cannot be fully inspected' );
+is_deeply( _root_bytes($torn_worker_tokens), $torn_worker_tokens_bytes,
+    'the torn worker-token holder root remains byte-identical' );
+ok( grep( { $_->{path} eq $torn_worker_tokens } @{ $torn_worker_tokens_result->{retained} } ),
+    'housekeeping names the root retained for an incomplete worker-token map' );
+
+my $torn_dead_worker_array = _state_root_fixture(
+    'issue736-torn-dead-worker-array',
+    7200,
+    {
+        'collectors/alpha/loop.json' =>
+          '{"pid":' . $dead_pid_fixture . ',"active_worker_pids":[' . $dead_pid_fixture . '],"broken":',
+        'runtime.json' => json_encode_stored({ runtime_root => '/gone/torn-dead-worker-array' }),
+    },
+);
+my $torn_dead_worker_array_result = _cleanup_root( $torn_dead_worker_array, 60 );
+ok( !-e $torn_dead_worker_array,
+    'a torn record with a complete dead worker array remains eligible for age cleanup' );
+ok( grep( { $_->{path} eq $torn_dead_worker_array } @{ $torn_dead_worker_array_result->{removed} } ),
+    'age cleanup reports the torn no-live-worker array root' );
+
+my $torn_dead_worker_tokens = _state_root_fixture(
+    'issue736-torn-dead-worker-tokens',
+    7200,
+    {
+        'collectors/alpha/loop.json' => '{"pid":' . $dead_pid_fixture
+          . ',"active_worker_tokens":{"' . $dead_pid_fixture . '":{"ticks":1}},"broken":',
+        'runtime.json' => json_encode_stored({ runtime_root => '/gone/torn-dead-worker-tokens' }),
+    },
+);
+my $torn_dead_worker_tokens_result = _cleanup_root( $torn_dead_worker_tokens, 60 );
+ok( !-e $torn_dead_worker_tokens,
+    'a torn record with a complete dead worker-token map remains eligible for age cleanup' );
+ok( grep( { $_->{path} eq $torn_dead_worker_tokens } @{ $torn_dead_worker_tokens_result->{removed} } ),
+    'age cleanup reports the torn no-live-worker token root' );
+
 my @worker_token_pids;
 Developer::Dashboard::Housekeeper::_collect_record_pids(
     { active_worker_tokens => { 41 => { pid => 42 } } },
@@ -326,6 +392,25 @@ my $failed_record_result;
 ok( -d $failed_record_read, 'a failed state record read retains the root' );
 like( $failed_record_result->{retained}[0]{reason} // '', qr/simulated read error/,
     'the failed state record read is named' );
+
+my $partial_read_path = File::Spec->catfile( $failed_record_read, 'runtime.json' );
+my $partial_read_count = 0;
+my ( $partial_read_bytes, $partial_read_error ) = $keeper->_read_state_bytes(
+    $partial_read_path,
+    sub {
+        my ( $fh, $chunk_ref, $limit ) = @_;
+        $partial_read_count++;
+        if ( $partial_read_count == 1 ) {
+            ${$chunk_ref} = 'partial bytes';
+            return length ${$chunk_ref};
+        }
+        $! = EIO;
+        return;
+    },
+);
+ok( !defined $partial_read_bytes, 'a partial state-file read followed by an I/O error is not returned as valid bytes' );
+like( $partial_read_error // '', qr/Unable to read state file .*Input\/output error/,
+    'a partial state-file read reports its I/O error explicitly' );
 
 my $live_supervisor = _state_root_fixture(
     'issue736-live-supervisor',

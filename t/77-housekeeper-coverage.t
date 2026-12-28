@@ -343,22 +343,18 @@ my $is_root = ( $> == 0 );
 {
     my $keeper = Developer::Dashboard::Housekeeper->new( paths => $paths );
 
-    # DD-598: the PID-reuse regression this ticket exists to fix. This test
-    # process's own pid is a REAL, live pid - but it is not the "live"
-    # collector loop (no DEVELOPER_DASHBOARD_LOOP_NAME=live marker, no
-    # "d2 collector: live" process title). A bare kill(0,$$) used to
-    # be trusted as "still alive"; the fix must reject it on identity.
+    # A live PID alone cannot prove ownership of this root, but it also cannot
+    # safely be dismissed. Housekeeper retains the root until the possible
+    # holder is no longer live.
     my $live_root = File::Spec->catdir( $home, 'live-root' );
     make_path( File::Spec->catdir( $live_root, 'collectors' ) );
     _write_file( File::Spec->catfile( $live_root, 'collectors', 'live.pid' ), "$$\n" );
-    ok( !$keeper->_state_root_has_live_collectors($live_root),
-        '_state_root_has_live_collectors returns false for a live-but-unrelated pid (DD-598 PID-reuse regression)' );
+    ok( $keeper->_state_root_has_live_collectors($live_root),
+        '_state_root_has_live_collectors retains a live PID whose root-scoped ownership is unproven' );
 
-    # Identity confirmed: exercise the wiring (Housekeeper reuses
-    # CollectorRunner's own established identity check rather than
-    # duplicating it - that check's own logic is exhaustively unit-tested in
-    # t/103-collectorrunner-coverage.t) by mocking it to confirm the pid, and
-    # assert Housekeeper passes it the pidfile-basename-derived collector name.
+    # Housekeeper conservatively retains a live PID instead of using an
+    # identity check to dismiss it. CollectorRunner identity checks remain
+    # covered by its own tests and by operations that signal or stop a process.
     {
         no warnings 'redefine';
         my @seen_args;
@@ -368,9 +364,9 @@ my $is_root = ( $> == 0 );
             return 1;
         };
         ok( $keeper->_state_root_has_live_collectors($live_root),
-            '_state_root_has_live_collectors returns true once identity is confirmed' );
-        is_deeply( \@seen_args, [ [ $$, 'live' ] ],
-            '_state_root_has_live_collectors derives the collector name from the pidfile basename and checks identity via CollectorRunner' );
+            '_state_root_has_live_collectors retains the live PID without requiring identity confirmation' );
+        is_deeply( \@seen_args, [],
+            '_state_root_has_live_collectors does not use identity checks to dismiss a possible holder' );
     }
 
     my $dead_pid = Developer::Dashboard::GoRoutine::spawn(
@@ -386,8 +382,8 @@ my $is_root = ( $> == 0 );
     _write_file( File::Spec->catfile( $mixed_collectors, 'empty.pid' ), '' );  # empty -> undef pid
     _write_file( File::Spec->catfile( $mixed_collectors, 'bad.pid' ), "abc\n" );
     _write_file( File::Spec->catfile( $mixed_collectors, 'dead.pid' ), "$dead_pid\n" );
-    _write_file( File::Spec->catfile( $mixed_collectors, '.pid' ), "$$\n" );   # basename-only "" name, must not crash
-    ok( !$keeper->_state_root_has_live_collectors($mixed_root), '_state_root_has_live_collectors returns false when no pidfile resolves to a live process' );
+    _write_file( File::Spec->catfile( $mixed_collectors, '.pid' ), "$$\n" );   # live but unproven holder
+    ok( $keeper->_state_root_has_live_collectors($mixed_root), '_state_root_has_live_collectors retains a live PID among otherwise dead or invalid entries' );
 }
 
 # ---------------------------------------------------------------------------
