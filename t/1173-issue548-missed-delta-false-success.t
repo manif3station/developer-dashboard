@@ -173,6 +173,11 @@ local $ENV{HOME} = $home;
 # Keep the fixture home, working directory, and mutable state root together
 # so concurrent tests cannot write through the shared repository project layer.
 local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = File::Spec->catdir( $home, 'state' );
+my $test_tmp_dir = File::Spec->catdir( $home, 'tmp' );
+mkdir $test_tmp_dir or die "cannot create fixture temporary directory $test_tmp_dir: $!";
+local $ENV{TMPDIR} = $test_tmp_dir;
+local $ENV{TMP}    = $test_tmp_dir;
+local $ENV{TEMP}   = $test_tmp_dir;
 my $paths = Developer::Dashboard::PathRegistry->new(
     home            => $home,
     cwd             => $home,
@@ -186,6 +191,9 @@ my $direct_status_host = bless {
     config => $config,
     prompt => { indicators => $indicators },
 }, 'Developer::Dashboard::Web::App';
+my $route_registry_channel = 'issue548-test-registry-' . $$;
+Developer::Dashboard::GoRoutine::channel( slot => $route_registry_channel, 64 );
+my $route_cfg = { chan_registry => $route_registry_channel };
 
 my @jobs = map {
     {
@@ -570,7 +578,7 @@ SKIP: {
     }
     write_file( $alpha_status_file, "this is not json\n" );
     my $corrupt_state = {
-        cfg => {}, clients => {}, producers => {}, status_host => $direct_status_host,
+        cfg => $route_cfg, clients => {}, producers => {}, status_host => $direct_status_host,
     };
     my %corrupt_frames;
     my $corrupt_client = { fd => 82021, out => '', subs => {}, peer_is_loopback => 1 };
@@ -586,7 +594,7 @@ SKIP: {
         };
         local $SIG{__WARN__} = sub { push @corrupt_warnings, @_ };
         Developer::Dashboard::WebSocket::_route_subscription(
-            {}, $corrupt_state, $corrupt_client, 'ws:collectors', undef, undef, undef );
+            $route_cfg, $corrupt_state, $corrupt_client, 'ws:collectors', undef, undef, undef );
     }
     ok( !scalar( @{ $corrupt_frames{ $corrupt_client->{fd} } || [] } ),
         'a subscription receives no snapshot when a configured indicator record is corrupt' );
@@ -621,7 +629,7 @@ SKIP: {
     my $target;
     {
     my $route_state = {
-        cfg         => {},
+        cfg         => $route_cfg,
         clients     => {},
         producers   => {},
         status_host => $direct_status_host,
@@ -640,14 +648,14 @@ SKIP: {
             return;
         };
         Developer::Dashboard::WebSocket::_route_subscription(
-            {}, $route_state, $direct_a, 'ws:collectors', undef, undef, undef );
+            $route_cfg, $route_state, $direct_a, 'ws:collectors', undef, undef, undef );
         my $baseline = alpha_status_in(
             map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_a->{fd} } || [] } );
         ok( defined $baseline, 'premise: tab A receives the standing baseline before the delta' );
         $target = $baseline eq $ICON{ok} ? 'error' : 'ok';
         flip_alpha($target);
         Developer::Dashboard::WebSocket::_route_subscription(
-            {}, $route_state, $direct_b, 'ws:collectors', undef, undef, undef );
+            $route_cfg, $route_state, $direct_b, 'ws:collectors', undef, undef, undef );
         my $b_status = alpha_status_in(
             map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_b->{fd} } || [] } );
         is( $b_status, $ICON{$target},
@@ -710,7 +718,7 @@ SKIP: {
     # tick must send the full standing set to both tabs. This preserves the
     # empty-window premise without depending on the Windows scheduler.
     my $empty_state = {
-        cfg => {}, clients => {}, producers => {}, status_host => $direct_status_host,
+        cfg => $route_cfg, clients => {}, producers => {}, status_host => $direct_status_host,
     };
     my %empty_frames;
     my $empty_a = { fd => 82031, out => '', subs => {}, peer_is_loopback => 1 };
@@ -726,7 +734,7 @@ SKIP: {
             return;
         };
         Developer::Dashboard::WebSocket::_route_subscription(
-            {}, $empty_state, $empty_a, 'ws:collectors', undef, undef, undef );
+            $route_cfg, $empty_state, $empty_a, 'ws:collectors', undef, undef, undef );
         ok( carries_set( [qw(alpha beta)],
                 map { JSON::XS->new->encode($_) } @{ $empty_frames{ $empty_a->{fd} } || [] } )
               && ( alpha_status_in(
@@ -746,7 +754,7 @@ SKIP: {
             'premise: collectors ticks ran flagged empty before the new tab subscribed' );
         my $flag_at_subscribe = -e $empty_flag;
         Developer::Dashboard::WebSocket::_route_subscription(
-            {}, $empty_state, $empty_b, 'ws:collectors', undef, undef, undef );
+            $route_cfg, $empty_state, $empty_b, 'ws:collectors', undef, undef, undef );
         my $subscription_met_empty =
           subscription_call_count($empty_subscribe_calls) > $empty_subscribe_before;
         ok( $flag_at_subscribe && -e $empty_flag && $subscription_met_empty,
@@ -785,7 +793,7 @@ SKIP: {
     my $flip_target = $recovery eq 'ok' ? 'error' : 'ok';
     flip_alpha($recovery);
     my $route_state = {
-        cfg         => {},
+        cfg         => $route_cfg,
         clients     => {},
         producers   => {},
         status_host => $direct_status_host,
@@ -804,7 +812,7 @@ SKIP: {
             return;
         };
         Developer::Dashboard::WebSocket::_route_subscription(
-            {}, $route_state, $direct_a, 'ws:collectors', undef, undef, undef );
+            $route_cfg, $route_state, $direct_a, 'ws:collectors', undef, undef, undef );
         my $baseline = alpha_status_in(
             map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_a->{fd} } || [] } );
         is( $baseline, $ICON{$recovery},
@@ -815,7 +823,7 @@ SKIP: {
         is( $transient_record && $transient_record->{status}, $flip_target,
             'premise: the indicator store holds the transient row before B subscribes' );
         Developer::Dashboard::WebSocket::_route_subscription(
-            {}, $route_state, $direct_b, 'ws:collectors', undef, undef, undef );
+            $route_cfg, $route_state, $direct_b, 'ws:collectors', undef, undef, undef );
         my $producer = $route_state->{producers}{'ws:collectors'};
 
         flip_alpha($recovery);
@@ -839,7 +847,7 @@ SKIP: {
     # failure-before-tick ordering while removing scheduler timing.
     {
         my $throw_state = {
-            cfg => {}, clients => {}, producers => {}, status_host => $direct_status_host,
+            cfg => $route_cfg, clients => {}, producers => {}, status_host => $direct_status_host,
         };
         my %throw_frames;
         my $throw_a = { fd => 82101, out => '', subs => {}, peer_is_loopback => 1 };
@@ -854,7 +862,7 @@ SKIP: {
             return;
         };
         Developer::Dashboard::WebSocket::_route_subscription(
-            {}, $throw_state, $throw_a, 'ws:collectors', undef, undef, undef );
+            $route_cfg, $throw_state, $throw_a, 'ws:collectors', undef, undef, undef );
         write_file( $throw_flag, "throw\n" );
         my $throw_direct = !eval {
             Developer::Dashboard::Web::App::_page_status_payload( {}, \my $tu, 0 ); 1 };
@@ -865,7 +873,7 @@ SKIP: {
         {
             local $SIG{__WARN__} = sub { push @throw_warnings, @_ };
             Developer::Dashboard::WebSocket::_route_subscription(
-                {}, $throw_state, $throw_b, 'ws:collectors', undef, undef, undef );
+                $route_cfg, $throw_state, $throw_b, 'ws:collectors', undef, undef, undef );
         }
         my $throw_after = throw_call_count();
         my $throw_producer = $throw_state->{producers}{'ws:collectors'};
@@ -898,7 +906,7 @@ SKIP: {
     my @standing = qw(alpha beta);
     {
         my $set_state = {
-            cfg => {}, clients => {}, producers => {}, status_host => $direct_status_host,
+            cfg => $route_cfg, clients => {}, producers => {}, status_host => $direct_status_host,
         };
         my %set_frames;
         my $set_a = { fd => 82201, out => '', subs => {}, peer_is_loopback => 1 };
@@ -913,14 +921,14 @@ SKIP: {
             return;
         };
         Developer::Dashboard::WebSocket::_route_subscription(
-            {}, $set_state, $set_a, 'ws:collectors', undef, undef, undef );
+            $route_cfg, $set_state, $set_a, 'ws:collectors', undef, undef, undef );
         ok( carries_set( [qw(alpha beta)],
                 map { JSON::XS->new->encode($_) } @{ $set_frames{ $set_a->{fd} } || [] } ),
             'premise: tab A holds the baseline collector set before configuration changes' );
         push @standing, 'gamma';
         save_collectors(@standing);
         Developer::Dashboard::WebSocket::_route_subscription(
-            {}, $set_state, $set_c, 'ws:collectors', undef, undef, undef );
+            $route_cfg, $set_state, $set_c, 'ws:collectors', undef, undef, undef );
         my @c_snapshot = map { JSON::XS->new->encode($_) }
           @{ $set_frames{ $set_c->{fd} } || [] };
         ok( carries_set( \@standing, @c_snapshot ),
@@ -941,6 +949,7 @@ SKIP: {
             'the production tick pays the new-set snapshot debt' );
     }
 
+    Developer::Dashboard::GoRoutine::channel( close => $route_registry_channel );
     save_hidden_collectors(@standing);
     my @hidden_rows = wait_frames( $a, 8, sub { carries_set( [], @_ ) } );
     ok( carries_set( [], @hidden_rows ),

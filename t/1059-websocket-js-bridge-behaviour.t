@@ -42,6 +42,11 @@ my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
 
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
+my $test_tmp_dir = File::Spec->catdir( $home, 'tmp' );
+mkdir $test_tmp_dir or die "cannot create fixture temporary directory $test_tmp_dir: $!";
+local $ENV{TMPDIR} = $test_tmp_dir;
+local $ENV{TMP}    = $test_tmp_dir;
+local $ENV{TEMP}   = $test_tmp_dir;
 my $expected_state_root = File::Spec->catdir( $home, 'state' );
 local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $expected_state_root;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
