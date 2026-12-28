@@ -267,7 +267,7 @@ my $native_workflow_path = File::Spec->catfile(
     $Bin, '..', '.github', 'workflows', 'issue-547-native-wss.yml'
 );
 SKIP: {
-    skip 'workflow contract is repository-only; distribution archives omit .github', 19
+    skip 'workflow contract is repository-only; distribution archives omit .github', 20
       if _issue547_should_skip_workflow_contract(
         -e $repository_metadata, -e $native_workflow_path );
     my $native_workflow_fh;
@@ -288,9 +288,16 @@ SKIP: {
         like( $native_workflow, qr/\Q$runner\E/,
             "issue 547 workflow contract: native proof includes $runner" );
     }
-    like( $native_workflow,
-        qr/prove\s+-j\s+10\s+-blv\s+t\/1174-issue547-wss-bridge\.t\s+t\/1179-issue547-steward-owner-watch\.t/,
-        'issue 547 workflow contract: each platform runs both focused ticket proofs with -j 10' );
+    my ($windows_proof_step) = $native_workflow =~
+      /^      - name: Run Issue 547 WSS bridge proof\r?\n(.*?)(?=^      - name:|\z)/ms;
+    my ($unix_proof_step) = $native_workflow =~
+      /^      - name: Run Issue 547 WSS bridge proof on Unix\r?\n(.*?)(?=^      - name:|\z)/ms;
+    like( $windows_proof_step,
+        qr/Start-Process\s+-FilePath\s+\$env:ComSpec.*?prove\s+-j\s+10\s+-blv\s+t\/1174-issue547-wss-bridge\.t\s+t\/1179-issue547-steward-owner-watch\.t/s,
+        'issue 547 workflow contract: Windows runs both focused ticket proofs with -j 10' );
+    like( $unix_proof_step,
+        qr/^\s+run:\s+prove\s+-j\s+10\s+-blv\s+t\/1174-issue547-wss-bridge\.t\s+t\/1179-issue547-steward-owner-watch\.t\s*$/m,
+        'issue 547 workflow contract: Unix runs both focused ticket proofs with -j 10' );
     like( $native_workflow, qr/Remove-Item\s+\$progressFile.*?SilentlyContinue/s,
         'issue 547 workflow contract: Windows clears stale proof progress before launch' );
     like( $native_workflow,
@@ -314,9 +321,14 @@ SKIP: {
     like( $native_workflow,
         qr/Test-Path\s+\(Join-Path\s+\$socketArchLib\s+'Socket\.pm'\)/,
         'issue 547 workflow contract: Windows verifies Socket.pm in the architecture-specific install tree' );
-    like( $native_workflow,
-        qr/\$env:PERL5LIB\s*=\s*\(\$socketPaths\s+-join\s+';'\)/,
-        'issue 547 workflow contract: Windows activates staged Socket before probing the native pair' );
+    my ($socket_stage) = $native_workflow =~
+      /^      - name: Stage a matched Socket XS pair on Windows\r?\n(.*?)(?=^      - name:|\z)/ms;
+    my $socket_activation_at = index( $socket_stage // '', '$env:PERL5LIB = ($socketPaths -join' );
+    my $socket_probe_at      = index( $socket_stage // '', 'perl -MSocket' );
+    ok( defined $socket_stage
+          && $socket_activation_at >= 0
+          && $socket_probe_at > $socket_activation_at,
+        'issue 547 workflow contract: Windows activates staged Socket before probing it in the same step' );
     like( $native_workflow,
         qr/DEVELOPER_DASHBOARD_PERL5LIB_PREPEND=\$socketArchLib/,
         'issue 547 workflow contract: the fixture child receives the staged Socket XS directory' );
