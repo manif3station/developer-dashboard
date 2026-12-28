@@ -34,6 +34,7 @@
   lock. Stop-time lock acquisition now polls nonblocking and returns failure at
   the deadline. Windows taskkill output redirection also opens stdout and
   stderr independently, avoiding a stray file in the working directory.
+
 - A stale Ajax cash-out snapshot could unlink a record after another process
   published a sticky unjudged census or retained child pair. Record consumption
   now reloads and judges the current generation under the sibling publisher
@@ -63,6 +64,23 @@
   start, bypassing the on-demand schedule filter. Automatic restart selection
   now keeps manual jobs out and preserves the existing standing-collector
   result.
+- The optional macOS System Menu could stop foreground service startup or
+  disappear permanently after a worker failure. The service now continues
+  with visible errors, a dedicated watcher restarts workers with capped
+  backoff, and shutdown retains ownership state when it cannot confirm cleanup.
+  Repeated failures to publish a replacement watcher's identity now increase
+  the capped retry delay after each failed child is confirmed ended.
+  POSIX watcher notes require a readable start token. A failed identity lookup
+  now ends and reaps the just-spawned child using its direct-child completion
+  state, and an exited child with an older bare pid note no longer blocks
+  monitor recovery. The monitor collects exited bare-note children before
+  replacement, retries unreadable replacement cleanup until confirmed, and
+  does not signal a pid after reaping it. Live processes whose identity remains
+  unproven are left
+  untouched, and duplicate watchers are not started while they may still run.
+  Menu payloads are bounded at UTF-8-safe byte limits, and the menu root uses
+  a collision-free identity when a collector is named `D2`.
+
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card
@@ -288,6 +306,26 @@
   signalling surviving descendants, allowing the numeric group id to be
   reused. The leader now remains unreaped through the final group signal.
   All-scope restart results also retain collectors that were left standing.
+- Housekeeper could remove an aged state root
+  while a live loop or supervisor was still
+  named by a pidfile or state record. It now
+  checks the complete root and keeps live,
+  unreadable or unknown state unchanged, while
+  still removing old torn records when no holder
+  can be found. The census also preserves worker
+  PIDs, treats EPERM and incomplete reads as
+  uncertain, and traverses collector directories
+  whose names contain record-like suffixes. Active
+  or unknown loop state without a valid numeric PID
+  now keeps the root; live or unproven collector PIDs
+  added after the census are checked again before
+  removal. Final rechecks now probe every distinct
+  positive numeric token in unchanged collector and
+  supervisor PID files, including tokens after a
+  non-bare first line. New or changed invalid entries
+  remain refusals. Complete worker PID arrays and token maps are recovered from
+  torn loop records only at object-member keys; null collections mean no
+  workers. Incomplete collections and partial-read errors retain the root.
 
 - The editor-script VM harness always accepted
   confirmation and left blur() empty, while its

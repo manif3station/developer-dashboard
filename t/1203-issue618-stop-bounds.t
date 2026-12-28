@@ -1721,6 +1721,11 @@ my $result = eval {
             if ( $shape eq 'proven' || $shape eq 'unproven' ) {
                 *Developer::Dashboard::RuntimeManager::_record_proves_pid =
                   sub { $shape eq 'proven' ? 1 : 0 };
+                # This is a simulated Windows cell on POSIX too. Keep the
+                # host's real procfs census out of the Windows proof seam;
+                # Windows falls through to the staged process-table answer.
+                *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+                  sub { undef };
             }
             else {
                 # The real record proof: no procfs, as Windows
