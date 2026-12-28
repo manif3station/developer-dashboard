@@ -102,8 +102,9 @@ BEGIN {
 #     is left behind. The cells below exercise the real background
 #     start on each road at its own budget, then run a valid-pair
 #     control on the same ports. Each road is judged only on its own
-#     platform: the Windows cells skip by name on this POSIX leg and
-#     remain unproved here until a Windows leg runs them.
+#     platform: the Windows cells skip by name on this POSIX leg. The
+#     dedicated workflow is build-only on Windows, so it does not provide
+#     native Windows runtime proof for these cells.
 
 use Config ();
 use Capture::Tiny qw(capture);
@@ -254,6 +255,14 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
         { first => 49152, last => 65535 },
         'issue 547: parses the Windows configured ephemeral port range'
     );
+    is_deeply(
+        _issue547_ephemeral_port_range_from_output(
+            'MSWin32',
+            "Protocole TCP plage dynamique\nPort de début : 49152\nNombre de ports : 16384\n",
+        ),
+        { first => 49152, last => 65535 },
+        'issue 547: parses Windows port numbers without English labels'
+    );
     my $bad_range = !eval {
         _issue547_ephemeral_port_range_from_output( 'linux', "65530 61000\n" );
         1;
@@ -280,6 +289,16 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
         'issue 547: allocator skips a port reserved by the other member of the pair' );
     is_deeply( \@reserved_checks, [12001],
         'issue 547: reserved candidates are not mistaken for bind-tested availability' );
+    my @high_checks;
+    my $high_candidate = _issue547_allocate_non_ephemeral_port(
+        { first => 1024, last => 60999 },
+        sub { push @high_checks, $_[0]; return $_[0] == 61000 },
+        61000,
+    );
+    is( $high_candidate, 61001,
+        'issue 547: allocator searches above a low-start ephemeral range' );
+    is_deeply( \@high_checks, [ 61000, 61001 ],
+        'issue 547: upper candidates receive the same occupancy checks' );
 }
 {
     my ( $diagnostic, $warning ) = ( undef, '' );
@@ -1000,7 +1019,8 @@ sub _issue547_ephemeral_port_range_from_output {
         ( $first, $last ) = @values if @values == 2;
     }
     elsif ( $platform eq 'MSWin32' ) {
-        my ( $start, $count ) = $output =~ /Start\s+Port\s*:\s*(\d+).*?Number\s+of\s+Ports\s*:\s*(\d+)/is;
+        my @values = $output =~ /:\s*(\d+)\s*$/mg;
+        my ( $start, $count ) = @values if @values == 2;
         ( $first, $last ) = ( $start, $start + $count - 1 )
           if defined $start && defined $count && $count > 0;
     }
@@ -1045,7 +1065,7 @@ sub _issue547_local_ephemeral_port_range {
 }
 
 # _issue547_allocate_non_ephemeral_port($range, $is_occupied, $start)
-# Finds a bind-checked non-privileged port below the host's ephemeral range.
+# Finds a bind-checked non-privileged port outside the host's ephemeral range.
 # Input: parsed range, occupancy callback, and optional first candidate.
 # Output: available candidate, or dies when the non-ephemeral range is full.
 sub _issue547_allocate_non_ephemeral_port {
@@ -1061,20 +1081,48 @@ sub _issue547_allocate_non_ephemeral_port {
     die 'issue 547 non-ephemeral allocator reserved ports must be an array reference'
       if ref $reserved ne 'ARRAY';
     my %reserved = map { $_ => 1 } @{$reserved};
-    my $minimum = 1024;
-    my $maximum = $range->{first} - 1;
+    my @intervals = (
+        [ 1024, $range->{first} - 1 ],
+        [ $range->{last} + 1, 65535 ],
+    );
+    @intervals = grep { $_->[0] <= $_->[1] } @intervals;
+    my $count = 0;
+    $count += $_->[1] - $_->[0] + 1 for @intervals;
     die "issue 547 host ephemeral range leaves no non-privileged test ports\n"
-      if $maximum < $minimum;
-    my $count = $maximum - $minimum + 1;
-    $start = $minimum + ( $$ % $count ) if !defined $start;
-    die 'issue 547 non-ephemeral allocator start candidate is invalid'
-      if $start !~ /\A\d+\z/ || $start < $minimum || $start > $maximum;
+      if !$count;
+    my $start_offset;
+    if ( !defined $start ) {
+        $start_offset = $$ % $count;
+    }
+    else {
+        die 'issue 547 non-ephemeral allocator start candidate is invalid'
+          if $start !~ /\A\d+\z/;
+        my $prior_size = 0;
+        for my $interval (@intervals) {
+            if ( $start >= $interval->[0] && $start <= $interval->[1] ) {
+                $start_offset = $prior_size + $start - $interval->[0];
+                last;
+            }
+            $prior_size += $interval->[1] - $interval->[0] + 1;
+        }
+        die 'issue 547 non-ephemeral allocator start candidate is invalid'
+          if !defined $start_offset;
+    }
     for my $offset ( 0 .. $count - 1 ) {
-        my $candidate = $minimum + ( ( $start - $minimum + $offset ) % $count );
+        my $index = ( $start_offset + $offset ) % $count;
+        my $candidate;
+        for my $interval (@intervals) {
+            my $size = $interval->[1] - $interval->[0] + 1;
+            if ( $index < $size ) {
+                $candidate = $interval->[0] + $index;
+                last;
+            }
+            $index -= $size;
+        }
         next if $reserved{$candidate};
         return $candidate if !$is_occupied->($candidate);
     }
-    die "issue 547 no bindable non-ephemeral TCP port is available below $range->{first}\n";
+    die "issue 547 no bindable non-ephemeral TCP port is available outside $range->{first}-$range->{last}\n";
 }
 
 # _issue547_certificate_lifetime_matches($not_before, $not_after, $days, $tolerance)
@@ -2976,8 +3024,8 @@ SKIP: {
 # refusal is (the 300 polls on POSIX, the 33 second wall on
 # Windows); the slowness is the product's fact, not staging
 # to trim. Each road is judged only on its own platform and
-# skips by name on the other, never a pass: the Windows road
-# stands unrun until a Windows leg runs it. The valid control
+# skips by name on the other, never a pass: the Windows road is
+# not run by this workflow, whose Windows job builds only. The valid control
 # runs on the same ports behind the expired arm, so a start
 # that could never stage in this fixture reds the control
 # instead of passing the refusal vacuously; on Windows it
@@ -3704,8 +3752,10 @@ The native platform proof is defined in
 focused issue 547 files with -j 10 on Linux AMD64, Linux
 ARM64 and macOS ARM64. Windows runs the XS and native build
 checks, then reports that runtime tests are skipped per user
-direction. The second file pins bounded cleanup and Windows
-harness-owner liveness so the original wait failure cannot
+direction. It does not stage Socket 2.043 or provide Windows
+runtime WSS, certificate, port-selection or owner-watch proof.
+The second file pins bounded cleanup and harness-owner liveness
+on the Unix runtime legs so the original wait failure cannot
 return silently. Unix workflow legs stage Node plus jsdom so
 the page cells cannot silently skip.
 A local run without Node or jsdom reports named skips and does
@@ -3713,23 +3763,17 @@ not count as native proof.
 The workflow contract assertions run from Git checkouts and fail
 if the workflow file is missing. Distribution archives omit Git
 metadata and .github, so those contract cells skip by name.
-The Windows leg stages Socket's Perl and XS files together in
-an isolated architecture-specific library path because
-Strawberry's core module is older than the declared Socket API
-floor. It verifies Socket.pm in that architecture-specific
-tree and activates the staged PERL5LIB in the same PowerShell
-step before loading Socket, then exports that path to later
-steps. Fixture children add the staged architecture-specific
-directory ahead of Perl core paths so Socket.pm and its XS
-bootstrap remain the same pair after child environment
-normalisation.
+The Windows workflow evidence is limited to dependency
+installation and XS/native target builds. Do not infer runtime
+coverage from a green Windows build job. A local Windows run
+of this test exercises the native path, but no such run is
+required or claimed by this workflow.
 The background certificate-failure proof retries a bounded set of candidate
 ports when a local listener already owns one, then checks both selected ports
 immediately before the expired-certificate start. Exhaustion is a test error,
 not a reason to continue with an occupied port.
 The native prerequisite pin loads Socket's required inet_pton
-API as well as its Perl module, so a mismatched XS bootstrap
-fails before a fixture child can hide the dependency problem.
+API as well as its Perl module when the runtime road executes.
 
 The TLS cells use the fixture home's own dashboard
 certificate and a real IO::Socket::SSL client with bounded
@@ -3747,10 +3791,10 @@ premise and stops there, before any collector or server
 starts. The explicit and expired pairs alone are staged
 with IO::Socket::SSL::Utils. Criterion 3 stages the real
 background start whole, thirty cells a road: the POSIX
-road on a POSIX leg, the Windows road on the Windows leg,
+road on a POSIX leg, the Windows road on a local Windows leg,
 the other skipping by name, never a pass. On a POSIX leg
 the Windows road's thirty cells are named skips; the Windows
-native workflow judges them. An expired
+workflow builds but does not run them. An expired
 dashboard pair must fail the start naming the certificate
 and its expiry in the failure returned to the caller, with
 nothing plain on either port and no running record, and a

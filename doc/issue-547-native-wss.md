@@ -3,19 +3,18 @@
 The native proof for the WebSocket TLS bridge is defined in
 `.github/workflows/issue-547-native-wss.yml`. It runs
 `t/1174-issue547-wss-bridge.t` and `t/1179-issue547-steward-owner-watch.t` on
-Linux AMD64, Linux ARM64, macOS ARM64 and Windows AMD64 with a harness
-concurrency limit of ten jobs. The second file pins bounded harness-owner
-shutdown after the Windows wait hang. The workflow stages Node and jsdom where
-needed so the page bridge cells cannot silently skip.
+Linux AMD64, Linux ARM64 and macOS ARM64 with a harness concurrency limit of
+ten jobs. Windows AMD64 runs the XS and native build checks only; it explicitly
+skips both runtime tests. Therefore this workflow does not claim native Windows
+runtime, WSS, certificate, port-selection or owner-watch proof. The second file
+pins bounded harness-owner shutdown after the Windows wait hang on the Unix
+runtime legs. The workflow stages Node and jsdom where needed so the page
+bridge cells cannot silently skip.
 
-The Windows runner stages Socket 2.043 with its matching XS bootstrap in an
-isolated local library. MakeMaker places both `Socket.pm` and the XS binary in
-the architecture-specific directory. The workflow checks that location, sets
-`PERL5LIB` in the active PowerShell process before the Socket probe, and
-exports the same path for later workflow steps. The test passes the staged
-architecture-specific directory through `DEVELOPER_DASHBOARD_PERL5LIB_PREPEND`
-so each fixture child keeps the module and native bootstrap together ahead of
-older core XS copies after normalisation.
+The Windows workflow does not stage Socket 2.043 or run a Socket API probe.
+Its evidence is limited to the declared dependency install and successful XS
+and native target build. A successful Windows job must not be described as a
+Windows runtime test pass.
 
 The POSIX background certificate-failure proof checks each candidate port for
 an existing listener and retries up to sixteen candidates. It checks both

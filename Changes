@@ -1,15 +1,14 @@
 Unreleased
 
-  - The Issue 547 native WSS workflow checks the staged Windows Socket module
-    in its architecture-specific install tree and sets the staged PERL5LIB
-    for the same-step XS probe. Its workflow contract test skips only for
-    distribution archives and fails in a checkout if the workflow is missing.
-    The fixture child preserves the staged XS path ahead of older core copies.
-    The background WSS proof now rejects already-listening port candidates
-    before checking certificate-failure and cleanup behaviour, and reports
-    bounded port-selection exhaustion instead of proceeding on an occupied
-    port. The native workflow also runs the ticket's bounded owner-watch proof
-    so the Windows harness wait failure is tested on its native runner.
+  - The Issue 547 native WSS workflow is documented as Linux AMD64, Linux
+    ARM64 and macOS ARM64 runtime proof plus Windows XS/native build-only
+    checks; Windows runtime and owner-watch proof are not claimed. Windows
+    ephemeral TCP range parsing now reads the numeric fields without depending
+    on translated labels. Test-port allocation searches both non-privileged
+    intervals outside the configured ephemeral range and retains occupancy,
+    reservation and exhaustion checks. The workflow contract test skips only
+    for distribution archives and fails in a checkout if the workflow is
+    missing.
 
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product

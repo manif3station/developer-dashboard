@@ -2,24 +2,29 @@
 
 ## Unreleased
 
-- The Issue 547 Windows native proof checked Socket.pm in the parent local-lib
-  directory even though MakeMaker installed it under the architecture-specific
-  directory. The proof now verifies the architecture-specific module and
-  activates the staged PERL5LIB before loading Socket in that same workflow
-  step. The fixture child also keeps that staged path ahead of older core XS
-  copies during Perl environment normalisation. Its repository-only contract
-  test skips only outside Git checkouts with no workflow file and fails in a
-  checkout if the workflow file is missing.
+- The Issue 547 native WSS notes overstated Windows runtime proof and Socket
+  staging. They now state that Windows runs dependency installation and XS /
+  native build checks only, while Linux AMD64, Linux ARM64 and macOS ARM64 run
+  the focused runtime tests. No Windows runtime or owner-watch result is
+  claimed. The workflow contract test still skips only outside Git checkouts
+  with no workflow file and fails in a checkout if the workflow file is
+  missing.
 - The Issue 547 background TLS failure proof could select ports already owned
   by another local process, making its initial-free premise and later
   listener-cleanup assertions unreliable. The test now retries occupied
   candidates with a bounded attempt count and reports exhaustion visibly.
+- The Issue 547 test port allocator ignored free ports above a low-start
+  ephemeral range, and Windows range parsing relied on English `netsh` labels.
+  The parser now validates the two numeric range fields independent of their
+  translated labels, and allocation searches both unprivileged intervals
+  outside the ephemeral range while retaining occupancy checks.
 - The Issue 547 Windows test steward treated an exited owner as alive while a
   spawned-process handle remained open, leaving the steward and harness in a
   circular wait. The helper now judges the exact process handle with a bounded
   wait, refuses when it cannot make a sound liveness decision, and prunes only
   records that need no owner verdict. The focused owner-watch proof runs in
-  native platform CI.
+  Unix native platform CI; the Windows job is build-only and does not run this
+  runtime test.
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card
