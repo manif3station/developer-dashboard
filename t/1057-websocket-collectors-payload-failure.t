@@ -23,8 +23,8 @@ use Developer::Dashboard::IndicatorStore;
 # until a row changes - and with the Ajax poll gone, the page's
 # indicators stay blank with nothing in any log. The fix's shape,
 # pinned here: when the payload builder throws, a warning naming
-# the failure is emitted, and still no snapshot is sent; when the
-# builder recovers, snapshots flow again.
+# the failure is emitted, the last valid snapshot is sent when
+# available, and the next successful build restores fresh snapshots.
 #
 # The builder is made to throw by corrupting the fixture
 # collector's indicator record (status.json under an indicators
@@ -112,16 +112,17 @@ SKIP: {
     my %original = map { $_ => slurp($_) } @record_files;
     write_file( $_, "this is not json\n" ) for @record_files;
 
-    # A fresh subscription now gets no snapshot - and the failure
-    # must not be silent: a warning naming it reaches the server's
-    # stderr during the attempt.
+    # A fresh subscription gets the last valid snapshot while the
+    # builder is broken - and the failure must not be silent: a
+    # warning naming it reaches the server's stderr during the attempt.
     my ( $two, undef ) = Local::WebSocketProbe::ws_handshake($port);
-    my $no_snapshot;
+    my $cached_snapshot;
     my $captured = capture_stderr {
         Local::WebSocketProbe::ws_send_text( $two, 'ws:collectors' );
-        $no_snapshot = !read_snapshot( $two, 8 );
+        $cached_snapshot = read_snapshot( $two, 8 );
     };
-    ok( $no_snapshot, 'with the builder broken, no snapshot is sent' );
+    is_deeply( $cached_snapshot, $snapshot,
+        'with the builder broken, the last valid snapshot is sent' );
     like( $captured, qr/status payload|indicator|websocket/i,
         'a warning naming the failure is emitted while the builder is broken' )
       or diag 'captured stderr: ' . substr( $captured // '', 0, 400 );
@@ -150,9 +151,9 @@ t/1057-websocket-collectors-payload-failure.t - a throwing status payload builde
 
 Pins the fix shape for the PR 203 Q finding on the ws:collectors
 snapshot path: when the /system/status payload builder throws, the
-WebSocket module emits a warning naming the failure and sends no
-snapshot, rather than returning undef in silence; when the builder
-recovers, snapshots flow again.
+WebSocket module emits a warning naming the failure and sends the
+last valid snapshot when one is available; when the builder recovers,
+snapshots flow again.
 
 =head1 WHY IT EXISTS
 
@@ -183,14 +184,14 @@ is verified against it.
 =head1 EXAMPLES
 
 With indrun's status.json replaced by non-JSON text, a fresh
-ws:collectors subscription receives no frame within the window,
-and the captured stderr carries a warning about the status
-payload failure; restoring the file restores the snapshot.
+ws:collectors subscription receives the last valid snapshot, and the
+captured stderr carries a warning about the status payload failure;
+restoring the file restores fresh snapshots.
 
 =head1 EXPECTED STATE
 
-At the PR 203 head the no-snapshot half already holds but the
-warning assertion fails, because the failure is silent; it passes
-once the builder's throw is warned on.
+When a valid snapshot has already been cached, a broken builder
+still emits its warning and the new subscriber receives that last
+valid snapshot; a restored builder supplies fresh snapshots again.
 
 =cut
