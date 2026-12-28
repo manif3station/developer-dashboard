@@ -166,7 +166,7 @@ plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
 
 my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
-plan skip_all => 'the WebSocket module does not load' if !$LOADED;
+BAIL_OUT("the WebSocket module does not load: $@") if !$LOADED;
 
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;

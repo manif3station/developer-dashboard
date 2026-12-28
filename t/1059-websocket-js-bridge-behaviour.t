@@ -240,8 +240,6 @@ my %obs;
 SKIP: {
     BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the node cells cannot run, and their skip is not a pass') if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
     skip 'node is not available on this machine', 22 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 22
-      if $^O ne 'MSWin32' && !command_in_path('timeout');
     skip 'library or server unavailable', 22 if $lib_status != 200 || !$started;
 
     # Use Node itself as a portable process watchdog. Windows System32 also
@@ -284,12 +282,9 @@ NODE
     close $lfh;
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-bridge-driver.js' );
     my @driver_command = (
-        'timeout', '360', 'node', $driver, "ws://127.0.0.1:$port", $lib_file, $cookie, $dead_port,
-    );
-    @driver_command = (
         'node', '-e', $bounded_node, '360000', 'node', $driver,
         "ws://127.0.0.1:$port", $lib_file, $cookie, $dead_port,
-    ) if $^O eq 'MSWin32';
+    );
     my ( $out, $err ) = capture {
         system @driver_command;
     };

@@ -55,9 +55,19 @@ jobs:
         run: cpanm --installdeps --notest .
 
       - name: Verify Socket security floor and XS load
+        if: runner.os != 'Windows'
         run: |
           perl -MSocket -e 'printf "Socket %s from %s\n", $Socket::VERSION, $INC{"Socket.pm"}; die "Socket security floor is missing\n" if $Socket::VERSION < 2.041'
           perl -Ilib -MDeveloper::Dashboard::Auth -e 'print "Developer::Dashboard::Auth loaded with Socket XS\n"'
+
+      - name: Verify Socket security floor and XS load on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          perl -MSocket -e '$Socket::VERSION >= 2.041 or die "Socket security floor is missing"; print $Socket::VERSION, " from ", $INC{"Socket.pm"}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          perl -Ilib -MDeveloper::Dashboard::Auth -e 'print "Developer::Dashboard::Auth loaded with Socket XS"'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Report native Perl platform
         run: perl -V
