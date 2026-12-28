@@ -546,6 +546,10 @@ BEGIN {
                 && $main::WAIT618{killer_pid}
                 && $pid == $main::WAIT618{killer_pid} )
             {
+                if ( $ENV{FAKE618_WAITPID618} eq 'stalled-helper' ) {
+                    $main::WAIT618{helper_wait_stalled}++;
+                    return 0;
+                }
                 my $result = CORE::waitpid( $pid, $flags || 0 );
                 if ( $result == $pid ) {
                     $main::WAIT618{helper_wait_finished} = 1;
@@ -2562,6 +2566,31 @@ my $result = eval {
           $WAIT618{helper_kill} || 0,
           $WAIT618{helper_wait_finished} || 0,
           $WAIT618{root_reaped_before_helper} || 0 }
+    elsif ( $cell eq 'reap618stalledhelper' ) {
+        die 'stalled taskkill helper fallback pin requires native Windows'
+          if $^O ne 'MSWin32';
+        # Keep waitpid on the taskkill helper unconfirmed even after
+        # the helper is signalled, and require one native fallback
+        # signal to the still-owned command root before the bound ends.
+        *Developer::Dashboard::ProcessSupervision::_windows_end_bounded_tree =
+          sub {
+            my ($pid) = @_;
+            $WAIT618{root_pid} = $pid;
+            my $killer = $spawn618->('sleep');
+            $WAIT618{killer_pid} = $killer;
+            if ( open my $fh, '>>', $ENV{FAKE618_LOG} ) {
+                print {$fh} "PID=$killer\n";
+                close $fh;
+            }
+            return $killer;
+          };
+        my $status =
+          Developer::Dashboard::ProcessSupervision::_bounded_system(
+            $^X, $ENV{FAKE618_HELPER}, 'bounded-hang' );
+        sprintf '%d/%d/%d/%d', $status >> 8,
+          $WAIT618{helper_kill} || 0,
+          $WAIT618{native_fallback} || 0,
+          $WAIT618{helper_wait_stalled} || 0 }
     elsif ( $cell eq 'censusresolver' ) {
         # Hostile read, item 2: the census hands the bare
         # name 'powershell' to the bounded road, so a .bat
@@ -5360,6 +5389,30 @@ SKIP: {
         'stalled taskkill helper: stop completes inside the shared deadline' )
       or diag _evidence($g);
     _no_logged_pid_live( $g, 'stalled taskkill helper cleanup' );
+}
+SKIP: {
+    skip 'unconfirmed taskkill helper fallback is decided by native Windows', 6
+      if !$win;
+    my $g = _run( 'reap618stalledhelper', FAKE618_MODE => 'hang',
+        FAKE618_DEADLINE => 4, FAKE618_WAITPID618 => 'stalled-helper' );
+    my ( $code, $helper_kill, $native_fallback, $helper_wait_stalled ) =
+      split m{/}, $g->{result} || '';
+    is( $code, 124,
+        'unconfirmed taskkill helper: command still returns a truthful timeout' )
+      or diag _evidence($g);
+    ok( $helper_wait_stalled,
+        'unconfirmed taskkill helper premise: waitpid never confirms helper reap' )
+      or diag _evidence($g);
+    ok( $helper_kill,
+        'unconfirmed taskkill helper: helper receives its bounded termination' )
+      or diag _evidence($g);
+    ok( $native_fallback,
+        'unconfirmed taskkill helper: native fallback signals the command root once' )
+      or diag _evidence($g);
+    ok( $g->{finished} && defined $g->{inside} && $g->{inside} < 4,
+        'unconfirmed taskkill helper: stop returns within the shared deadline' )
+      or diag _evidence($g);
+    _no_logged_pid_live( $g, 'unconfirmed taskkill helper fallback' );
 }
 SKIP: {
     skip 'reap -1 reap shape: Windows sends one tree end, no TERM then KILL pair to stage it', 5

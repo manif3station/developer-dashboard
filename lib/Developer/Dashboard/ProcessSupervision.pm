@@ -933,15 +933,24 @@ sub _bounded_system_run {
     # plus reap wait on every hung command. The verdict
     # stays 124 either way.
     my $reaped = 0;
+    my $native_fallback_attempted = 0;
     my $grace  = time() + 0.25;
     if ( $Config{osname} eq 'MSWin32' ) {
         while ( time() < $grace ) {
-            # Keep the unreaped command handle alive until the
-            # asynchronous taskkill helper has fully exited. Its PID
-            # remains reserved while this loop observes the grace, so
-            # taskkill cannot cross a PID-reuse window before opening
-            # its /PID target.
-            last if !kill 0, $pid;
+            # Observe the asynchronous tree-ending helper directly.
+            # The command root is deliberately unreaped here, so kill 0
+            # cannot tell whether it has exited and would burn this
+            # whole grace window on every timeout.
+            if ($killer) {
+                my $helper_wait = waitpid( $killer, $nohang );
+                if ( $helper_wait == $killer || $helper_wait < 0 ) {
+                    $killer = undef;
+                    last;
+                }
+            }
+            else {
+                last if !kill 0, $pid;
+            }
             sleep 0.005;
         }
     }
@@ -975,6 +984,14 @@ sub _bounded_system_run {
                 sleep 0.005;
             }
             kill 9, $killer if $killer;
+            if ( $killer && !$reaped ) {
+                # If the helper cannot be reaped within its own bound,
+                # make one final native attempt against the command
+                # child. Keep its PID unreaped until the helper is
+                # confirmed gone so taskkill cannot race PID reuse.
+                kill 9, $pid;
+                $native_fallback_attempted = 1;
+            }
         }
     }
     my $reap_bound = time() + 2;
@@ -988,12 +1005,15 @@ sub _bounded_system_run {
             if ( $wait_result == $pid || $wait_result < 0 ) {
                 $reaped = 1;
             }
-            elsif ( $Config{osname} eq 'MSWin32' ) {
+            elsif ( $Config{osname} eq 'MSWin32'
+                && !$native_fallback_attempted )
+            {
                 # The tree helper has finished, but its command root
                 # still stands. Only now may the native child fallback
                 # end it; the PID could not have been reused before
                 # this point because the root remained unreaped.
                 kill 9, $pid;
+                $native_fallback_attempted = 1;
             }
         }
         sleep 0.005 if !$reaped || $killer;
