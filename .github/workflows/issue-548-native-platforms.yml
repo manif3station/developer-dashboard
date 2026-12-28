@@ -91,7 +91,7 @@ jobs:
         if: runner.os != 'Windows'
         run: prove -j 10 -b -lv t/1173-issue548-missed-delta-false-success.t
 
-      - name: Skip Issue 548 focused tests on Windows
+      - name: Run Issue 548 focused test on Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Write-Host 'Skipping Issue 548 focused tests on Windows; dependency, Socket, and native build checks still run.'
+        run: prove -j 10 -b -lv t/1173-issue548-missed-delta-false-success.t
