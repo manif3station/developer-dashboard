@@ -282,6 +282,22 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
         'issue 547: reserved candidates are not mistaken for bind-tested availability' );
 }
 {
+    my ( $diagnostic, $warning ) = ( undef, '' );
+    {
+        local $SIG{__WARN__} = sub { $warning .= $_[0] };
+        $diagnostic = _issue547_node_failure_diagnostic( 'DOM', undef, 'launch failed' );
+    }
+    is( $warning, '',
+        'issue 547: missing Node status diagnostics do not emit uninitialized warnings' );
+    like( $diagnostic, qr/DOM Node child shell-style exit status \[unavailable\]/,
+        'issue 547: missing Node status is named unavailable as a shell-style exit status' );
+    like( $diagnostic, qr/output:\nlaunch failed/,
+        'issue 547: Node failure diagnostics preserve the launch failure output' );
+    like( _issue547_node_failure_diagnostic( 'backoff', 1, 'driver exited' ),
+        qr/backoff Node child shell-style exit status \[1\]/,
+        'issue 547: decoded Node status is labelled as a shell-style exit status' );
+}
+{
     my $days = 37;
     my $seconds = $days * 86400;
     my $generated_at = 1_801_654_338;
@@ -351,7 +367,7 @@ my $native_workflow_path = File::Spec->catfile(
     $Bin, '..', '.github', 'workflows', 'issue-547-native-wss.yml'
 );
 SKIP: {
-    skip 'workflow contract is repository-only; distribution archives omit .github', 21
+    skip 'workflow contract is repository-only; distribution archives omit .github', 15
       if _issue547_should_skip_workflow_contract(
         -e $repository_metadata, -e $native_workflow_path );
     my $native_workflow_fh;
@@ -372,50 +388,31 @@ SKIP: {
         like( $native_workflow, qr/\Q$runner\E/,
             "issue 547 workflow contract: native proof includes $runner" );
     }
-    my ($windows_proof_step) = $native_workflow =~
-      /^      - name: Run Issue 547 WSS bridge proof\r?\n(.*?)(?=^      - name:|\z)/ms;
+    my ($windows_skip_step) = $native_workflow =~
+      /^      - name: Skip Issue 547 runtime tests on Windows\r?\n(.*?)(?=^      - name:|\z)/ms;
     my ($unix_proof_step) = $native_workflow =~
       /^      - name: Run Issue 547 WSS bridge proof on Unix\r?\n(.*?)(?=^      - name:|\z)/ms;
-    like( $windows_proof_step,
-        qr/Start-Process\s+-FilePath\s+\$env:ComSpec.*?prove\s+-j\s+10\s+-blv\s+t\/1174-issue547-wss-bridge\.t\s+t\/1179-issue547-steward-owner-watch\.t/s,
-        'issue 547 workflow contract: Windows runs both focused ticket proofs with -j 10' );
-    like( $unix_proof_step,
+    ok( defined $windows_skip_step,
+        'issue 547 workflow contract: Windows runtime tests have an explicit skip step' );
+    ok( defined $unix_proof_step,
+        'issue 547 workflow contract: the Unix proof step exists' );
+    like( $windows_skip_step // '',
+        qr/if:\s+runner\.os\s+==\s+'Windows'.*?::notice::Windows runtime tests are skipped per user direction/s,
+        'issue 547 workflow contract: Windows skip explains that runtime tests are out of scope' );
+    unlike( $windows_skip_step // '', qr/\bprove\b/,
+        'issue 547 workflow contract: the Windows skip step does not launch tests' );
+    like( $unix_proof_step // '',
         qr/^\s+run:\s+prove\s+-j\s+10\s+-blv\s+t\/1174-issue547-wss-bridge\.t\s+t\/1179-issue547-steward-owner-watch\.t\s*$/m,
         'issue 547 workflow contract: Unix runs both focused ticket proofs with -j 10' );
-    like( $native_workflow, qr/Remove-Item\s+\$progressFile.*?SilentlyContinue/s,
-        'issue 547 workflow contract: Windows clears stale proof progress before launch' );
+    my ($windows_build_step) = $native_workflow =~
+      /^      - name: Build XS and native targets on Windows\r?\n(.*?)(?=^      - name:|\z)/ms;
+    like( $windows_build_step // '', qr/gmake\s+-j\s+10/,
+        'issue 547 workflow contract: Windows keeps the XS and native build check' );
     like( $native_workflow,
-        qr/proofDeadline\s*=\s*900.*?\.Kill\(\$true\).*?exit\s+124/s,
-        'issue 547 workflow contract: Windows terminates proof after its 15-minute diagnostic bound' );
-    like( $native_workflow, qr/\$null\s*=\s*\$proof\.Handle/,
-        'issue 547 workflow contract: Windows caches the proof process handle before reading its exit code' );
-    like( $native_workflow, qr/Get-Content\s+-Path\s+\$progressFile\s+-Tail\s+1\s+-ErrorAction\s+SilentlyContinue/,
-        'issue 547 workflow contract: Windows tolerates transient progress-file read sharing violations' );
-    like( $native_workflow, qr/Write-Host\s+"::error::.*?\.Kill\(\$true\)/s,
-        'issue 547 workflow contract: Windows reports timeout without aborting before process termination' );
-    like( $native_workflow, qr/DD_REQUIRE_NODE/,
-        'issue 547 workflow contract: Node-backed bridge cells cannot silently skip' );
-    like( $native_workflow, qr/DD_REQUIRE_ITHREADS/,
-        'issue 547 workflow contract: threaded Perl is required for the ticket proof' );
-    like( $native_workflow, qr/DD_JSDOM_NODE_MODULES/,
-        'issue 547 workflow contract: jsdom is staged for the real page cells' );
-    like( $native_workflow,
-        qr/Stage a matched Socket XS pair on Windows.*--reinstall.*Socket\@2\.043.*PERL5LIB/s,
-        'issue 547 workflow contract: Windows stages Socket with its matching native bootstrap' );
-    like( $native_workflow,
-        qr/Test-Path\s+\(Join-Path\s+\$socketArchLib\s+'Socket\.pm'\)/,
-        'issue 547 workflow contract: Windows verifies Socket.pm in the architecture-specific install tree' );
-    my ($socket_stage) = $native_workflow =~
-      /^      - name: Stage a matched Socket XS pair on Windows\r?\n(.*?)(?=^      - name:|\z)/ms;
-    my $socket_activation_at = index( $socket_stage // '', q{$env:PERL5LIB = ($socketPaths -join ';')} );
-    my $socket_probe_at      = index( $socket_stage // '', 'perl -MSocket' );
-    ok( defined $socket_stage
-          && $socket_activation_at >= 0
-          && $socket_probe_at > $socket_activation_at,
-        'issue 547 workflow contract: Windows activates staged Socket before probing it in the same step' );
-    like( $native_workflow,
-        qr/DEVELOPER_DASHBOARD_PERL5LIB_PREPEND=\$socketArchLib/,
-        'issue 547 workflow contract: the fixture child receives the staged Socket XS directory' );
+        qr/Set up Node for the bridge page proof\r?\n\s+if:\s+runner\.os\s+!=\s+'Windows'/,
+        'issue 547 workflow contract: Node-backed runtime setup is Unix-only' );
+    unlike( $native_workflow, qr/Stage a matched Socket XS pair on Windows/,
+        'issue 547 workflow contract: Windows does not stage test-only Socket dependencies' );
     my @owner_watch_inputs = qw(
       t/1179-issue547-steward-owner-watch.t
       t/lib/Local/TempSteward.pm
@@ -1094,6 +1091,18 @@ sub _issue547_certificate_lifetime_matches {
       || !defined $days || $days !~ /\A\d+\z/ || $days < 1
       || !defined $tolerance || $tolerance !~ /\A\d+\z/;
     return abs( ( $not_after - $not_before ) - ( $days * 86400 ) ) <= $tolerance ? 1 : 0;
+}
+
+# _issue547_node_failure_diagnostic($operation, $status, $output)
+# Formats a failed Node child result without assuming that a status exists.
+# Input: operation label, decoded shell-style exit status, and captured output.
+# Output: explicit diagnostic text with unavailable status and output preserved.
+sub _issue547_node_failure_diagnostic {
+    my ( $operation, $status, $output ) = @_;
+    $operation = 'Node' if !defined $operation || $operation eq '';
+    my $status_text = defined $status ? $status : 'unavailable';
+    $output = '' if !defined $output;
+    return "issue 547 $operation Node child shell-style exit status [$status_text], output:\n$output";
 }
 
 # _issue547_child_start_failure_diagnostic($death, $before, $after)
@@ -2824,7 +2833,7 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
             local $ENV{NODE_PATH} = $modules;
             my $status;
             ( $out, $status ) = _run_node( $node, $driver, $page_file, $lib );
-            diag "issue 547 DOM Node child raw wait status [$status], output:\n$out"
+            diag _issue547_node_failure_diagnostic( 'DOM', $status, $out )
               if !defined $status || $status != 0;
         }
         $out //= '';
@@ -2858,7 +2867,7 @@ SKIP: {
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-backoff-driver.js' );
     my $lib    = File::Spec->catfile( $root, 'share', 'public', 'js', 'websocket.js' );
     my ( $out, $status ) = _run_node( $node, $driver, $lib );
-    diag "issue 547 backoff Node child raw wait status [$status], output:\n$out"
+    diag _issue547_node_failure_diagnostic( 'backoff', $status, $out )
       if !defined $status || $status != 0;
     $out //= '';
     my ($line) = $out =~ /^OBS (\{.*\})$/m;
@@ -3246,6 +3255,8 @@ sub _ac3_failure_names_certificate {
         );
         Local::WebSocketProbe::set_web_config( $config,
             { websocket_port => $ws_port, ssl_validity_days => 37 } );
+        is( $manager->_configured_websocket_port, $ws_port,
+            "issue 547: $label parent manager reads the exact configured WSS port" );
         ok( !$listening->($web_port) && !$listening->($ws_port),
             "premise: $label, both ports stand free before the expired start" );
         _issue547_progress("$label: expired-certificate start beginning");
@@ -3539,6 +3550,39 @@ sub _ac3_failure_names_certificate {
             diag "legacy background listener state: web port [$web_port] listening [$legacy_web_listening], WSS port [$ws_port] listening [$legacy_ws_listening]";
             diag _issue547_child_start_failure_diagnostic(
                 $legacy_death, $legacy_log_before, $legacy_log_after );
+            if ( $legacy_pid && !$legacy_ws_listening ) {
+                my $websocket_port_from_json = sub {
+                    my ($file) = @_;
+                    my $bytes = $slurp->($file);
+                    return 'missing config file' if !defined $bytes;
+                    my $decoded = eval { $JSON->decode($bytes) };
+                    return 'invalid config JSON' if !$decoded || ref($decoded) ne 'HASH';
+                    my $web = ref( $decoded->{web} ) eq 'HASH' ? $decoded->{web} : {};
+                    return defined $web->{websocket_port} ? $web->{websocket_port} : 'unset';
+                };
+                my $write_config_path = File::Spec->catfile(
+                    $paths->config_root, 'config.json' );
+                my @config_layers = map {
+                    my $path = File::Spec->catfile( $_, 'config.json' );
+                    "$path websocket_port [" . $websocket_port_from_json->($path) . ']'
+                } $paths->config_roots;
+                my @child_argv = $manager->_background_web_command(
+                    host => '127.0.0.1', port => $web_port, workers => 1, ssl => 1 );
+                my $parent_port = $manager->_configured_websocket_port;
+                diag "legacy WSS config trace: expected port [$ws_port], parent configured port ["
+                  . ( defined $parent_port ? $parent_port : 'unavailable' )
+                  . "], write target [$write_config_path], JSON port ["
+                  . $websocket_port_from_json->($write_config_path) . '], layers ['
+                  . join( '; ', @config_layers ) . ']';
+                diag 'legacy WSS child launch trace: argv [' . $JSON->encode( \@child_argv )
+                  . '], HOME [' . ( $ENV{HOME} // 'unset' )
+                  . '], cwd [' . Cwd::getcwd() . '], runtime root ['
+                  . ( $paths->state_root // 'unavailable' )
+                  . '], config override [' . ( $ENV{DEVELOPER_DASHBOARD_CONFIGS} // 'unset' )
+                  . '], config overlay ['
+                  . ( $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} // 'unset' )
+                  . '], child has no explicit websocket-port environment value';
+            }
             diag "legacy web listener/process ownership: "
               . _issue547_socket_ownership_diagnostic( $web_port, $legacy_pid );
             diag "legacy WSS listener/process ownership: "
@@ -3587,7 +3631,7 @@ sub _ac3_failure_names_certificate {
         $road->('POSIX background');
     }
     SKIP: {
-        skip 'the Windows background road is judged on the Windows leg, unrun here, never a pass', 30
+        skip 'Windows runtime tests are skipped by workflow per user direction; no pass is claimed', 30
           if $^O ne 'MSWin32';
         $road->('Windows background');
     }
@@ -3658,10 +3702,12 @@ library reconnect, and as the TDD pins for issue 547.
 The native platform proof is defined in
 .github/workflows/issue-547-native-wss.yml. It runs both
 focused issue 547 files with -j 10 on Linux AMD64, Linux
-ARM64, macOS ARM64 and Windows AMD64. The second file pins
-bounded cleanup and Windows harness-owner liveness so the
-original wait failure cannot return silently. The workflow
-stages Node plus jsdom so the page cells cannot silently skip.
+ARM64 and macOS ARM64. Windows runs the XS and native build
+checks, then reports that runtime tests are skipped per user
+direction. The second file pins bounded cleanup and Windows
+harness-owner liveness so the original wait failure cannot
+return silently. Unix workflow legs stage Node plus jsdom so
+the page cells cannot silently skip.
 A local run without Node or jsdom reports named skips and does
 not count as native proof.
 The workflow contract assertions run from Git checkouts and fail
