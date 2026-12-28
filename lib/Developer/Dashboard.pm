@@ -217,6 +217,13 @@ structured data, managing pages, and running repeatable tasks.
 B<Collectors and prompt status> for scheduled checks whose latest results can
 appear in the browser and shell prompt.
 
+WebSocket command completion preserves the child's exit code and signal in
+the closing envelope. On Windows, the native spawn layer retains the process
+handle before the child resumes, so even a fast command keeps a readable exit
+code until the bridge captures it. If a native status read raises an
+exception, the server logs a warning and reports an unknown status rather
+than treating the command as successful.
+
 =item *
 
 B<WebSocket close handling> preserves a received close status and reason.
@@ -242,6 +249,15 @@ close frame and priority; revocation shortens its deadline to the earlier of
 the existing deadline and the remaining bound, capped by a shorter liveness
 setting. An expired budget closes immediately. No later command input or
 producer output is accepted.
+TLS handshakes keep connections registered while OpenSSL reports C<WANT_READ>
+or C<WANT_WRITE>, comparing the numeric error codes even when their display
+strings differ. Transient C<EAGAIN> while reading pending TLS bytes preserves
+the client for a later readable retry. Once 64 clients are open, the next
+valid WebSocket upgrade receives HTTP 503 with C<Connection: close> before any
+HTTP 101 response, so the browser keeps its failed connection and reconnects
+under its normal backoff. The refusal increments the visible
+handshake-refusal count, logged on the first refusal and every 64th refusal
+after it.
 At a mixed drain cap, the oldest ordinary drain is selected first; only
 server-owned eviction and overflow closes can claim priority, never a peer
 close that echoes those status codes. Input for a command remains locally
@@ -406,7 +422,19 @@ Fedora, a host Perl below that minimum makes it install
 C<perlbrew --notest install> of that Perl, with no threads flag, so whether
 the WebSocket streams start under it depends on how that Perl was built -
 streams need interpreter threads, and a Perl without them serves pages
-with no streams. On macOS there is no perlbrew fallback, but no Perl need
+with no streams. When the all-collectors stream is available, each tab gets
+its own status snapshot and later collector changes reach every open tab on
+the next tick. A temporary empty builder result does not wipe tabs; a valid
+empty projection from deleted collectors or collectors hidden with
+C<prompt_visible = 0> does. Command closing frames carry the exit code or
+signal; status-bearing closings resolve only with exit code zero, while the
+legacy fieldless ordinary-finished closing still resolves. Malformed
+collector configuration cannot authorise removal of managed indicator rows;
+unavailable managed inventory is treated the same way, and rows remain until
+a valid configuration and inventory are available. Configured indicator
+names are used consistently by status validation and visibility checks, and
+layered status validation stops after the first valid record. On macOS there
+is no perlbrew fallback, but no Perl need
 stand first either: the Homebrew packages, C<perl> among them, are
 installed first and that Perl is preferred, so the minimum stops the run
 only where the Homebrew Perl is still below C<5.40.5> or a custom manifest
@@ -1063,6 +1091,58 @@ processes with C<taskkill>. So a name-rejecting Perl
 is supported on the central path and not promised a clean stop on every
 path; that gap is a defect, not a property.
 
+Stop commands and process scans share one 180-second wall-clock deadline.
+A timeout or unreadable scan cannot be reported as a clean stop. On POSIX,
+if a saved-Ajax worker is live while its process-tree census cannot be read,
+the worker record is marked unjudged. A later successful listing does not
+clear that mark because a child may have left the visible tree during the
+unreadable interval; the record is kept and the stop reports the uncertainty.
+An empty process-tree result is unknown as well as a failed read, both for the
+initial census and for records published during escalation. Saved Ajax record
+locks use nonblocking waits during a stop. Before consuming a record, cleanup
+holds the same sibling lock as publishers, reloads the current generation,
+sticky unjudged mark and retained child pairs, and keeps the record if that
+state cannot be judged clear. It takes a fresh process listing to judge the
+reloaded pairs. Escape cleanup follows the same rule. When cleanup keeps a
+record, newly merged retained child pairs are written back while the sibling
+lock is still held. A signal escape re-entering interrupted cleanup keeps the
+record without reacquiring its active lock.
+Bounded external commands leave up to 2.5 seconds inside that deadline for
+termination and reaping; a command is not started when that cleanup window
+cannot be preserved.
+Windows shutdown polling uses the same deadline-charged wait and passes the
+runtime sleep callback so its polling seam remains observable.
+The Windows taskkill helper gets a bounded chance to finish the process tree
+before fallback cleanup; helper cleanup and command reaping stay inside the
+reserved deadline window.
+Bounded POSIX command cleanup keeps the process-group leader unreaped until
+the final signal is sent to any surviving group members, preventing a reused
+group id from receiving that signal. An all-scope restart reports collectors
+that remain live as C<left standing> entries in its result, with their stop
+details. Automatic restart selection excludes manual collectors even when a
+structured stop result says they stopped; manual jobs remain on-demand.
+Windows listener discovery accepts only the specific no-match response as an
+empty listener table. Other query errors refuse a clean stop, and a missing
+per-process title reader has no alternate road and also refuses. Per-pid C<ps>
+title and creation-time queries accept the silent missing-pid result as an
+absent process while still refusing timeouts and real scan errors. A
+creation-time query also refuses when C<ps> cannot start.
+Web-state and collector publication locks poll nonblocking against the shared
+stop deadline and retain state when the lock cannot be acquired in time.
+Collector status and log locks use the same deadline during stop operations and
+keep their established blocking behavior outside a stop. Stop status updates
+run before loop-file removal, and internal cleanup clears stale running counters
+without recording a user-stop timestamp. If a collector removes its own loop
+files after TERM, the waiting stop still reconciles status under the publication
+lock. Internal rollback, watchdog, and update stops do not create user-stop
+records.
+Unconfirmed collector cleanup remains an unclean stop result. Post-KILL confirmation
+uses that same deadline. Internal restart returns
+detailed stop results without recording idle collectors as user-stopped.
+Configured automatic idle collectors still take part in restart selection;
+manual collectors remain on-demand. A surviving supervisor and any automatic
+restarts withheld by it remain explicit in the result.
+
 Create a helper login user:
 
   d2 auth add-user <username> <password>
@@ -1149,6 +1229,16 @@ Security-sensitive changes require an OWASP ASVS review and a cross-check agains
 The CPAN audit gate checks Perl source in C<app.psgi>, C<bin>, C<lib> and C<share>. Its disposition guards ignore POD, text after C<__END__> or C<__DATA__>, comments and JavaScript, while retaining the executable Dancer2, XSendfile and File::Temp activation forms. Source symlinks and scan errors stop the gate explicitly rather than being followed or ignored.
 
 =head1 TESTING BOUNDARIES
+
+The Issue 547 native WSS proof runs C<t/1174-issue547-wss-bridge.t> and
+C<t/1179-issue547-steward-owner-watch.t> on Linux AMD64, Linux ARM64, macOS
+ARM64 and Windows AMD64. The second file pins bounded harness-owner shutdown
+after the Windows wait hang. The Windows workflow stages Socket with its native
+XS bootstrap, verifies the module in the architecture-specific install
+directory, and activates that path before probing it. The workflow contract
+pins run in Git checkouts and fail if the workflow file is missing. Distribution
+archives omit Git metadata and the workflow file, so those repository-only
+assertions skip there.
 
 The C<t/1191-issue612-play-after-typing.t> test extracts the real editor script from the app response and runs it in Node's VM with DOM stubs and a virtual clock. The focused C<t/1224-issue634-harness-limits.t> test instead extracts the driver from C<t/1191>, supplies an empty page script, and probes the harness itself; it does not test the editor script. The driver can stage scenario-specific confirmation answers and models target-local focus and blur events, including their order, related target, and active element checkpoints. It does not model layout, painting, general event bubbling or capture, browser default actions, real navigation, back-forward cache timing, or live fetch and beacon delivery. Its 64 KiB item describes the cumulative keepalive request-body budget shared by keepalive fetches still in flight and queued beacons; it does not describe browser storage or eviction. Form submissions are replayed by the test rather than bridged to a running application. A passing VM test proves only the behavior its probes drive; it is not evidence for browser behavior the model does not implement. The C<t/1224> child runner checks timeout and signal status before JSON decoding, so empty output from a failed child is reported as a child failure; it also enforces a 60-second timeout. The C<t/1191> runner captures raw wait status and has no timeout. The two signal-status checks skip on Win32 because its wait statuses do not use POSIX signal encodings. Run C<prove -j 10 -b -lv t/1224-issue634-harness-limits.t> from a source checkout; this test and its driver are excluded from release archives.
 

@@ -394,14 +394,13 @@ route identically.
 
 | Subscription | Stream |
 | --- | --- |
-| `ws:collector:<name>` | That collector's log. The first subscriber only gets up to 50 recent lines; a joiner gets none, only new lines. |
-| `ws:cmd:<name>:<dotted.command>?<args>` | A command run once, output streamed; the named form replaces the run when arguments change. Arguments are optional. The identity spells a trailing `?` where one was supplied, but the named lookup treats empty and absent arguments as equal: subscribing with the other spelling joins the standing run under its original identity, output included, and starts no second named run while that run stands; a subscription landing in a record's terminating window displaces the dying record and starts a fresh producer under the identity instead of joining it. Only the short `@` form keeps the two as separate runs. |
-| `ws:cmd@<dotted.command>?<args>` | The short form; different arguments run side by side, except `d2.ws.status`, which collapses. |
-| `ws:collectors` | A snapshot in the `/system/status` shape, checked once a second: a changed row is pushed, a changed collector set pushes a full snapshot. |
-| `ws:cmd@d2.ws.status` | The stream server's own status: a snapshot at once, then every 2 seconds, the first tick able to land almost immediately after the initial snapshot. Every cmd spelling, named or with arguments, collapses to this one producer; an attach to it is refused, no standing run. |
-| `send <identity> <payload>` | One line to a running command you hold: the payload may be empty, a newline is always appended, the queue is 64 KiB, and a subscription this connection does not hold, a stream that takes no input, an ended command and a full queue are each refused by name. |
-| `ws:attach:<name>:<dotted.command>` | Join the standing run, claiming no arguments; it never starts or replaces one. An empty name parses but can never match a colon run, so it is always refused, no standing run. |
-| `unsubscribe <identity>` | Leave one stream, silent where held; an identity this connection does not hold is refused by name. |
+| `ws:collector:<name>` | That collector's log, recent lines to the first subscriber only, then new lines as written to each subscriber. A later subscriber receives only new lines. No arguments. The stream resumes when the collector restarts. |
+| `ws:cmd:<name>:<dotted.command>?<args>` | A command run once, output streamed; the named form replaces the run when arguments change. The closing envelope carries structural `exit_code` and `signal`, numeric or null: a failure or signal death never closes as success, and a status that could not be read is unknown, an error, with no code invented. |
+| `ws:cmd@<dotted.command>?<args>` | The short form; identity is command plus arguments, different arguments run side by side, except `d2.ws.status`, which always uses the shared `ws:cmd@d2.ws.status` identity regardless of arguments. |
+| `ws:collectors` | Every collector's status: a snapshot in the `/system/status` shape, then a push when a row changes. Every open tab converges on the tick without reload - a new tab's snapshot moves no shared baseline while others stand open (a lone subscriber's snapshot is the baseline), a snapshot that differed from that baseline is owed one full broadcast on the next truthful tick, and an empty builder result while collectors stand configured wipes nothing. |
+| `ws:cmd@d2.ws.status` | The stream server's own status, a snapshot then a fresh one every 2 seconds. |
+| `send <identity> <payload>` | Input bytes to a running command you hold. Command subscriptions only. |
+| `unsubscribe <identity>` | Leave one held stream in silence. An identity this connection does not hold receives a named refusal. |
 
 The handshake accepts any path, answers 101, 400 for a missing key or
 upgrade, and 403 for an untrusted Host that stands or a foreign browser

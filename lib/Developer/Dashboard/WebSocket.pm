@@ -2,6 +2,10 @@ package Developer::Dashboard::WebSocket;
 
 use strict;
 use warnings;
+{
+    package IO::Socket::SSL;
+    our $SSL_ERROR;
+}
 our $VERSION = '6.59';
 
 use Digest::SHA qw(sha1);
@@ -44,7 +48,27 @@ use constant MAX_FRAME_PAYLOAD => 4_194_304;
 use constant MAX_HANDSHAKE_BYTES => 16_384;
 use constant MAX_CLIENTS => 64;
 use constant SELECT_SET_BOUND => 60;
+# Issue 547: connections still in a handshake - the TLS phase
+# and the websocket upgrade together - are capped apart from
+# the open clients, at the same 64: each costs a slice of the
+# serving loop for up to the handshake window, so an unbounded
+# run of them is work no open client asked for. A connection
+# past the cap is closed at accept, counted and logged, and
+# the client's own backed-off retry is its road back.
+use constant MAX_HANDSHAKE_CLIENTS => 64;
 use constant MAX_OUT_BUFFER    => 1_048_576;
+# Issue 547, Q review: every certificate death carries this
+# sentinel as its first bytes, so the one caller that must tell
+# a certificate death from any other start failure
+# (RuntimeManager's companion) discriminates on the sentinel
+# alone, never on user-visible wording an OS message could
+# share or a wording change could demote. A string, not a
+# blessed error, on purpose: the serving setup's death crosses
+# a channel from the cloned interpreter as a string, and the
+# sentinel must survive that road. The caller strips it before
+# anything is shown; the message behind it still names the
+# certificate.
+use constant CERTIFICATE_DEATH => 'DD-WS-CERTIFICATE-DEATH: ';
 
 my $NEXT_SERVER_ID = 0;
 my $NEXT_PRODUCER_RUN_ID = 0;
@@ -77,6 +101,12 @@ sub _monotonic_now {
 #        and producers reclaimed; 45 when omitted, the production
 #        bound, with both ping and heartbeat at
 #        min(liveness_seconds / 3, 15 seconds)).
+#        as failed; 5 when omitted) and, for issue 547, optional
+#        ssl (terminate TLS on the websocket port instead of
+#        serving plain) with optional ssl_cert_file and
+#        ssl_key_file naming another certificate pair; absent,
+#        the dashboard pair (Web::Server's self-signed pair)
+#        stands.
 # Output: server object.
 sub new {
     my ( $class, %args ) = @_;
@@ -101,6 +131,9 @@ sub new {
         handshake_seconds => $handshake + 0,
         setup_seconds => $setup + 0,
         liveness_seconds => $liveness + 0,
+        ssl          => $args{ssl} ? 1 : 0,
+        ssl_cert_file => $args{ssl_cert_file},
+        ssl_key_file  => $args{ssl_key_file},
         running      => 0,
         listener     => undef,
         port         => undef,
@@ -114,6 +147,209 @@ sub new {
     }, $class;
     channel( slot => $self->{chan_registry}, 64 );
     return $self;
+}
+
+# _ssl_pair_or_die($host, $hosts, $validity_days)
+# Issue 547: resolves and proves the certificate pair an ssl
+# construction will serve, before anything binds. The explicit
+# pair when the constructor named one, the dashboard pair
+# otherwise. The certificate must parse, stand inside its
+# validity window now (an expired certificate is a named
+# death here, never a bridge browsers refuse in silence), and
+# the pair must load together as one server context, so a
+# mismatched or unusable key fails the same way. Certificate
+# validity failures name the certificate; other generation
+# failures keep their original error. Because this runs before
+# the bind, nothing ever serves plain behind it.
+# Input: bind host, optional configured host names and certificate lifetime
+#        in days.
+# Output: (certificate file, key file, certificate digest); dies
+#         with a certificate sentinel for invalid pairs or the
+#         original generation error.
+sub _ssl_pair_or_die {
+    my ( $self, $host, $hosts, $validity_days ) = @_;
+    require IO::Socket::SSL;
+    require IO::Socket::SSL::Utils;
+    my ( $cert_file, $key_file ) =
+      ( $self->{ssl_cert_file}, $self->{ssl_key_file} );
+    die CERTIFICATE_DEATH
+      . "websocket certificate override is incomplete: ssl_cert_file and ssl_key_file must be given together, neither half is borrowed from the dashboard pair\n"
+      if defined $cert_file xor defined $key_file;
+    if ( !defined $cert_file ) {
+        require Developer::Dashboard::Web::Server;
+
+        # Background start must prepare the same dashboard pair
+        # as the foreground server. Legacy pairs inside their
+        # validity window are regenerated; expired or not-yet-
+        # valid pairs still die at the generation guard.
+        my $prepared = eval {
+            Developer::Dashboard::Web::Server::generate_self_signed_cert(
+                host          => $host,
+                hosts         => ref($hosts) eq 'ARRAY' ? $hosts : [],
+                validity_days => $validity_days,
+            );
+            1;
+        };
+        my $prepare_error = $@;
+        if ( !$prepared ) {
+            if (
+                $prepare_error =~ /\ADashboard SSL certificate [^\n]+ (?:has expired|is not yet valid); refusing to regenerate an existing pair in silence\b/
+              )
+            {
+                die CERTIFICATE_DEATH . 'websocket certificate pair is unusable: '
+                  . $prepare_error;
+            }
+            die(
+                length $prepare_error
+                  ? $prepare_error
+                  : 'The dashboard certificate pair could not be prepared'
+            );
+        }
+
+        # A missing dashboard pair is a certificate death like
+        # any other (CodeRabbit, PR 557): the lookup throws
+        # before this module can name it, and an unmarked throw
+        # read as an ordinary companion warning - the serve
+        # stood with no bridge and no retry if the file came
+        # back. Marked here, it stops the ssl serve by name.
+        my @dash = eval {
+            Developer::Dashboard::Web::Server::get_ssl_cert_paths();
+        };
+        die CERTIFICATE_DEATH . 'websocket certificate pair is unusable: '
+          . ( $@ || 'the dashboard pair does not stand' ) . "\n"
+          if @dash != 2;
+        ( $cert_file, $key_file ) = @dash;
+    }
+    my ( undef, $digest ) = _prove_ssl_pair( $cert_file, $key_file );
+    return ( $cert_file, $key_file, $digest );
+}
+
+# _prove_ssl_pair($cert_file, $key_file, $expected_digest)
+# The one proof, run at start() and again in the serving
+# setup that builds the context actually served (CodeRabbit,
+# PR 557): filenames alone carry no proof across that gap, so
+# a pair rotated, replaced or left expired between the start
+# and the setup - or between a serving failure and the
+# supervisor's recovery - was adopted on loadability alone.
+# Setup re-proves the validity window and the pair loading
+# together, and requires the certificate's digest to be the
+# one start() proved: the new pair is a restart's, as the
+# Guide says, never a silent adoption mid-serve.
+# Input: certificate file, key file, and the digest start()
+#        proved, when one stands.
+# Output: (server context, certificate digest); dies with
+#         the certificate sentinel on any unusable pair.
+sub _prove_ssl_pair {
+    my ( $cert_file, $key_file, $expected_digest ) = @_;
+    require IO::Socket::SSL;
+    require IO::Socket::SSL::Utils;
+
+    # Explicit, never transitive (Amazon Q, PR 557): the
+    # X509_free calls below are this module's own, and
+    # IO::Socket::SSL::Utils loading Net::SSLeay behind us is
+    # its implementation detail, not a promise. Required here,
+    # on the TLS road only, so a plain websocket serve still
+    # loads no SSL at all.
+    require Net::SSLeay;
+    require Digest::SHA;
+    # One snapshot per proof (CodeRabbit, PR 557): the file is
+    # read once, and that reading is what is hashed, parsed,
+    # judged for its window and loaded into the context.
+    # Reopening the path at context creation let a pair
+    # replaced between the hashing and the loading serve
+    # under the proved digest - a valid certificate B on the
+    # same key, never judged. The key still loads by path,
+    # and that window is closed by OpenSSL itself: a key that
+    # does not match the snapshot certificate fails the load
+    # (key values mismatch, probed), so only the proved
+    # pair's own key can stand in the context.
+    my $snapshot = eval {
+        open my $fh, '<', $cert_file or die "$!\n";
+        binmode $fh;
+        local $/;
+        my $content = <$fh>;
+        close $fh;
+        $content;
+    };
+    die CERTIFICATE_DEATH . "websocket certificate $cert_file is unusable: "
+      . ( $@ || 'it does not read' ) . "\n"
+      if !defined $snapshot || $snapshot eq '';
+    my $digest = Digest::SHA::sha256_hex($snapshot);
+    die CERTIFICATE_DEATH
+      . "websocket certificate $cert_file is not the pair this start proved; "
+      . "a rotated pair is a restart's\n"
+      if defined $expected_digest && $digest ne $expected_digest;
+
+    # The whole snapshot chain, leaf first, as the chain file
+    # road loaded it: an explicit pair may carry intermediates,
+    # and proving the leaf alone must not strip them.
+    my @blocks =
+      $snapshot =~ /(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)/gs;
+    my @certs;
+    my $parse_error;
+    for my $block (@blocks) {
+        my $parsed = eval { IO::Socket::SSL::Utils::PEM_string2cert($block) };
+        if ( !$parsed ) { $parse_error = $@; last; }
+        push @certs, $parsed;
+    }
+    if ( !@certs || defined $parse_error ) {
+        Net::SSLeay::X509_free($_) for @certs;
+        die CERTIFICATE_DEATH . "websocket certificate $cert_file is unusable: "
+          . ( $parse_error || 'it does not parse as a certificate' ) . "\n";
+    }
+    # CERT_asHash can truly die on a readable certificate (an
+    # unknown subjectAltName type is its own die). That death
+    # becomes a named certificate death here, with every
+    # reading freed - never a bare throw skipping the cleanup,
+    # and never silence, which would let an expired pair with
+    # a strange name slip the window guard whole.
+    my $standing = eval { IO::Socket::SSL::Utils::CERT_asHash( $certs[0] ) };
+    if ( !$standing ) {
+        my $reason = $@ || 'its standing does not read';
+        Net::SSLeay::X509_free($_) for @certs;
+        die CERTIFICATE_DEATH
+          . "websocket certificate $cert_file is unusable: $reason\n";
+    }
+    my $now      = time();
+    my $window_death =
+        defined $standing->{not_after} && $standing->{not_after} <= $now
+      ? "websocket certificate $cert_file has expired\n"
+      : defined $standing->{not_before} && $standing->{not_before} > $now
+      ? "websocket certificate $cert_file is not yet valid\n"
+      : undef;
+    if ( defined $window_death ) {
+        Net::SSLeay::X509_free($_) for @certs;
+        die CERTIFICATE_DEATH . $window_death;
+    }
+    my $context = eval {
+        IO::Socket::SSL::SSL_Context->new(
+            SSL_server   => 1,
+            SSL_cert     => \@certs,
+            SSL_key_file => $key_file,
+        );
+    };
+    if ( !$context ) {
+        my $reason =
+          $@ || IO::Socket::SSL::errstr() || 'the pair does not load';
+
+        # Our leaf reading is still ours on a failed load: a
+        # context that took it holds its own reference, and a
+        # raw X509 pointer destroys nothing when the Perl
+        # scalar goes, so leaving it leaks per failed proof.
+        # The chain is not freed here - a part-built context
+        # may already own it outright.
+        Net::SSLeay::X509_free( $certs[0] );
+        die CERTIFICATE_DEATH
+          . "websocket certificate $cert_file and its key are unusable together: "
+          . $reason . "\n";
+    }
+
+    # The context holds its own reference to the leaf and owns
+    # the chain outright (CTX_add_extra_chain_cert does not
+    # duplicate), so the leaf's reading is freed and the chain
+    # is the context's to release.
+    Net::SSLeay::X509_free( $certs[0] );
+    return ( $context, $digest );
 }
 
 # start()
@@ -131,11 +367,45 @@ sub new {
 # Output: true value.
 sub start {
     my ($self) = @_;
-    return 1 if $self->{running};
+    if ( $self->{running} ) {
+        # Issue 547 Major: a supervisor that retired for good
+        # (recovery refusing a rotated pair three times) left
+        # this object reporting running forever. Its retirement
+        # stands on the generation channel; meeting it here
+        # makes this call a restart, proving the pair now
+        # standing, rather than success with nothing serving.
+        my $retired;
+        my $which = $self->{chan_retired} ? choose(
+            { receive => $self->{chan_retired}, into => \$retired },
+            { default => 1 },
+        ) : -1;
+        return 1 if $which < 0;
+        # A retired loop may carry an unconfirmed teardown verdict even
+        # though its waitgroup is complete. Let stop() judge that generation
+        # before a new start clears its verdict channel or stop error.
+        $self->stop();
+    }
+    # A start attempt never carries a previous port: if the
+    # pre-bind proof dies, port() is undef, as documented.
+    $self->{port} = undef;
     my $config   = Developer::Dashboard::Config->for_paths( $self->{paths} );
     my $settings = $config->web_settings;
     my $host     = $settings->{host};
     my $port     = $settings->{websocket_port};
+    my @certificate_hosts = @{ $settings->{ssl_subject_alt_names} || [] };
+    my $requested_web_host = $ENV{DEVELOPER_DASHBOARD_WEB_HOST};
+    push @certificate_hosts, $requested_web_host
+      if defined $requested_web_host
+      && length $requested_web_host
+      && !grep { $_ eq $requested_web_host } @certificate_hosts;
+    # Issue 547: the pair is proven before the bind, so an
+    # unusable certificate is a failed start with no port held
+    # and nothing serving plain under an ssl construction.
+    my ( $ssl_cert_file, $ssl_key_file, $ssl_cert_digest ) =
+      $self->{ssl}
+      ? $self->_ssl_pair_or_die( $host, \@certificate_hosts,
+            $settings->{ssl_validity_days} )
+      : ( undef, undef, undef );
     my $listener = IO::Socket::INET->new(
         LocalAddr => $host,
         LocalPort => $port,
@@ -171,6 +441,8 @@ sub start {
         $self->{chan_stop} = "ws:$self->{id}:stop:g$self->{generation}";
         $self->{stop_error} = undef;
         channel( slot => $self->{chan_stop}, 64 );
+        $self->{chan_retired} = "ws:$self->{id}:retired:g$self->{generation}";
+        channel( slot => $self->{chan_retired}, 1 );
         context( background  => $self->{ctx_root} );
         context( with_cancel => $self->{ctx_run}, parent => $self->{ctx_root} );
         waitgroup( add => $self->{wg}, 1 );
@@ -185,10 +457,15 @@ sub start {
             liveness_seconds => $self->{liveness_seconds},
             server_id => $self->{id},
             server_generation => $self->{generation},
+            ssl          => $self->{ssl},
+            ssl_cert_file => $ssl_cert_file,
+            ssl_key_file  => $ssl_key_file,
+            ssl_cert_digest => $ssl_cert_digest,
             listener_fd  => fileno($listener),
             chan_registry => $self->{chan_registry},
             chan_setup    => $chan_setup,
             chan_stop     => $self->{chan_stop},
+            chan_retired  => $self->{chan_retired},
             ctx_run       => $self->{ctx_run},
             wg            => $self->{wg},
         };
@@ -286,7 +563,51 @@ sub stop {
     die $self->{stop_error} if !$self->{running} && $self->{stop_error};
     return 1 if !$self->{running};
     context( cancel => $self->{ctx_run} );
-    waitgroup( wait => $self->{wg} );
+    # Issue 618: where a shared stop deadline stands - set
+    # once by the runtime's stop entry, in the one module
+    # every leaf shares, read fully qualified so this module
+    # loads no second deadline of its own - the waitgroup
+    # wait is charged to it like every other stop wait. The
+    # count is polled (an add of nought reads it) and the
+    # engine pumped between looks exactly as the unbounded
+    # wait pumps it, so a routine the main interpreter must
+    # drive still progresses; a count still standing at the
+    # deadline dies by name with the object left running and
+    # retained, so the caller's verdict is unclean and the
+    # next stop judges the same routine again, never a clean
+    # stop over a routine nobody proved ended and never a
+    # stop hung past its ceiling. A deadline already spent
+    # answers at the first look, no fresh private timeout.
+    # With no deadline standing the established wait stands
+    # whole.
+    my $stop_deadline =
+      $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
+    if ( defined $stop_deadline ) {
+        while ( waitgroup( add => $self->{wg}, 0 ) > 0 ) {
+            if ( Time::HiRes::time() >= $stop_deadline ) {
+                # Context cancellation is cooperative; a routine
+                # blocked before its own cleanup may still hold the
+                # listener. Release the public port before refusing
+                # the stop, while retaining running state and producer
+                # records so a later stop can judge the same work.
+                if ( $self->{listener} ) {
+                    shutdown( $self->{listener}, 2 );
+                    if ( close $self->{listener} ) {
+                        $self->{listener} = undef;
+                    }
+                }
+                die "websocket serving routine still standing at the "
+                  . "shared stop deadline; companion retained, "
+                  . "not proven stopped\n";
+            }
+            my $pump = Developer::Dashboard::GoRoutine->can('pump');
+            if ($pump) { $pump->(0.005) }
+            else       { Time::HiRes::sleep(0.005) }
+        }
+    }
+    else {
+        waitgroup( wait => $self->{wg} );
+    }
     $self->{running} = 0;
     my @failures;
     while ( $self->{chan_stop} ) {
@@ -1006,6 +1327,8 @@ sub _serve {
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         Time::HiRes::sleep(0.25);
     }
+    channel( send => $cfg->{chan_retired}, ['retired'] )
+      if $cfg->{chan_retired};
     waitgroup( done => $cfg->{wg} );
     return;
 }
@@ -1119,7 +1442,30 @@ sub _serve_setup {
       or die "Unable to adopt the websocket listener: $!\n";
     $listener->blocking(0);
 
+    # Issue 547: the one TLS context every accept reuses, built
+    # here, inside the serving routine's own interpreter, from
+    # the pair start() proved before the bind. Never in start():
+    # a Net::SSLeay context is a raw pointer, and no raw pointer
+    # crosses the clone into this routine. Never per accept
+    # either: the pair is proven at start and again here, and
+    # no accept reads it from disk, so a pair deleted or
+    # rotated after the start changes
+    # nothing for the connections this listener serves - the
+    # new pair is a restart's, proven at that start as this one
+    # was. A pair that will not load here (deleted between the
+    # proof and this setup is the shape) is a setup failure
+    # naming the certificate, never a listener that closes
+    # every client in silence.
+    my $ssl_context;
+    if ( $cfg->{ssl} ) {
+        ( $ssl_context ) = _prove_ssl_pair(
+            $cfg->{ssl_cert_file}, $cfg->{ssl_key_file}, $cfg->{ssl_cert_digest} );
+    }
+
     return {
+        ssl_context => $ssl_context,
+        tls_failures => 0,        # failed TLS upgrades and handshakes, counted
+        handshake_refusals => 0,  # connections past the handshake cap, counted
         listener  => $listener,
         clients   => {},    # fd => client record
         producers => {},    # identity => producer record
@@ -1177,6 +1523,8 @@ sub _serve_loop {
             my $client = $state->{clients}{$fd} or next;
             _guard( 'flush', sub { _flush_client( $state, $client ) } );
         }
+        _guard( 'tls handshake', sub { _advance_tls_clients( $cfg, $state ) } );
+        _guard( 'tls pending', sub { _read_tls_pending( $cfg, $state, $collectors, $sessions, $dispatcher ) } );
         _guard( 'flush pending', sub { _flush_pending($state) } );
         _guard( 'session sweep', sub { _sweep_session_bound( $cfg, $state ) } );
         _guard( 'producer tick', sub { _tick_producers( $cfg, $state, $collectors ) } );
@@ -1223,8 +1571,10 @@ sub _serve_loop {
         _close_producer_files($producer);
     }
     for my $client ( values %{ $state->{clients} } ) {
-        close $client->{sock};
+        _close_client_socket( $client->{sock} );
     }
+    $state->{clients}     = {};
+    $state->{ssl_context} = undef;
     close $listener;
 
     # Issue 479: an empty registry is a stopped claim. Where
@@ -1337,30 +1687,77 @@ sub _select_ready {
 # in the handshake state.
 # Input: configuration and serving state.
 # Output: nothing.
+# _note_counted($state, $key, $what)
+# Issue 547: counts one refused or failed connection event in
+# the serving state and logs it with its running count - the
+# first, and every 64th after it, so a run of plain clients
+# against the TLS listener, or of connections past the
+# handshake cap, is on the record without the log carrying a
+# line per connection. Nothing here closes in silence.
+# Input: serving state, the counter's key and what happened.
+# Output: nothing.
+sub _note_counted {
+    my ( $state, $key, $what ) = @_;
+    my $count = ++$state->{$key};
+    warn "websocket serving: $what (count $count)\n"
+      if $count == 1 || $count % 64 == 0;
+    return;
+}
+
 sub _accept_clients {
     my ( $cfg, $state ) = @_;
-    # The handshake phase is bounded by MAX_CLIENTS like the
-    # open phase (issue 549 security scan): a socket that never
-    # speaks stands until the reap, so an uncapped accept is an
-    # uncapped descriptor table. Counted before the loop and
-    # carried through it, so a bulk backlog cannot jump the
-    # cap in one call; connections past it are accepted and
-    # closed, never left pending to spin the listener.
-    my $handshaking = grep { ( $_->{phase} // '' ) eq 'handshake' }
-      values %{ $state->{clients} };
+    # The existing plain-WebSocket cap remains MAX_CLIENTS.
+    # TLS also counts its in-progress TLS phase against
+    # MAX_HANDSHAKE_CLIENTS, apart from open clients. Count
+    # before the loop and carry it through the backlog so a
+    # bulk accept cannot jump either cap in one call.
+    my $handshaking = grep {
+        ( $_->{phase} // '' ) eq 'handshake'
+          || ( $cfg->{ssl} && ( $_->{phase} // '' ) eq 'tls' )
+    } values %{ $state->{clients} };
+    my $handshake_limit = $cfg->{ssl} ? MAX_HANDSHAKE_CLIENTS : MAX_CLIENTS;
     while ( my $sock = $state->{listener}->accept ) {
-        if ( $handshaking >= MAX_CLIENTS ) {
+        if ( $handshaking >= $handshake_limit ) {
             close $sock;
+            _note_counted( $state, 'handshake_refusals',
+                'a connection was refused at accept: the handshake cap of '
+                  . $handshake_limit . ' stands full' )
+              if $cfg->{ssl};
             next;
         }
         $handshaking++;
         $sock->blocking(0);
         my $peer = $sock->peerhost;
         my $fd   = fileno $sock;
+        my $phase = 'handshake';
+        if ( $cfg->{ssl} ) {
+            # Issue 547: the accepted socket is upgraded in
+            # place, handshake not started - the loop drives
+            # it a slice at a time (see _advance_tls_clients),
+            # so a plain client held open, or one that stalls
+            # mid-ClientHello, wedges no other connection.
+            require IO::Socket::SSL;
+            # The setup's one context, reused: no certificate
+            # or key is read from disk here.
+            my $upgraded = IO::Socket::SSL->start_SSL(
+                $sock,
+                SSL_server         => 1,
+                SSL_reuse_ctx      => $state->{ssl_context},
+                SSL_startHandshake => 0,
+            );
+            if ( !$upgraded ) {
+                close $sock;
+                _note_counted( $state, 'tls_failures',
+                    'a TLS upgrade failed at accept and the connection was closed: '
+                      . ( IO::Socket::SSL::errstr() || 'no reason given' ) );
+                next;
+            }
+            $phase = 'tls';
+        }
         $state->{clients}{$fd} = {
             sock        => $sock,
             fd          => $fd,
-            phase       => 'handshake',
+            phase       => $phase,
             accepted_at => _monotonic_now(),
             in          => '',
             out         => '',
@@ -1389,6 +1786,74 @@ sub _accept_clients {
     return;
 }
 
+# _advance_tls_clients($cfg, $state)
+# Issue 547: drives every connection still in its TLS
+# handshake one non-blocking step. A handshake that completes
+# joins the ordinary websocket handshake phase on the same
+# socket; one that wants more bytes in either direction stands
+# for the next slice, bounded by the same handshake reap as a
+# stalled upgrade; one that fails - a plain client against
+# the TLS listener is the staged case - is dropped on the
+# usual path without taking the loop, or any other client,
+# down with it.
+# Input: configuration and serving state.
+# Output: nothing.
+sub _advance_tls_clients {
+    my ( $cfg, $state ) = @_;
+    return if !$cfg->{ssl};
+    my @clients = grep { $_->{phase} eq 'tls' } values %{ $state->{clients} };
+    for my $client (@clients) {
+        my $done = $client->{sock}->accept_SSL;
+        if ($done) {
+            $client->{phase} = 'handshake';
+            next;
+        }
+        my $want = $IO::Socket::SSL::SSL_ERROR;
+        my $wants_read  = defined $want && $want == IO::Socket::SSL::SSL_WANT_READ();
+        my $wants_write = defined $want && $want == IO::Socket::SSL::SSL_WANT_WRITE();
+        next if $wants_read || $wants_write;
+        _note_counted( $state, 'tls_failures',
+            'a TLS handshake failed and the connection was dropped: '
+              . ( defined $want && $want ne '' ? $want : 'no reason given' ) );
+        _drop_client( $cfg, $state, $client );
+    }
+    return;
+}
+
+# _read_tls_pending($cfg, $state, $collectors, $sessions, $dispatcher)
+# Issue 547: decrypted bytes can stand in a TLS socket's own
+# buffer while its descriptor reads quiet, so select alone
+# would leave a whole frame waiting for traffic that may
+# never come. Every established TLS client holding pending
+# bytes is read once a slice on the ordinary read path.
+# The filter is every phase past 'tls', deliberately, not
+# 'open' alone (Q review asked): in an ssl server a
+# 'handshake' client has completed its TLS handshake on the
+# same upgraded socket - _advance_tls_clients moves it there
+# - and its websocket upgrade request can stand whole in the
+# TLS record buffer, sent in the same flight, while the
+# descriptor reads quiet. Draining only 'open' clients would
+# leave that upgrade waiting for traffic that may never come,
+# until the handshake reap drops a client that did
+# everything right. There is no plain socket in an ssl
+# server's client table to mask: every accept is upgraded
+# before it is recorded, or dropped.
+# Input: configuration, serving state and the worker-side
+#        helpers the read path carries.
+# Output: nothing.
+sub _read_tls_pending {
+    my ( $cfg, $state, $collectors, $sessions, $dispatcher ) = @_;
+    return if !$cfg->{ssl};
+    my @clients = grep { $_->{phase} ne 'tls' } values %{ $state->{clients} };
+    for my $client (@clients) {
+        next if !$state->{clients}{ $client->{fd} };
+        my $sock = $client->{sock};
+        next if !( $sock->can('pending') && $sock->pending );
+        _read_client( $cfg, $state, $sock, $collectors, $sessions, $dispatcher );
+    }
+    return;
+}
+
 # _read_client($cfg, $state, $sock, $collectors, $sessions, $dispatcher)
 # Reads what one readable client socket offers and advances its
 # state: handshake bytes until the header terminator, then frames.
@@ -1401,9 +1866,22 @@ sub _read_client {
     my $fd     = fileno $sock;
     return if !defined $fd;
     my $client = $state->{clients}{$fd} or return;
+    # A connection still in its TLS handshake is the TLS
+    # step's to drive; its bytes are not websocket bytes yet.
+    return if $client->{phase} eq 'tls';
     my $chunk  = '';
     my $n      = sysread( $sock, $chunk, 16_384 );
-    if ( !defined $n || $n == 0 ) {
+    if ( !defined $n ) {
+        # A would-block read is transient, never a death: a
+        # TLS socket can read quiet at the record layer while
+        # its descriptor stood readable, and dropping it
+        # there would kill live connections at random.
+        my $errno = $! + 0;
+        return if $errno == Errno::EAGAIN() || $errno == Errno::EWOULDBLOCK();
+        _drop_client( $cfg, $state, $client );
+        return;
+    }
+    if ( $n == 0 ) {
         _drop_client( $cfg, $state, $client );
         return;
     }
@@ -1439,8 +1917,9 @@ sub _read_client {
 # see it. Requests carrying neither Origin nor Referer
 # are non-browser clients and pass the source check, mirroring the
 # web layer. The session cookie is remembered for the subscription
-# gate. A client that takes the open count past MAX_CLIENTS is
-# dropped on the usual drop path after its 101 is flushed.
+# gate. A handshake is refused before its 101 when MAX_CLIENTS open
+# clients already stand, so the browser sees the failed connection
+# and can keep its reconnect backoff active.
 # Input: configuration, serving state and the client record (its
 #        in-buffer holds the request head; any bytes past the head
 #        stay buffered as frame bytes).
@@ -1463,7 +1942,7 @@ sub _answer_handshake {
         $client->{out} .= "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
         _flush_client( $state, $client );
         my $fd = $client->{fd};
-        close $client->{sock};
+        _close_client_socket( $client->{sock} );
         delete $state->{clients}{$fd} if defined $fd;
         return;
     }
@@ -1484,6 +1963,19 @@ sub _answer_handshake {
         _refuse_handshake( $state, $client, "cross-site $source_kind" );
         return;
     }
+    my $open = grep { $_->{phase} eq 'open' } values %{ $state->{clients} };
+    if ( $open >= MAX_CLIENTS ) {
+        _note_counted( $state, 'handshake_refusals',
+            'a connection was refused at handshake: the open-client cap of '
+              . MAX_CLIENTS . ' stands full' );
+        $client->{out} .=
+            "HTTP/1.1 503 Service Unavailable\r\n"
+          . "Content-Length: 0\r\n"
+          . "Connection: close\r\n\r\n";
+        _flush_client( $state, $client );
+        _drop_client( $state->{cfg} || {}, $state, $client );
+        return;
+    }
     my $accept = encode_base64( sha1( $key . WS_GUID ), '' );
     $client->{out} .=
         "HTTP/1.1 101 Switching Protocols\r\n"
@@ -1493,8 +1985,6 @@ sub _answer_handshake {
     $client->{phase} = 'open';
     $client->{last_received_at} = _monotonic_now();
     _flush_client( $state, $client );
-    my $open = grep { $_->{phase} eq 'open' } values %{ $state->{clients} };
-    _drop_client( $cfg, $state, $client ) if $open > MAX_CLIENTS;
     return;
 }
 
@@ -1515,7 +2005,7 @@ sub _refuse_handshake {
       . $body;
     _flush_client( $state, $client );
     my $fd = $client->{fd};
-    close $client->{sock};
+    _close_client_socket( $client->{sock} );
     delete $state->{clients}{$fd} if defined $fd;
     return;
 }
@@ -2350,6 +2840,35 @@ sub _sweep_session_bound {
     }
     return;
 }
+# _close_client_socket($sock)
+# Closes one client socket for certain. A plain close on a
+# non-blocking IO::Socket::SSL socket is not a close: its
+# fast shutdown answers "try again" when the TLS shutdown
+# would block (WANT_READ or WANT_WRITE), and close() returns
+# without closing the underlying socket, leaving the
+# descriptor and the TLS object standing into interpreter
+# teardown - on Windows that teardown is where a serving
+# routine can wedge the whole process exit (proof 1014:
+# every t/1174 cell passed, then no exit for three minutes).
+# The socket is shut down at the transport first, then the
+# TLS layer is closed with no shutdown negotiation, so the
+# descriptor is released in this slice, every time. The
+# standing shutdown never sent a websocket close frame
+# either, so no peer-visible contract changes.
+# Input: the client socket.
+# Output: nothing.
+sub _close_client_socket {
+    my ($sock) = @_;
+    return if !$sock;
+    if ( $sock->isa('IO::Socket::SSL') ) {
+        eval { shutdown( $sock, 2 ) };
+        eval { $sock->close( SSL_no_shutdown => 1 ) };
+        return;
+    }
+    close $sock;
+    return;
+}
+
 
 # _drop_client($cfg, $state, $client)
 # Removes one client everywhere: from every producer it subscribed
@@ -2366,7 +2885,7 @@ sub _drop_client {
     return if !defined $fd || !$state->{clients}{$fd};
     delete $state->{clients}{$fd};
     _leave_subscriptions( $state, $client );
-    close $client->{sock};
+    _close_client_socket( $client->{sock} );
     return;
 }
 
@@ -2719,12 +3238,88 @@ sub _route_subscription {
     }
     if ( $producer->{kind} eq 'collectors' ) {
         my $payload = _status_payload($state);
+        my $using_cached_payload = 0;
+        # Issue 548: a builder that yields nothing sends this
+        # tab no snapshot at all, so the next truthful tick
+        # owes everyone the whole truth, identical rows or not.
+        if ( !$payload ) {
+            $producer->{owed_snapshot} = 1;
+            # A builder failure remains visible through its warning, but a
+            # subscriber can still receive the last known truthful picture.
+            # Keep the debt set so the next successful tick reconciles every
+            # subscriber against the shared broadcast baseline.
+            if ( ref( $producer->{last_payload} ) eq 'HASH' ) {
+                $payload = $producer->{last_payload};
+                $using_cached_payload = 1;
+            }
+        }
         if ($payload) {
-            $producer->{last_rows} = _payload_rows($payload);
-            _stamp_output( $producer, json_encode($payload) );
-            _queue_envelope( $client, _envelope_form($producer), $payload,
-                kind => 'output', run_id => $producer->{run_id} );
-            _flush_client( $state, $client );
+            # Issue 548: the snapshot goes to the new client
+            # alone, so it must not move the shared broadcast
+            # baseline while other tabs stand on it. A row or
+            # set that moved inside this tick second would
+            # otherwise never be diffed for the tabs already
+            # open. Convergence happens on the tick: the next
+            # pass diffs against the baseline those tabs hold
+            # and broadcasts the move to everyone. No broadcast
+            # is made at subscription time. A lone subscriber
+            # has no other tab to strand, so its snapshot is
+            # the baseline, as before.
+            # A tab subscribing inside an empty window is
+            # the same wipe in subscription shape: sent the
+            # empty snapshot while collectors stand
+            # configured and the baseline holds real rows, it
+            # would stand empty for ever when the builder
+            # recovers with those rows unchanged, because
+            # the tick diffs identical rows and broadcasts
+            # nothing. It is sent the last truthful snapshot
+            # instead, to itself alone; the baseline is
+            # unmoved, so any row or set that moved inside
+            # the window still diffs and broadcasts on the
+            # recovering tick. An empty payload with no
+            # baseline rows needs no cache: recovery is a
+            # set change and broadcasts whole.
+            my $rows = _payload_rows($payload);
+            my $order = _payload_order($payload);
+            if ( !keys %{$rows}
+                && ( keys %{ $producer->{last_rows} } || $producer->{owed_snapshot} )
+                && _collectors_visible_configured($state) )
+            {
+                my $cached = $producer->{last_payload};
+                if ( ref($cached) eq 'HASH' && keys %{ _payload_rows($cached) } ) {
+                    $payload = $cached;
+                }
+                else {
+                    $payload = undef;
+                    $producer->{owed_snapshot} = 1;
+                }
+            }
+            elsif ( !$using_cached_payload && keys %{ $producer->{subscribers} } == 1 ) {
+                $producer->{last_payload}  = $payload;
+                $producer->{last_rows}     = $rows;
+                $producer->{last_order}    = $order;
+                $producer->{owed_snapshot} = 0;
+            }
+            elsif ( _rows_differ( $rows, $producer->{last_rows} )
+                || _orders_differ( $order, $producer->{last_order} ) )
+            {
+                # The fresh snapshot stands ahead of the baseline
+                # the open tabs hold. A row that moves back
+                # inside this tick second is byte-identical to
+                # the baseline at the tick, so a plain diff
+                # would send nothing and strand this tab on the
+                # transient row for ever. The tick therefore
+                # owes one full broadcast of the next truthful
+                # payload, whatever the diff says. The baseline
+                # and its snapshot stay unmoved until that tick.
+                $producer->{owed_snapshot} = 1;
+            }
+            if ($payload) {
+                _stamp_output( $producer, json_encode($payload) );
+                _queue_envelope( $client, _envelope_form($producer), $payload,
+                    kind => 'output', run_id => $producer->{run_id} );
+                _flush_client( $state, $client );
+            }
         }
     }
     if ( $producer->{kind} eq 'cmd' && $producer->{internal_status} ) {
@@ -2772,6 +3367,9 @@ sub _new_collectors_producer {
         subscribers   => {},
         last_empty_at => undef,
         last_rows     => {},
+        last_order    => [],
+        last_payload  => undef,
+        owed_snapshot => 0,
         last_check    => time(),
     };
 }
@@ -3047,6 +3645,11 @@ sub _read_small_file {
 sub _status_payload {
     my ($state) = @_;
     my $host = $state->{status_host} or return undef;
+    my $invalid_status = _invalid_collector_status_record($host);
+    if ( defined $invalid_status ) {
+        warn "websocket status payload failed: $invalid_status";
+        return undef;
+    }
     my $unchanged = 0;
     my $payload = eval { $host->_page_status_payload( \$unchanged, 0 ) };
     if ($@) {
@@ -3056,6 +3659,73 @@ sub _status_payload {
         return undef;
     }
     return $payload && ref($payload) eq 'HASH' ? $payload : undef;
+}
+
+# _invalid_collector_status_record($host)
+# Checks configured, visible collector records before the payload builder can
+# repair a malformed derived status file and accidentally publish stale rows.
+# Input: the serving Web::App host.
+# Output: an explicit failure string for a malformed or unreadable record, or
+#         undef when every relevant record is readable or genuinely absent.
+sub _invalid_collector_status_record {
+    my ($host) = @_;
+    my $config = $host->{config};
+    my $store = $host->{prompt} && $host->{prompt}{indicators};
+    return if !$config || !$store || !$store->can('list_indicators')
+      || !$store->can('page_header_items');
+    return if !$config->can('indicator_collector_config_valid');
+    my $valid = eval { $config->indicator_collector_config_valid };
+    if ($@) {
+        my $error = $@;
+        chomp $error;
+        return "cannot validate collector configuration: $error";
+    }
+    return if !$valid;
+    my $jobs = eval { $config->indicator_collectors };
+    if ($@) {
+        my $error = $@;
+        chomp $error;
+        return "cannot load collector configuration: $error";
+    }
+    return if ref($jobs) ne 'ARRAY';
+    my $paths = $store->{paths};
+    return if !$paths || !$paths->can('indicators_roots');
+    my $platform = $^O eq 'darwin' ? 'macos'
+      : $^O eq 'MSWin32' ? 'windows'
+      : $^O eq 'linux'   ? 'ubuntu'
+      : undef;
+    return if !defined $platform;
+    for my $job ( @{$jobs} ) {
+        next if ref($job) ne 'HASH' || !defined $job->{name} || $job->{name} eq '';
+        my $indicator = $job->{indicator};
+        my $record_name = ref($indicator) eq 'HASH'
+          && defined $indicator->{name} && $indicator->{name} ne ''
+          ? $indicator->{name}
+          : $job->{name};
+        my $visible_indicator = {
+            %{ ref($indicator) eq 'HASH' ? $indicator : {} },
+            name => $record_name,
+        };
+        my @visible = $store->page_header_items(
+            indicators => [$visible_indicator],
+            platform   => $platform,
+        );
+        next if !@visible;
+        for my $root ( $paths->indicators_roots ) {
+            my $file = File::Spec->catfile(
+                $root, $record_name, 'status.json' );
+            next if !-e $file;
+            my $record = eval { $store->_read_indicator_file_uncached($file) };
+            if ($@) {
+                my $error = $@;
+                chomp $error;
+                return "cannot read indicator status for collector '$job->{name}': $error";
+            }
+            return "malformed indicator status for collector '$job->{name}'" if !$record;
+            last;
+        }
+    }
+    return;
 }
 
 # _payload_rows($payload)
@@ -3071,6 +3741,47 @@ sub _payload_rows {
         $rows{$name} = json_encode( $payload->{hash}{$name} );
     }
     return \%rows;
+}
+
+# _payload_order($payload)
+# Reads the visible collector order from a status payload snapshot.
+# Input: status payload hash reference.
+# Output: array reference of indicator names in rendered order.
+sub _payload_order {
+    my ($payload) = @_;
+    return [ map { $_->{prog} // '' } @{ $payload->{array} || [] } ];
+}
+
+# _orders_differ($order, $baseline)
+# Whether two rendered collector name sequences differ.
+# Input: current and previously broadcast order array references.
+# Output: true when display order changed.
+sub _orders_differ {
+    my ( $order, $baseline ) = @_;
+    $baseline = [] if ref($baseline) ne 'ARRAY';
+    return 1 if @{$order} != @{$baseline};
+    for my $index ( 0 .. $#{$order} ) {
+        return 1 if $order->[$index] ne $baseline->[$index];
+    }
+    return 0;
+}
+
+# _rows_differ($rows, $baseline)
+# Whether two row maps differ in set or in any row's bytes
+# (issue 548): the question a non-lone snapshot asks of the
+# shared baseline before the tick owes everyone the whole
+# truth again.
+# Input: two name to row JSON hash references.
+# Output: true when they differ.
+sub _rows_differ {
+    my ( $rows, $baseline ) = @_;
+    return 1 if keys %{$rows} != keys %{$baseline};
+    for my $name ( keys %{$rows} ) {
+        return 1
+          if !exists $baseline->{$name}
+          || $rows->{$name} ne $baseline->{$name};
+    }
+    return 0;
 }
 
 # _new_collector_producer($cfg, $parsed)
@@ -3256,7 +3967,11 @@ sub _new_command_producer {
       . ' if ($@) { print STDERR $@; exit 255; }'
       . ' if (!defined $ok && $!) { print STDERR $!; exit 255; }'
       . ' exit 0;'
-      : 'open(STDERR, q{>&}, STDOUT) or exit 127; exec { $ARGV[0] } @ARGV' );
+      : 'open(STDERR, q{>&}, STDOUT) or exit 127;'
+      . ' exec { $ARGV[0] } @ARGV or do {'
+      . ' my $error = $!;'
+      . ' print STDERR "could not execute $ARGV[0]: $error\n";'
+      . ' exit 127; }' );
     # The send verb's input channel (item 85): on POSIX the
     # command's stdin is a per-producer FIFO. The serving side
     # opens a keeper handle on it read-write BEFORE the spawn -
@@ -3640,11 +4355,12 @@ sub _note_output_read_failure {
 #        own-output stamp flag, and the optional envelope kind.
 # Output: nothing.
 sub _broadcast {
-    my ( $state, $producer, $payload, $own_output, $kind ) = @_;
+    my ( $state, $producer, $payload, $own_output, $kind, $extra ) = @_;
     _stamp_output( $producer, ref $payload ? json_encode($payload) : $payload )
       if $own_output;
     my $wire = _envelope( _envelope_form($producer), $payload,
-        kind => ( $kind // 'output' ), run_id => $producer->{run_id} );
+        kind => ( $kind // 'output' ), run_id => $producer->{run_id},
+        %{ $extra || {} } );
     for my $client ( values %{ $producer->{subscribers} } ) {
         _queue_text( $client, $wire );
         _flush_client( $state, $client );
@@ -3693,6 +4409,77 @@ sub _tick_producers {
     return;
 }
 
+# _collectors_visible_configured($state)
+# Whether any collector can produce a page row, using the same platform,
+# stopped-state and prompt visibility rules as the payload builder. The worker
+# host carries no request snapshot, so its config resolves the merged layers
+# and skill collectors itself. Hidden or macmenu-moved collectors cannot
+# produce a page row, so their empty projection is authoritative. Malformed or
+# unreadable config or missing managed inventory cannot authorise a wipe.
+# A malformed existing status record is different from missing inventory: it
+# must leave the payload builder's failure visible. Unreadable config, roots,
+# or status files answer true because uncertainty must never license a wipe.
+# Input: serving state.
+# Output: true when a visible collector stands configured or config is unknown.
+sub _collectors_visible_configured {
+    my ($state) = @_;
+    my $host   = $state->{status_host} || {};
+    my $config = $host->{config};
+    return 1
+      if !$config || !$config->can('indicator_collector_config_valid');
+    my $valid = eval { $config->indicator_collector_config_valid };
+    return 1 if !$valid;
+    my $jobs   = $config && $config->can('indicator_collectors')
+      ? eval { $config->indicator_collectors }
+      : undef;
+    return 1 if ref($jobs) ne 'ARRAY';
+    for my $job (@{$jobs}) {
+        next if ref($job) ne 'HASH' || !defined $job->{name} || $job->{name} eq '';
+        my $indicator = $job->{indicator};
+        next if ref($indicator) eq 'HASH'
+          && exists $indicator->{prompt_visible}
+          && !$indicator->{prompt_visible};
+        my $store = $host->{prompt} && $host->{prompt}{indicators};
+        return 1 if !$store || !$store->can('page_header_items');
+        my $platform = $^O eq 'darwin' ? 'macos'
+          : $^O eq 'MSWin32' ? 'windows'
+          : $^O eq 'linux'   ? 'ubuntu'
+          : undef;
+        return 1 if !defined $platform;
+        my @inventory = grep {
+            ref($_) eq 'HASH' && $_->{managed_by_collector}
+              && ( $_->{collector_name} // '' ) eq ( $job->{name} // '' )
+        } $store->list_indicators;
+        if ( !@inventory ) {
+            my $paths = $store->{paths};
+            return 1 if !$paths || !$paths->can('indicators_roots');
+            my $record_name = ref($indicator) eq 'HASH'
+              && defined $indicator->{name} && $indicator->{name} ne ''
+              ? $indicator->{name}
+              : $job->{name};
+            my $corrupt = 0;
+            for my $root ( $paths->indicators_roots ) {
+                my $file = File::Spec->catfile(
+                    $root, $record_name, 'status.json' );
+                next if !-e $file;
+                my $record = eval { $store->_read_indicator_file_uncached($file) };
+                return 1 if $@;
+                if ( !$record ) {
+                    $corrupt = 1;
+                    last;
+                }
+            }
+            next if $corrupt;
+            return 1;
+        }
+        return 1 if $store->page_header_items(
+            indicators => \@inventory,
+            platform   => $platform,
+        );
+    }
+    return 0;
+}
+
 # _tick_collectors($cfg, $state, $producer)
 # One all-collectors producer pass, once a second: the payload is
 # rebuilt through the endpoint's builder and diffed against the
@@ -3711,13 +4498,46 @@ sub _tick_collectors {
     $producer->{last_check} = $now;
     my $payload = _status_payload($state) or return;
     my $rows = _payload_rows($payload);
-    my @names_now  = sort keys %{$rows};
-    my @names_last = sort keys %{ $producer->{last_rows} };
-    if ( "@names_now" ne "@names_last" ) {
-        $producer->{last_rows} = $rows;
+    my $order = _payload_order($payload);
+    # Issue 548: an empty payload while a visible collector
+    # still stands configured is never authoritative, even
+    # when the shared baseline is empty. The builder returning
+    # empty then (its no-store shape) must send nothing and
+    # leave any owed full snapshot standing, so the next real
+    # payload still converges. When no
+    # indicator collector is configured the empty state is
+    # the truth - all deleted - and it goes out below like
+    # any set change.
+    return if !keys %{$rows} && _collectors_visible_configured($state);
+    # Past the guard the payload is truthful, empty only
+    # when all are deleted: it is the snapshot a tab
+    # subscribing inside a later empty window is sent.
+    $producer->{last_payload} = $payload;
+    # Issue 548: a snapshot that differed from the baseline
+    # (or never arrived) is owed the whole truth once, here,
+    # past the empty guard - a transient row that reverted
+    # inside the tick second diffs identical and would
+    # otherwise strand the tab that was sent it. The debt
+    # stands through guarded empty ticks and is paid by the
+    # first truthful payload.
+    if ( $producer->{owed_snapshot} ) {
+        $producer->{owed_snapshot} = 0;
+        $producer->{last_rows}     = $rows;
+        $producer->{last_order}    = $order;
         _broadcast( $state, $producer, $payload, 1 );
         return;
     }
+    my @names_now  = sort keys %{$rows};
+    my @names_last = sort keys %{ $producer->{last_rows} };
+    if ( "@names_now" ne "@names_last"
+        || _orders_differ( $order, $producer->{last_order} ) )
+    {
+        $producer->{last_rows} = $rows;
+        $producer->{last_order} = $order;
+        _broadcast( $state, $producer, $payload, 1 );
+        return;
+    }
+    $producer->{last_order} = $order;
     for my $name (@names_now) {
         next if $rows->{$name} eq $producer->{last_rows}{$name};
         $producer->{last_rows}{$name} = $rows->{$name};
@@ -3822,6 +4642,59 @@ sub _collect_ended_producer {
     return 0;
 }
 
+# _capture_command_status($producer)
+# Reads an ended command's true status without ever blocking
+# (issue 548), before its closing frame is broadcast: the
+# collection that used to run after the closing discarded the
+# status, so exit 1, 255 and signal death all closed as
+# success. On POSIX the WNOHANG waitpid both collects the
+# zombie and reads its status word - a signal death carries
+# the signal number and no code, a normal exit the code and
+# no signal. On Windows the native exit-code read answers
+# from the spawn registry's kept handle, before release_child
+# drops it; Windows has no signal death here. A status that
+# cannot be read - the pid already reaped elsewhere, no kept
+# handle, not yet waitable - stands unknown, both fields
+# null: no code is ever invented, and unknown is an error,
+# never a success (Ryan's ruling, 17 Dec 2026). Only a known
+# status is cached on the record: unknown is never final, on
+# either platform, so a guarded tick retrying after a die
+# between capture and forget reads the status again.
+# Input: producer record.
+# Output: hash reference { exit_code, signal }, numeric or
+#         undef each, also stored on the record.
+sub _capture_command_status {
+    my ($producer) = @_;
+    # exit_status is assigned only when at least one status field is defined
+    # below, so an unknown { exit_code => undef, signal => undef } result
+    # never reaches this early return and remains readable on a later retry.
+    return $producer->{exit_status} if $producer->{exit_status};
+    my $status = { exit_code => undef, signal => undef };
+    my $pid = $producer->{pid};
+    if ($pid) {
+        if ( is_windows() ) {
+            $status->{exit_code}
+              = Developer::Dashboard::GoRoutine::child_exit_code($pid);
+        }
+        else {
+            local $?;
+            my $waited = waitpid( $pid, POSIX::WNOHANG() );
+            if ( $waited == $pid ) {
+                my $word = $?;
+                if ( $word & 127 ) {
+                    $status->{signal} = $word & 127;
+                }
+                else {
+                    $status->{exit_code} = $word >> 8;
+                }
+            }
+        }
+    }
+    $producer->{exit_status} = $status
+      if defined $status->{exit_code} || defined $status->{signal};
+    return $status;
+}
+
 # _tick_command($cfg, $state, $producer)
 # One command producer pass: new output lines, then the exit check.
 # A command's exit is confirmed over its output, not just its
@@ -3889,11 +4762,33 @@ sub _tick_command {
         _broadcast( $state, $producer, _decode_file_text($tail), 1 );
         $producer->{partial} = '';
     }
-    _broadcast( $state, $producer,
+    # Issue 548: the true status is captured before the
+    # closing, and the envelope always carries both fields,
+    # numeric or null, never text parsing. The unreadable
+    # text keeps precedence over failure, with the known
+    # fields still riding; exit 0 stands word for word. A
+    # status that could not be read at all closes as an
+    # error in its own words, both fields null - unknown
+    # is never reported as success.
+    my $status = _capture_command_status($producer);
+    my $closing_text =
         $producer->{read_failed}
-          ? "Command '$producer->{command}' finished - output could not be read, stream ended"
-          : "Command '$producer->{command}' finished - stream ended",
-        undef, 'closing' );
+      ? "Command '$producer->{command}' finished - output could not be read, stream ended"
+      : defined $status->{signal}
+      ? "Command '$producer->{command}' killed by signal $status->{signal} - stream ended"
+      : defined $status->{exit_code} && $status->{exit_code} != 0
+      ? "Command '$producer->{command}' failed with exit code $status->{exit_code} - stream ended"
+      : defined $status->{exit_code}
+      ? "Command '$producer->{command}' finished - stream ended"
+      : "Command '$producer->{command}' finished - exit status could not be read, stream ended";
+    # Fresh numerics: the closing text interpolated the stored
+    # scalars, and a stringified scalar encodes as a JSON
+    # string, not the numeric field the protocol carries.
+    _broadcast( $state, $producer, $closing_text,
+        undef, 'closing',
+        {   exit_code => defined $status->{exit_code} ? $status->{exit_code} + 0 : undef,
+            signal    => defined $status->{signal}    ? $status->{signal} + 0    : undef,
+        } );
     # The collection is attempted without blocking (issue
     # 291): whether it lands now or is left outstanding, the
     # finalise completes - the record goes either way, so an
@@ -3963,11 +4858,16 @@ sub _reap_handshakes {
     # escape this reap pass.
     my @stalled;
     for my $client ( values %{ $state->{clients} } ) {
-        next if $client->{phase} ne 'handshake';
+        next if $client->{phase} ne 'handshake' && $client->{phase} ne 'tls';
         next if $now - $client->{accepted_at} < $bound;
         push @stalled, $client;
     }
-    _drop_client( $cfg, $state, $_ ) for @stalled;
+    for my $client (@stalled) {
+        _note_counted( $state, 'tls_failures',
+            'a TLS handshake timed out and the connection was dropped' )
+          if ( $client->{phase} // '' ) eq 'tls';
+        _drop_client( $cfg, $state, $client );
+    }
     return;
 }
 
@@ -4935,6 +5835,33 @@ not complete within setup_seconds - start dies carrying that
 failure with the listener closed, so a started server is always
 a serving one.
 
+With C<< ssl => 1 >> the listener terminates TLS on the
+websocket port (issue 547), so an HTTPS page's wss bridge
+connects to the same server the plain ws bridge does. The
+certificate is the dashboard pair, or the pair
+C<ssl_cert_file> and C<ssl_key_file> name; the pair is proven
+before the bind, and an expired, not yet valid or unusable
+certificate is a failed start naming it, never a plain
+listener standing in silence. Each TLS handshake is driven a
+non-blocking slice at a time under the same handshake bound,
+so a plain or stalled client wedges no other connection. The
+pair is proven at start and proven again, its digest
+included, in the serving routine's setup; the one TLS context
+built there is reused by every accept, so no accept reads the
+pair from disk, and a certificate deleted or rotated after
+the start changes
+nothing for an uninterrupted loop. If the loop exits,
+automatic recovery rejects a changed digest and, after three
+failed attempts, the worker retires; the next start is a
+restart proving the pair then standing. In TLS mode
+connections in a handshake are capped at 64 apart from the
+open clients; plain admission is unchanged; a connection past the cap is
+counted, as is every failed TLS upgrade or handshake. The server logs the
+first event and each 64th event with its running count, so repeated failures
+remain visible without producing one log line per connection. Nothing is
+closed in silence.
+Without ssl the plain listener is unchanged.
+
 The handshake is the RFC 6455 opening handshake: the accept value
 is the base64 SHA-1 of the client's key with the protocol GUID.
 Client frames are unmasked as they are read, fragmented messages
@@ -5128,7 +6055,10 @@ read that brings the terminator can carry the head past it by up to one read.
 
 =head2 MAX_CLIENTS
 
-C<64>; a client that takes the open count past it is dropped.
+C<64>; once full, a valid upgrade receives HTTP 503 with
+C<Connection: close> before HTTP 101. The refusal increments the
+handshake-refusal count, logged on the first refusal and each 64th refusal
+after it.
 
 =head2 MAX_OUT_BUFFER
 

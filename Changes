@@ -10,14 +10,93 @@ Unreleased
     users and sessions without exposing credential material and revoke one
     user's sessions or all reachable sessions. The HTTP API and functionality
     Wiki now describe account-preserving logout and session invalidation on
-    rotation and removal. A native Issue 573 workflow runs the ticket proof on
-    Linux AMD64, Linux ARM64, macOS ARM64 and Windows AMD64; required live
-    WebSocket cells fail the job instead of silently skipping when a peer
-    cannot be presented. Its classifier-stat probe is written to a temporary
+    rotation and removal. The Issue 573 workflow runs the ticket proof on Linux
+    AMD64, Linux ARM64 and macOS ARM64; Windows AMD64 performs build checks only
+    and skips runtime tests. Required live WebSocket cells fail the job instead
+    of silently skipping when a peer cannot be presented. Its classifier-stat
+    probe is written to a temporary
     Perl file before the child starts, and matches the target against its
     resolved parent identity so symlinked temporary roots cannot miss the
     injected denial. The companion loop pin restores its working directory
     even if the tolerant scan throws.
+  - The malformed-collector fallback now keeps managed and unmanaged status
+    rows in the same priority and collector order as the valid inventory.
+    Its regression covers a lower-priority unmanaged row alongside managed
+    rows. WebSocket command status reads now retain the native Windows process
+    handle before the child resumes, so a fast exit keeps its real code until
+    status capture or child release; the Perl wrapper no longer races to open
+    a handle after spawn. A native exit-status read exception is logged and
+    returned as unknown instead of escaping command-status capture.
+
+  - The saved-Ajax sweep now holds the stable record lock and preserves
+    census-unjudged records. No-listing cash-out rechecks retained process
+    pairs before consuming a dead worker's record. Windows bounded cleanup
+    keeps the command child unreaped until the taskkill helper has finished,
+    and the Issue 618 fixtures signal only children whose ownership is known.
+    Ordinary branch runs of the native workflow now execute both focused
+    suites instead of building without ticket tests.
+
+  - Windows shutdown polling now passes its package-local sleep callback to
+    the shared deadline-charged wait. The Windows taskkill helper also gets a
+    bounded chance to finish the process tree before fallback cleanup. The
+    ticket regression checks the callback seam, holds the POSIX child through
+    TERM to exercise KILL deterministically, and uses native Windows process-
+    tree cleanup for its own fake command.
+
+  - Keep Issue 618's POSIX process-table and process-group test fixtures on
+    Unix, while preserving Windows-native taskkill, CIM identity, failed-KILL,
+    and shutdown coverage on the Windows workflow leg.
+
+  - Bounded stop commands now reserve time for termination and reaping within
+    the shared deadline, so a hung command cannot extend the stop past its
+    wall-clock ceiling.
+
+  - Ajax spawn-record writes now acquire their sibling lock without blocking
+    during a stop and refuse a contended write at the shared deadline. Windows
+    taskkill stdout and stderr are each redirected to NUL with separate opens.
+
+  - Empty process-tree results remain unknown for records published during
+    escalation. Ajax record consumption reloads the current generation, sticky
+    census mark, and retained pairs under the publisher's sibling lock before
+    unlinking, including escape cleanup. A fresh process census judges the
+    reloaded pairs, retained records publish newly merged pairs under the same
+    lock, and a re-entered signal escape never reacquires an active record lock.
+
+  - Keep bounded POSIX command cleanup scoped to the original process group
+    until its final KILL has been sent, and return collectors left standing by
+    an all-scope restart instead of omitting them from the result. Automatic
+    restart selection excludes manual collectors, and Windows listener and
+    per-process title scans distinguish a specific no-match from an unknown
+    failure. Per-pid ps title and creation-time reads also accept procps-ng's
+    silent missing-pid result while refusing genuine failures. A per-pid
+    creation-time read also refuses when the ps command cannot start.
+
+  - Web-state and collector publication locks now poll nonblocking against the
+    shared stop deadline and retain state when lock acquisition expires.
+    Collector status and log locks also use deadline-bounded acquisition during
+    stop operations, while preserving blocking behavior outside a stop.
+    Stop status updates happen before loop-file removal, and internal cleanup
+    clears stale running counters without recording a user-stop timestamp.
+    If a collector handles TERM and removes both loop files itself, the waiting
+    stop still reconciles status under the publication lock. Internal rollback,
+    watchdog, and update stops explicitly avoid user-stop records.
+    Unconfirmed collector-file cleanup remains an unclean stop result, and
+    post-KILL confirmation uses the same deadline. Internal restart collects
+    detailed stop results without recording idle collectors as user-stopped;
+    automatic idle collectors still enter restart selection, and a surviving
+    supervisor plus any restarts it prevents remain explicit in the result.
+
+
+  - The Issue 547 native WSS workflow is documented as Linux AMD64, Linux
+    ARM64 and macOS ARM64 runtime proof plus Windows XS/native build-only
+    checks; Windows runtime and owner-watch proof are not claimed. Windows
+    ephemeral TCP range parsing now reads numeric fields without depending on
+    translated labels and rejects malformed output without conditionally
+    declaring parser variables. Test-port allocation searches both non-privileged
+    intervals outside the configured ephemeral range and retains occupancy,
+    reservation and exhaustion checks. The workflow contract test skips only
+    for distribution archives and fails in a checkout if the workflow is
+    missing.
 
   - The system menu monitor now increases its capped retry backoff when a
     replacement watcher cannot publish its identity note. Each failed child
@@ -217,6 +296,26 @@ Unreleased
   - Make the CPAN audit disposition guards scan executable source rather than
     POD, post-data text, comments, or JavaScript; retain the required activation
     forms and fail explicitly if source scanning cannot run.
+  - WebSocket collector tabs no longer lose a row or set change
+    when a new subscriber receives a snapshot. Empty builder
+    windows do not wipe existing tabs, valid hidden and deleted
+    collector projections converge, malformed config or missing
+    managed inventory cannot authorise deletion, configured
+    indicator names are used consistently by status validation and
+    visibility checks, macOS menu
+    visibility follows the payload builder, malformed indicator
+    records still report payload failures, and command closings
+    report their real exit code or signal so the browser rejects
+    failures.
+  - Status response and prompt-summary caches now follow the
+    configured collector projection, so restoring a collector
+    after an all-deleted state does not reuse an empty response.
+
+  - Stop commands and process scans share one 180-second
+    deadline. A live saved-Ajax worker whose process-tree
+    census is unreadable keeps an unjudged record, even
+    after a later listing becomes available.
+
 
   - The editor-script VM harness now models
     scenario-scoped confirmation answers and
