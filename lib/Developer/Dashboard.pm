@@ -240,6 +240,15 @@ At the drain cap, ordinary peer closes cannot displace pending server eviction
 or overflow closes, and an output-loss close keeps its 4002 classification.
 Invalid UTF-8 after an overflow latch also keeps 4002; invalid text without a
 prior output loss still closes with 1007.
+TLS handshakes keep connections registered while OpenSSL reports C<WANT_READ>
+or C<WANT_WRITE>, comparing the numeric error codes even when their display
+strings differ. Transient C<EAGAIN> while reading pending TLS bytes preserves
+the client for a later readable retry. Once 64 clients are open, the next
+valid WebSocket upgrade receives HTTP 503 with C<Connection: close> before any
+HTTP 101 response, so the browser keeps its failed connection and reconnects
+under its normal backoff. The refusal increments the visible
+handshake-refusal count, logged on the first refusal and every 64th refusal
+after it.
 At a mixed drain cap, the oldest ordinary drain is selected first; only
 server-owned eviction and overflow closes can claim priority, never a peer
 close that echoes those status codes. Input for a command remains locally
@@ -1132,6 +1141,16 @@ Security-sensitive changes require an OWASP ASVS review and a cross-check agains
 The CPAN audit gate checks Perl source in C<app.psgi>, C<bin>, C<lib> and C<share>. Its disposition guards ignore POD, text after C<__END__> or C<__DATA__>, comments and JavaScript, while retaining the executable Dancer2, XSendfile and File::Temp activation forms. Source symlinks and scan errors stop the gate explicitly rather than being followed or ignored.
 
 =head1 TESTING BOUNDARIES
+
+The Issue 547 native WSS proof runs C<t/1174-issue547-wss-bridge.t> and
+C<t/1179-issue547-steward-owner-watch.t> on Linux AMD64, Linux ARM64, macOS
+ARM64 and Windows AMD64. The second file pins bounded harness-owner shutdown
+after the Windows wait hang. The Windows workflow stages Socket with its native
+XS bootstrap, verifies the module in the architecture-specific install
+directory, and activates that path before probing it. The workflow contract
+pins run in Git checkouts and fail if the workflow file is missing. Distribution
+archives omit Git metadata and the workflow file, so those repository-only
+assertions skip there.
 
 The C<t/1191-issue612-play-after-typing.t> test extracts the real editor script from the app response and runs it in Node's VM with DOM stubs and a virtual clock. The focused C<t/1224-issue634-harness-limits.t> test instead extracts the driver from C<t/1191>, supplies an empty page script, and probes the harness itself; it does not test the editor script. The driver can stage scenario-specific confirmation answers and models target-local focus and blur events, including their order, related target, and active element checkpoints. It does not model layout, painting, general event bubbling or capture, browser default actions, real navigation, back-forward cache timing, or live fetch and beacon delivery. Its 64 KiB item describes the cumulative keepalive request-body budget shared by keepalive fetches still in flight and queued beacons; it does not describe browser storage or eviction. Form submissions are replayed by the test rather than bridged to a running application. A passing VM test proves only the behavior its probes drive; it is not evidence for browser behavior the model does not implement. The C<t/1224> child runner checks timeout and signal status before JSON decoding, so empty output from a failed child is reported as a child failure; it also enforces a 60-second timeout. The C<t/1191> runner captures raw wait status and has no timeout. The two signal-status checks skip on Win32 because its wait statuses do not use POSIX signal encodings. Run C<prove -j 10 -b -lv t/1224-issue634-harness-limits.t> from a source checkout; this test and its driver are excluded from release archives.
 
