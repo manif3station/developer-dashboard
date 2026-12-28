@@ -296,6 +296,16 @@ NODE
         diag "driver fatal: $decoded->{fatal}" if $decoded && $decoded->{fatal};
     }
     diag "driver stderr: $err" if $err && length $err;
+    if ( $obs{refusal_attributed} ) {
+        diag 'refusal wire trace: '
+          . $JSON->encode(
+            {
+                sent     => $obs{refusal_attributed}{commandWireSent} // [],
+                received => $obs{refusal_attributed}{commandWireReceived} // [],
+                delivered => $obs{refusal_attributed}{cmdRaw} // [],
+            }
+          );
+    }
 
     is( $obs{one_socket_for_three_subscriptions}{sockets}, 1,
         'three subscriptions open exactly one underlying socket (J2)' );

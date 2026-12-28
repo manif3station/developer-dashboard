@@ -69,7 +69,22 @@ class CountingWS extends RealWS {
     socketCount += 1;
     currentSocket = this;
   }
+  send(data, ...args) {
+    CountingWS.sent.push(String(data));
+    return super.send(data, ...args);
+  }
+  set onmessage(fn) {
+    super.onmessage = (event) => {
+      CountingWS.received.push(String(event.data));
+      if (typeof fn === 'function') fn(event);
+    };
+  }
+  get onmessage() {
+    return super.onmessage;
+  }
 }
+CountingWS.sent = [];
+CountingWS.received = [];
 
 // A CountingWS that swallows the server's liveness envelopes
 // before they reach the library: the connection then sees
@@ -4251,6 +4266,8 @@ async function runcmdMain() {
     lib.subscribe('ws:collector:flowB', recorder(b));
     lib.subscribe('ws:collectors', recorder(s));
     await waitFor(() => a.length >= 1 && b.length >= 1 && s.length >= 1, 6000);
+    const sentBeforeCommand = CountingWS.sent.length;
+    const receivedBeforeCommand = CountingWS.received.length;
     lib.subscribe('ws:cmd@wsfixture.missing', recorder(cmd));
     await waitFor(() => cmd.some((f) => /refused/i.test(f.raw)), 6000);
     const refused = (bucket) => bucket.some((f) => /refused/i.test(f.raw));
@@ -4261,6 +4278,12 @@ async function runcmdMain() {
       s: refused(s),
       cmd: refused(cmd),
       cmdRaw: cmd.map((frame) => frame.raw),
+      commandWireSent: CountingWS.sent.slice(sentBeforeCommand),
+      commandWireReceived: CountingWS.received.slice(receivedBeforeCommand)
+        .map((raw) => {
+          try { return JSON.parse(raw); } catch (err) { return { raw }; }
+        })
+        .filter((frame) => frame.identity === 'ws:cmd@wsfixture.missing'),
     });
     // D2WS.send itself: the server has the send verb (item 85);
     // a send to a collector identity, which takes no input,
