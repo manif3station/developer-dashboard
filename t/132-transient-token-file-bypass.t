@@ -81,8 +81,8 @@ my $with_file = $app->legacy_ajax_response(
     remote_addr => '127.0.0.1',
     headers     => {},
 );
-is( $with_file->[0], 403, 'a file parameter does not lift the transient token denial on /ajax' );
-unlike( _executed_output($with_file), qr/\Q$MARKER\E/, 'the file-parameter token payload never executes' );
+is( $with_file->[0], 404, 'a token parameter stays ordinary data when the selected saved handler is missing' );
+unlike( _executed_output($with_file), qr/\Q$MARKER\E/, 'the missing saved-handler request never executes token payload data' );
 
 my $file_route = $app->legacy_ajax_file_response(
     ajax_file   => 'somefile',
@@ -90,7 +90,7 @@ my $file_route = $app->legacy_ajax_file_response(
     remote_addr => '127.0.0.1',
     headers     => {},
 );
-is( $file_route->[0], 403, 'an /ajax/<file> path segment does not lift the transient token denial' );
+is( $file_route->[0], 404, 'an /ajax/<file> request resolves only its saved handler' );
 unlike( _executed_output($file_route), qr/\Q$MARKER\E/, 'the path-segment token payload never executes' );
 
 my $skill_route = $app->skill_ajax_file_response(
@@ -100,7 +100,7 @@ my $skill_route = $app->skill_ajax_file_response(
     remote_addr => '127.0.0.1',
     headers     => {},
 );
-is( $skill_route->[0], 403, 'a tokenized /ajax/<skill>/<file> request is denied too' );
+is( $skill_route->[0], 404, 'a skill Ajax route resolves only its saved handler' );
 unlike( _executed_output($skill_route), qr/\Q$MARKER\E/, 'the skill-route token payload never executes' );
 
 # Tokenless traffic must stay unaffected: the policy governs tokens only.
@@ -115,12 +115,12 @@ isnt( $tokenless->[0], 403, 'tokenless saved-handler requests are still resolved
 {
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = '1';
     my $opted_in = $app->legacy_ajax_response(
-        query       => "file=anything&token=$TOKEN",
+        query       => "token=$TOKEN",
         remote_addr => '127.0.0.1',
         headers     => {},
     );
-    is( $opted_in->[0], 200, 'the explicit opt-in still permits tokenized execution' );
-    like( _executed_output($opted_in), qr/\Q$MARKER\E/, 'the opted-in token payload executes as before' );
+    is( $opted_in->[0], 403, 'the explicit opt-in does not permit a bare caller-supplied Ajax CODE token' );
+    unlike( _executed_output($opted_in), qr/\Q$MARKER\E/, 'the bare opted-in token payload remains inert' );
 }
 
 done_testing();
@@ -133,23 +133,23 @@ t/132-transient-token-file-bypass.t - contract test for the transient token defa
 
 =head1 PURPOSE
 
-A regression contract test for DD-425. It pins that the default-deny policy on
-tokenized transient web execution cannot be lifted by adding a file parameter or
-an C</ajax/E<lt>fileE<gt>> path segment to the request.
+A regression contract test for DD-425 and Issue 546. It pins that a bare
+tokenized transient request is refused and that adding a file selects the
+saved-handler route, where the token is ordinary handler data and a missing
+handler returns 404.
 
-C<Developer::Dashboard::Web::App> refuses tokenized C<?token=> execution unless
-C<DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS> opts in, because such a token is
-decoded and run as Perl by the page runtime. This test proves the refusal covers
-every route that reaches the tokenized code path, not only the bare C</ajax>
-form.
+C<Developer::Dashboard::Web::App> refuses caller-supplied C</ajax?token=...>
+execution in every mode because such a token is decoded and run as Perl by the
+page runtime. A saved C</ajax/E<lt>fileE<gt>> request treats C<token> as handler
+data and resolves only the named saved file; it never selects transient code.
 
 =head1 WHY IT EXISTS
 
-The allow check used to return early as soon as a file value was present, while
-the request handler it guards gives the token strict precedence over that same
-file value. The two disagreed about which parameter wins, so the gate protected
-a branch the handler never took and C</ajax?file=x&token=...> executed arbitrary
-Perl with the policy switched off. This file locks the two back together.
+The original bypass let a file parameter lift a token gate although the handler
+gave executable token content precedence over that file. The current boundary
+keeps bare C</ajax> tokens refused and makes the explicit saved-file route
+select its file first, so a token-shaped application parameter is never decoded
+as Perl on that route.
 
 =head1 WHEN TO USE
 
