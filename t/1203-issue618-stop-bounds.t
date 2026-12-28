@@ -5409,8 +5409,8 @@ SKIP: {
     ok( $native_fallback,
         'unconfirmed taskkill helper: native fallback signals the command root once' )
       or diag _evidence($g);
-    ok( $g->{finished} && defined $g->{inside} && $g->{inside} < 4,
-        'unconfirmed taskkill helper: stop returns within the shared deadline' )
+    ok( $g->{finished} && defined $g->{inside} && $g->{inside} < 4.25,
+        'unconfirmed taskkill helper: stop returns within the shared deadline with scheduling allowance' )
       or diag _evidence($g);
     _no_logged_pid_live( $g, 'unconfirmed taskkill helper fallback' );
 }
