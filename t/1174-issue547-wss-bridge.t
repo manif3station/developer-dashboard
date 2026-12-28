@@ -291,10 +291,10 @@ SKIP: {
     like( $native_workflow,
         qr/prove\s+-j\s+10\s+-blv\s+t\/1174-issue547-wss-bridge\.t\s+t\/1179-issue547-steward-owner-watch\.t/,
         'issue 547 workflow contract: each platform runs both focused ticket proofs with -j 10' );
-    like( $native_workflow, qr/rm\s+-f\s+"\$progress_file"/,
+    like( $native_workflow, qr/Remove-Item\s+\$progressFile.*?SilentlyContinue/s,
         'issue 547 workflow contract: Windows clears stale proof progress before launch' );
     like( $native_workflow,
-        qr/proof_deadline=900.*?kill\s+"\$proof_pid".*?exit\s+124/s,
+        qr/proofDeadline\s*=\s*900.*?\.Kill\(\$true\).*?exit\s+124/s,
         'issue 547 workflow contract: Windows terminates proof after its 15-minute diagnostic bound' );
     like( $native_workflow, qr/DD_REQUIRE_NODE/,
         'issue 547 workflow contract: Node-backed bridge cells cannot silently skip' );

@@ -177,45 +177,43 @@ jobs:
           "DD_JSDOM_NODE_MODULES=$(Join-Path $jsdomRoot 'node_modules')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Run Issue 547 WSS bridge proof
-        shell: bash
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            progress_file="$(cygpath -u "$RUNNER_TEMP")/issue547-wss-progress.txt"
-            rm -f "$progress_file"
-            export DD_ISSUE547_PROGRESS_FILE="$(cygpath -w "$progress_file")"
-            prove -j 10 -blv t/1174-issue547-wss-bridge.t t/1179-issue547-steward-owner-watch.t &
-            proof_pid=$!
-            trap 'kill "$proof_pid" 2>/dev/null || true' EXIT
-            proof_started=$SECONDS
-            proof_deadline=900
-            last_stage='no Windows stage marker yet'
-            while kill -0 "$proof_pid" 2>/dev/null; do
-              sleep 60
-              if ! kill -0 "$proof_pid" 2>/dev/null; then
-                break
-              fi
-              if [ -f "$progress_file" ]; then
-                last_stage=$(tail -n 1 "$progress_file" || true)
-              fi
-              elapsed=$((SECONDS - proof_started))
-              printf 'Issue 547 Windows proof still running after %s seconds; last stage: %s\n' \
-                "$elapsed" "$last_stage"
-              if [ "$elapsed" -ge "$proof_deadline" ]; then
-                printf 'Issue 547 Windows proof exceeded its %s-second bound; terminating prove.\n' \
-                  "$proof_deadline"
-                kill "$proof_pid" 2>/dev/null || true
-                wait "$proof_pid" 2>/dev/null || true
-                trap - EXIT
-                exit 124
-              fi
-            done
-            if wait "$proof_pid"; then
-              proof_status=0
-            else
-              proof_status=$?
-            fi
-            trap - EXIT
-            exit "$proof_status"
-          else
-            prove -j 10 -blv t/1174-issue547-wss-bridge.t t/1179-issue547-steward-owner-watch.t
-          fi
+          $progressFile = Join-Path $env:RUNNER_TEMP 'issue547-wss-progress.txt'
+          Remove-Item $progressFile -Force -ErrorAction SilentlyContinue
+          $env:DD_ISSUE547_PROGRESS_FILE = $progressFile
+          $proof = Start-Process -FilePath $env:ComSpec -ArgumentList @(
+            '/d', '/c',
+            'prove -j 10 -blv t/1174-issue547-wss-bridge.t t/1179-issue547-steward-owner-watch.t'
+          ) -NoNewWindow -PassThru
+          $watch = [Diagnostics.Stopwatch]::StartNew()
+          $proofDeadline = 900
+          $lastStage = 'no Windows stage marker yet'
+          $lastHeartbeat = 0
+          while (-not $proof.HasExited) {
+            Start-Sleep -Seconds 5
+            $proof.Refresh()
+            if ($proof.HasExited) { break }
+            if (Test-Path $progressFile) {
+              $marker = Get-Content -Path $progressFile -Tail 1
+              if ($marker) { $lastStage = $marker }
+            }
+            $elapsed = [int]$watch.Elapsed.TotalSeconds
+            if ($elapsed - $lastHeartbeat -ge 60) {
+              Write-Host "Issue 547 Windows proof still running after $elapsed seconds; last stage: $lastStage"
+              $lastHeartbeat = $elapsed
+            }
+            if ($elapsed -ge $proofDeadline) {
+              Write-Error "Issue 547 Windows proof exceeded its $proofDeadline-second bound; terminating prove."
+              $proof.Kill($true)
+              $proof.WaitForExit()
+              exit 124
+            }
+          }
+          $proof.WaitForExit()
+          exit $proof.ExitCode
+
+      - name: Run Issue 547 WSS bridge proof on Unix
+        if: runner.os != 'Windows'
+        run: prove -j 10 -blv t/1174-issue547-wss-bridge.t t/1179-issue547-steward-owner-watch.t
