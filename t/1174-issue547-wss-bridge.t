@@ -384,8 +384,8 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
         1;
     };
     like( $@,
-        qr/listener state inspection requires (?:ss on Linux|netstat on macOS|Windows netstat)/,
-        'issue 547: listener probe exposes a missing native state tool' );
+        qr/\Aissue 547 listener state inspection requires (?:ss on Linux|netstat on macOS|Windows netstat)\n\z/,
+        'issue 547: missing native state tool is reported with a clean newline' );
     ok( $died, 'issue 547: listener probe dies when native state cannot be inspected' );
 }
 {
@@ -1204,19 +1204,19 @@ sub _issue547_port_is_listening {
     my ( $command, @arguments );
     if ( $^O eq 'linux' ) {
         $command = command_in_path_direct('ss');
-        die 'issue 547 listener state inspection requires ss on Linux\n'
+        die "issue 547 listener state inspection requires ss on Linux\n"
           if !$command;
         @arguments = ( '-H', '-ltn', 'sport = :' . $port );
     }
     elsif ( $^O eq 'darwin' ) {
         $command = command_in_path_direct('netstat');
-        die 'issue 547 listener state inspection requires netstat on macOS\n'
+        die "issue 547 listener state inspection requires netstat on macOS\n"
           if !$command;
         @arguments = ( '-an', '-p', 'tcp' );
     }
     elsif ( $^O eq 'MSWin32' ) {
         $command = command_in_path_direct('netstat');
-        die 'issue 547 listener state inspection requires Windows netstat\n'
+        die "issue 547 listener state inspection requires Windows netstat\n"
           if !$command;
         @arguments = ( '-ano', '-p', 'tcp' );
     }
