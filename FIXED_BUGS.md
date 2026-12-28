@@ -34,7 +34,11 @@
   or unknown loop state without a valid numeric PID
   now keeps the root; live or unproven collector PIDs
   added after the census are checked again before
-  removal.
+  removal. Final rechecks now probe every distinct
+  positive numeric token in unchanged collector and
+  supervisor PID files, including tokens after a
+  non-bare first line. New or changed invalid entries
+  remain refusals.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.

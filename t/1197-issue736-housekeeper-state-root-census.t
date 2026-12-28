@@ -471,6 +471,94 @@ is( scalar @supervisor_race_removed, 0, 'a post-census supervisor is not reporte
 like( $supervisor_race_retained[0]{reason} // '', qr/supervisor PID.*final recheck/,
     'post-census supervisor retention identifies the final PID recheck' );
 
+my $multiline_collector_recheck = _state_root_fixture(
+    'issue736-multiline-collector-final-recheck',
+    7200,
+    {
+        'collectors/alpha.pid' => "$dead_pid_fixture $current_pid\n",
+        'runtime.json'         => json_encode_stored({ runtime_root => '/gone/multiline-collector-recheck' }),
+    },
+);
+my $multiline_collector_pidfile = File::Spec->catfile( $multiline_collector_recheck, 'collectors', 'alpha.pid' );
+my $multiline_collector_raw = "$dead_pid_fixture $current_pid\n";
+my %multiline_collector_probe_count;
+my @multiline_collector_retained;
+my @multiline_collector_removed;
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::PathRegistry::state_base_root = sub {
+        return dirname($multiline_collector_recheck);
+    };
+    local *Developer::Dashboard::Housekeeper::_state_root_holder_census = sub {
+        return {
+            retain             => 0,
+            reason             => '',
+            collector_pidfiles => { $multiline_collector_pidfile => $multiline_collector_raw },
+        };
+    };
+    local *Developer::Dashboard::Housekeeper::_probe_state_pid = sub {
+        my ( $self, $pid ) = @_;
+        $multiline_collector_probe_count{$pid}++;
+        return $pid eq "$current_pid" ? 1 : 0;
+    };
+    @multiline_collector_removed = $keeper->_cleanup_state_roots(
+        min_age_seconds => 60,
+        scanned         => { state_roots => 0 },
+        retained        => \@multiline_collector_retained,
+    );
+}
+is( $multiline_collector_probe_count{"$current_pid"} || 0, 1,
+    'an unchanged collector PID file with a non-bare first line reaches later numeric tokens at final recheck' );
+ok( -d $multiline_collector_recheck,
+    'a live later collector PID token retains the state root at final recheck' );
+is( scalar @multiline_collector_removed, 0,
+    'a live later collector PID token is not reported as removed' );
+
+my $multiline_supervisor_recheck = _state_root_fixture(
+    'issue736-multiline-supervisor-final-recheck',
+    7200,
+    {
+        'collector-supervisor.pid' => "$dead_pid_fixture $current_pid\n",
+        'runtime.json'             => json_encode_stored({ runtime_root => '/gone/multiline-supervisor-recheck' }),
+    },
+);
+my $multiline_supervisor_pidfile = File::Spec->catfile( $multiline_supervisor_recheck, 'collector-supervisor.pid' );
+my $multiline_supervisor_raw = "$dead_pid_fixture $current_pid\n";
+my %multiline_supervisor_probe_count;
+my @multiline_supervisor_retained;
+my @multiline_supervisor_removed;
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::PathRegistry::state_base_root = sub {
+        return dirname($multiline_supervisor_recheck);
+    };
+    local *Developer::Dashboard::Housekeeper::_state_root_holder_census = sub {
+        return {
+            retain             => 0,
+            reason             => '',
+            collector_pidfiles => { $multiline_supervisor_pidfile => $multiline_supervisor_raw },
+        };
+    };
+    local *Developer::Dashboard::Housekeeper::_probe_state_pid = sub {
+        my ( $self, $pid ) = @_;
+        $multiline_supervisor_probe_count{$pid}++;
+        return $pid eq "$current_pid" ? 1 : 0;
+    };
+    @multiline_supervisor_removed = $keeper->_cleanup_state_roots(
+        min_age_seconds => 60,
+        scanned         => { state_roots => 0 },
+        retained        => \@multiline_supervisor_retained,
+    );
+}
+is( $multiline_supervisor_probe_count{"$current_pid"} || 0, 1,
+    'the supervisor final recheck probes a later numeric PID token' );
+ok( -d $multiline_supervisor_recheck,
+    'a live later supervisor PID token retains the state root at final recheck' );
+is( scalar @multiline_supervisor_removed, 0,
+    'a live later supervisor PID token is not reported as removed' );
+like( $multiline_supervisor_retained[0]{reason} // '', qr/Live or unproven supervisor PID.*final recheck/,
+    'the later supervisor PID token supplies the final-recheck retention reason' );
+
 my $reused_pid_race = _state_root_fixture(
     'issue736-reused-pid-race',
     7200,
@@ -849,9 +937,10 @@ PIDs, torn loop records, dead readable records, and the active runtime root. It
 also checks EPERM, partial directory reads, failed record reads, and collector
 names that resemble record suffixes. All possible-holder roots remain unchanged,
 no holder is signalled, and torn roots with no discoverable holder are retained
-before the existing minimum age and removed after it. The fixture uses the current
-test process as an unproven live PID so it does not spawn or signal an unrelated
-process.
+before the existing minimum age and removed after it. Final rechecks inspect each
+distinct numeric PID token in unchanged collector and supervisor PID files. The
+fixture uses the current test process as an unproven live PID so it does not spawn
+or signal an unrelated process.
 
 =head1 PURPOSE
 

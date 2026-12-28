@@ -515,8 +515,11 @@ sub _state_root_has_live_collectors {
         my $supervisor_pid_valid = defined $supervisor_pid && $supervisor_pid =~ /\A[1-9][0-9]*\z/;
         return "New or changed supervisor PID entry is empty or invalid: $supervisor_pidfile"
           if !$supervisor_unchanged && !$supervisor_pid_valid;
-        if ($supervisor_pid_valid) {
-            my $supervisor_status = $self->_probe_state_pid($supervisor_pid);
+        # An unchanged supervisor entry can contain more than one PID token.
+        my %seen_supervisor_pid;
+        my @supervisor_pids = $supervisor_raw =~ /\b([1-9][0-9]*)\b/g;
+        for my $recheck_pid ( grep { !$seen_supervisor_pid{$_}++ } @supervisor_pids ) {
+            my $supervisor_status = $self->_probe_state_pid($recheck_pid);
             return "Live or unproven supervisor PID present at final recheck: $supervisor_pidfile"
               if !defined $supervisor_status || $supervisor_status;
         }
@@ -557,11 +560,11 @@ sub _state_root_has_live_collectors {
             return $pid_error if defined $pid_error;
             my $unchanged = exists $seen_before->{$path} && $seen_before->{$path} eq $raw_pidfile;
             chomp $pid if defined $pid;
-            next if $unchanged && ( !defined $pid || $pid !~ /\A[1-9][0-9]*\z/ );
             return "New or changed collector PID entry is empty or invalid: $path"
               if !$unchanged && ( !defined $pid || $pid !~ /\A[1-9][0-9]*\z/ );
             # Issue 736 requires keeping live but identity-unproven holders. A
             # recycled PID may extend retention, but must not authorise deletion.
+            # Inspect every distinct token even when an unchanged first line is not a bare PID.
             my %seen_recheck_pid;
             my @recheck_pids = $raw_pidfile =~ /\b([1-9][0-9]*)\b/g;
             for my $recheck_pid ( grep { !$seen_recheck_pid{$_}++ } @recheck_pids ) {

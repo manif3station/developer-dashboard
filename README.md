@@ -629,7 +629,9 @@ eligible for age-based removal only after the existing age threshold and only
 when the full walk finds no live holder. A collector loop record with an
 active or unknown status and no valid numeric PID also keeps its root. A
 live or unproven collector PID that appears after the census is checked again
-before removal.
+before removal. Final rechecks probe every distinct positive numeric token in
+unchanged collector and supervisor PID files, including tokens after a non-bare
+first line; new or changed invalid entries remain refusals.
 The housekeeper result names each retained root and gives the reason.
 
 For each path-registry instance, the account name used in the state-root path
