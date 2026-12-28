@@ -344,7 +344,7 @@ sub _cookie_session_id {
 # unreadable or corrupt record as no session. Logout refuses a path or I/O
 # error because it cannot verify the remote-address binding; a successfully
 # read malformed or non-session record cannot authenticate and is removed
-# only when no deeper copy could become visible. A readable session on this
+# unless a live deeper copy bound to another peer must be preserved. A readable session on this
 # second look is ended too - matching, unbound or expired, an expired
 # one bound elsewhere included, so a refused deletion there is loud
 # rather than a clean redirect swallowing the error - and the one
@@ -385,8 +385,12 @@ sub delete_unreadable_presented {
         }
         close $fh
           or die "Unable to verify the presented session binding; logout refused\n";
-        my $decoded = eval { json_decode($content) };
-        if ( !$@ && ref($decoded) eq 'HASH' ) {
+        my $decoded;
+        my $decode_ok = eval {
+            $decoded = json_decode($content);
+            1;
+        };
+        if ( $decode_ok && ref($decoded) eq 'HASH' ) {
             $decoded->{session_id} = _safe_session_id($session_id);
             $record = $decoded;
         }
@@ -395,11 +399,45 @@ sub delete_unreadable_presented {
     return 0 if !defined $governing_index;
     if ( ref($record) ne 'HASH' ) {
         # A readable malformed/non-session record cannot authenticate.
-        # Do not remove it if doing so could expose a deeper valid copy.
+        # Do not remove it if doing so could expose a live deeper copy
+        # bound to another peer. An unusable or expired deeper copy cannot
+        # authenticate and is safe to remove with the corrupt governing one.
         for my $index ( $governing_index + 1 .. $#candidates ) {
             my ($state) = _path_judgement( $candidates[$index] );
+            next if $state eq 'absent';
             die "Unable to verify the presented session binding; logout refused\n"
-              if $state ne 'absent';
+              if $state eq 'indeterminate';
+            my $deeper_fh;
+            open $deeper_fh, '<:raw', $candidates[$index]
+              or die "Unable to verify the presented session binding; logout refused\n";
+            my $deeper_content = '';
+            while (1) {
+                my $chunk;
+                my $read = read( $deeper_fh, $chunk, 65536 );
+                if ( !defined $read ) {
+                    close $deeper_fh;
+                    die "Unable to verify the presented session binding; logout refused\n";
+                }
+                last if $read == 0;
+                $deeper_content .= $chunk;
+            }
+            close $deeper_fh
+              or die "Unable to verify the presented session binding; logout refused\n";
+            my $deeper;
+            my $deeper_decode_ok = eval {
+                $deeper = json_decode($deeper_content);
+                1;
+            };
+            next if !$deeper_decode_ok || ref($deeper) ne 'HASH';
+            my $deeper_expiry = eval {
+                _iso8601_to_epoch( $deeper->{expires_at}, on_error => 'zero' );
+            };
+            $deeper_expiry = 0 if $@ || !defined $deeper_expiry;
+            next if $deeper_expiry <= time;
+            my $bound_peer = defined $deeper->{remote_addr} && $deeper->{remote_addr} ne '';
+            die "Unable to verify the presented session binding; logout refused\n"
+              if $bound_peer
+              && ( !defined $args{remote_addr} || $deeper->{remote_addr} ne $args{remote_addr} );
         }
         $self->delete($session_id);
         return 1;

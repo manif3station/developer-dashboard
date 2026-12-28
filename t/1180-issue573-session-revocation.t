@@ -766,6 +766,11 @@ my $WS_BOUND    = 10;
 }
 
 {
+    package Local::Issue573::SessionPathRegistry;
+    sub sessions_roots { return @{ $_[0]->{roots} } }
+}
+
+{
     my @actions = Developer::Dashboard::CLI::Help::actions_for('auth');
     ok( ( grep { $_ eq 'list-sessions' } @actions )
           && ( grep { $_ eq 'revoke-sessions' } @actions ),
@@ -4624,6 +4629,63 @@ sub lan_ip {
       or diag("logout $logout_code body [$logout_body], record exists=" . ( -e $session_file ? 1 : 0 ));
     is( ordinary( $rt, $cookie ), 401,
         'guard: a corrupt session record remains unauthorizing after logout cleanup' );
+}
+
+{
+    # A corrupt governing copy must not strand logout behind an unusable
+    # deeper copy, but a live deeper record bound to another peer still
+    # protects that peer's session.
+    my $base = tempdir( CLEANUP => 1 );
+    my @roots = map { File::Spec->catdir( $base, $_ ) } qw(shallow deep);
+    mkdir $_ or die "Unable to create session test root $_: $!" for @roots;
+    my $paths = bless { roots => \@roots }, 'Local::Issue573::SessionPathRegistry';
+    my $store = Developer::Dashboard::SessionStore->new( paths => $paths );
+    my $session_id = 'issue573-layered-corrupt';
+    my @files = map { File::Spec->catfile( $_, "$session_id.json" ) } @roots;
+    wfile( $files[0], '{"expires_at":' );
+    wfile( $files[1], 'not a session record' );
+    my $removed = eval {
+        $store->delete_unreadable_presented(
+            "dashboard_session=$session_id", remote_addr => $REMOTE,
+        );
+    };
+    my $error = $@;
+    ok( !$error && $removed && !grep( { -e $_ } @files ),
+        'logout removes corrupt shallow and unusable deeper copies' )
+      or diag("layered corrupt logout removed=" . ( $removed || 0 ) . " error=[$error]");
+
+    my $live_id = 'issue573-layered-live';
+    @files = map { File::Spec->catfile( $_, "$live_id.json" ) } @roots;
+    wfile( $files[0], '{"expires_at":' );
+    wfile( $files[1],
+        '{"session_id":"' . $live_id
+          . '","expires_at":"2099-01-01T00:00:00Z","remote_addr":"198.51.100.19"}' );
+    local $@ = 'prior decoder error must not govern this record';
+    my $refused = eval {
+        $store->delete_unreadable_presented(
+            "dashboard_session=$live_id", remote_addr => $REMOTE,
+        );
+    };
+    $error = $@;
+    ok( !$refused && $error =~ /logout refused/ && -e $files[1],
+        'logout preserves a live deeper copy bound to a different peer' )
+      or diag("layered live logout result=" . ( $refused || 0 ) . " error=[$error]");
+
+    my $expired_id = 'issue573-layered-expired';
+    @files = map { File::Spec->catfile( $_, "$expired_id.json" ) } @roots;
+    wfile( $files[0], '{"expires_at":' );
+    wfile( $files[1],
+        '{"session_id":"' . $expired_id
+          . '","expires_at":"2000-01-01T00:00:00Z","remote_addr":"198.51.100.19"}' );
+    my $expired_removed = eval {
+        $store->delete_unreadable_presented(
+            "dashboard_session=$expired_id", remote_addr => $REMOTE,
+        );
+    };
+    $error = $@;
+    ok( !$error && $expired_removed && !grep( { -e $_ } @files ),
+        'logout removes an expired deeper copy with a corrupt shallow copy' )
+      or diag("layered expired logout removed=" . ( $expired_removed || 0 ) . " error=[$error]");
 }
 
 {
