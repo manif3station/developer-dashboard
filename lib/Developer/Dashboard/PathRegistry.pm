@@ -56,7 +56,9 @@ sub normalize_home {
 sub new {
     my ( $class, %args ) = @_;
 
-    my $home = normalize_home( $args{home} ) || _resolved_home_from_env() || die 'Missing home directory';
+    my $home = normalize_home( $args{home} );
+    $home = _resolved_home_from_env() if !defined $home || $home eq '';
+    die 'Missing home directory' if !defined $home || $home eq '';
 
     my $self = bless {
         home            => $home,
@@ -106,7 +108,8 @@ sub home_path {
         }
         if ( exists $parts[0]{literal_suffix} && length $parts[0]{literal_suffix} ) {
             my $separator = File::Spec->catdir( 'probe', 'child' ) =~ /\\/ ? '\\' : '/';
-            $home .= $separator if $home !~ /\Q$separator\E\z/;
+            my $drive_current = $separator eq '\\' && $home =~ /\A[A-Za-z]:\z/;
+            $home .= $separator if !$drive_current && $home !~ /\Q$separator\E\z/;
             $home .= $parts[0]{literal_suffix};
         }
         $home =~ s/\A([A-Za-z]:)\\/$1/ if $self->home =~ /\A[A-Za-z]:\z/;
@@ -298,8 +301,11 @@ sub _existing_layer_dirs_for {
         return @{ $snapshots->{$key} } if exists $snapshots->{$key};
     }
 
-    my $primary = File::Spec->catdir( $parent, '.developer-dashboard' );
-    my $alias   = File::Spec->catdir( $parent, '.d2' );
+    my $join = $parent eq $self->home
+      ? sub { $self->home_path(@_) }
+      : sub { File::Spec->catdir( $parent, @_ ) };
+    my $primary = $join->('.developer-dashboard');
+    my $alias   = $join->('.d2');
     my @existing = grep { -d $_ } ( $primary, $alias );
     if ( ref($scope) eq 'HASH' ) {
         my $key = 'S' . $parent;

@@ -130,6 +130,23 @@ is_deeply( $posix_config->_expand_path_aliases( { fixture => '$HOME/a\\b' } ),
         'EnvLoader does not expand variable syntax inside the inserted HOME value' );
 }
 {
+    my $env_file = File::Spec->catfile( $sandbox, 'literal-home-zero.env' );
+    open my $fh, '>', $env_file or die "Unable to write $env_file: $!";
+    print {$fh} "ISSUE784_LITERAL=value\nISSUE784_HOME_PATH=\$HOME/cache\n";
+    close $fh or die "Unable to close $env_file: $!";
+    my $result = eval {
+        Developer::Dashboard::EnvLoader->load_files_into_hash(
+            files    => [$env_file],
+            base_env => { HOME => '0' },
+        );
+    };
+    is( $@, '', 'EnvLoader accepts a literal assignment when HOME is the nonempty string zero' );
+    is( $result && $result->{env}{ISSUE784_LITERAL}, 'value',
+        'EnvLoader loads the literal assignment without treating HOME zero as missing' );
+    is( $result && $result->{env}{ISSUE784_HOME_PATH}, '0/cache',
+        'EnvLoader preserves HOME zero when expanding a leading home marker' );
+}
+{
     local %ENV = %ENV;
     local $ENV{HOME} = '/';
     is( Developer::Dashboard::EnvLoader->_expand_env_value(
@@ -150,12 +167,12 @@ SKIP: {
         'EnvLoader preserves a trailing literal backslash in a POSIX home before a suffix' );
 }
 SKIP: {
-    skip 'POSIX symlink spelling is unavailable on native Windows', 1 if $^O eq 'MSWin32';
+    skip 'POSIX symlink spelling is unavailable on native Windows', 2 if $^O eq 'MSWin32';
     my $physical_home = File::Spec->catdir( $sandbox, 'physical-home' );
     my $linked_root = File::Spec->catdir( $sandbox, 'linked-root' );
     make_path($physical_home);
     if ( !symlink( $physical_home, $linked_root ) ) {
-        skip "unable to create the lexical-home symlink fixture: $!", 1;
+        skip "unable to create the lexical-home symlink fixture: $!", 2;
     }
     local %ENV = %ENV;
     local $ENV{HOME} = File::Spec->catdir( $linked_root, 'user' );
@@ -339,6 +356,9 @@ my @intake_definitions = $registry_source =~ /\bsub\s+normalize_home\b/g;
 is( scalar @intake_definitions, 1, 'source census finds exactly one bare-drive intake normalizer' );
 my @join_definitions = $registry_source =~ /\bsub\s+home_path\b/g;
 is( scalar @join_definitions, 1, 'source census finds exactly one shared home-join helper' );
+my ($existing_layer_source) = $registry_source =~ /(sub _existing_layer_dirs_for\s*\{.*?^\})/ms;
+like( $existing_layer_source || '', qr/\$self->home_path/,
+    'runtime-layer lookup uses the shared home join for the home parent' );
 
 my $home_path = $registry->can('home_path');
 {
@@ -352,6 +372,8 @@ my $home_path = $registry->can('home_path');
         'one lexical parent of a drive-relative home reaches its drive-relative current directory' );
     is( $drive_relative_home->home_path( { parent_levels => 2 } ), 'C:..',
         'further lexical parents stay drive-relative instead of becoming a drive root' );
+    is( $drive_relative_home->home_path( { parent_levels => 1, literal_suffix => 'cache' } ), 'C:cache',
+        'a literal suffix stays drive-relative after the parent reaches the drive current directory' );
 }
 {
     local @File::Spec::ISA = ('File::Spec::Unix');
@@ -418,22 +440,31 @@ sub _behavioral_path_pins {
     {
         local %ENV = %ENV;
         local $Developer::Dashboard::Folder::PATHS;
-        no warnings 'redefine';
-        local *Developer::Dashboard::PathRegistry::runtime_roots = sub { return () };
-        local *Developer::Dashboard::PathRegistry::dashboards_roots = sub { return () };
-        $ENV{HOME} = 'C:';
-        my $folder_paths = Developer::Dashboard::Folder::_paths_obj();
-        is( Developer::Dashboard::Folder::home(), 'C:', 'Folder home accessor returns the shared raw intake value' );
-        is_deeply( [ $folder_paths->workspace_roots ], [],
-            'Folder workspace roots do not adopt absent drive-root projects on a lexical-only host' );
+        SKIP: {
+            skip 'controlled drive-relative filesystem names are lexical-only off Windows', 2 if $^O eq 'MSWin32';
+            my $old_cwd = getcwd();
+            chdir $sandbox or die "Unable to enter lexical Folder sandbox $sandbox: $!";
+            make_path(qw(C:projects C:src C:work));
+            $ENV{HOME} = 'C:';
+            my $folder_paths = Developer::Dashboard::Folder::_paths_obj();
+            is( Developer::Dashboard::Folder::home(), 'C:', 'Folder home accessor returns the shared raw intake value' );
+            is_deeply( [ $folder_paths->workspace_roots ], [qw(C:projects C:src C:work)],
+                'Folder workspace discovery uses controlled drive-relative children and never a drive-root join' );
+            chdir $old_cwd or die "Unable to restore working directory $old_cwd: $!";
+        }
     }
 
-    my @java_roots = Developer::Dashboard::CLI::OpenFileJavaSource::_java_source_archive_roots(
-        paths => $paths, roots => [],
-    );
-    my @home_java_roots = grep { /[\\\/](?:\.m2|\.gradle)[\\\/]/ } @java_roots;
-    is_deeply( \@home_java_roots, [],
-        'Java archive roots do not adopt absent home .m2 or .gradle paths on a lexical-only host' );
+    {
+        local $ENV{JAVA_HOME};
+        local $ENV{JDK_HOME};
+        no warnings 'redefine';
+        local *Developer::Dashboard::CLI::OpenFileJavaSource::_unique_existing_dirs = sub { return @_ };
+        my @java_roots = Developer::Dashboard::CLI::OpenFileJavaSource::_java_source_archive_roots(
+            paths => $paths, roots => [],
+        );
+        is_deeply( \@java_roots, [ 'C:.m2\\repository', 'C:.gradle\\caches' ],
+            'Java home candidates stay drive-relative on a lexical-only host' );
+    }
 }
 
 # _native_windows_scratch_drive_pins()
