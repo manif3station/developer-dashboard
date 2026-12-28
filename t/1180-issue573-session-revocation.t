@@ -888,6 +888,32 @@ my $WS_BOUND    = 10;
     ok( ( grep { $_ eq $project_users } @revoke_owner_lock_roots ),
         'session revocation takes the owning layer lock for its physical account copy' )
       or diag( 'revoke locks: ' . join( ', ', @revoke_owner_lock_roots ) );
+
+    my $rootless_auth = bless {
+        paths => bless( { roots => [] }, 'Local::Issue573::AliasPathRegistry' ),
+    }, 'Developer::Dashboard::Auth';
+    my ( @rootless_backfill_locks, @rootless_write_locks );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Auth::_account_lock = sub {
+            push @rootless_backfill_locks, $_[1];
+            return 'lock-held';
+        };
+        local *Developer::Dashboard::Auth::_record_still_stands = sub { return 1 };
+        local *Developer::Dashboard::Auth::_store_user_record = sub { return $_[1] };
+        $rootless_auth->_ensure_session_epoch(
+            { username => 'shared_lock_user', session_epoch => undef }, $shared_user_file );
+    }
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Auth::_try_account_lock = sub {
+            push @rootless_write_locks, $_[1];
+            return 'lock-held';
+        };
+        $rootless_auth->_account_write_locks( [$shared_user_file] );
+    }
+    is_deeply( \@rootless_backfill_locks, \@rootless_write_locks,
+        'epoch backfill and account writes share the file-owner lock when root discovery is empty' );
 }
 
 {
@@ -4574,6 +4600,30 @@ sub lan_ip {
         eval { $server->stop } if $server;
         chdir $REPO or die "Unable to return to repository after WebSocket test: $!";
     }
+}
+
+{
+    # A successfully read but non-session payload cannot authenticate from
+    # any address. Logout may remove that sole corrupt record. A read error
+    # remains different: the unreadable-record cell above refuses because a
+    # live binding could still be present behind the storage failure.
+    my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+    $rt->{auth}->add_user( username => 'bad_session', password => 'bad-session-12345', role => 'helper' );
+    my ( undef, $cookie, $session_id ) = login( $rt, 'bad_session', 'bad-session-12345' );
+    my $session_file = File::Spec->catfile( $rt->{paths}->sessions_root, "$session_id.json" );
+    wfile( $session_file, '{"expires_at":' );
+    is( ordinary( $rt, $cookie ), 401,
+        'premise: a corrupt session record fails closed during authorization' );
+    my ( $logout_code, $logout_body ) = request(
+        $rt,
+        path   => '/logout',
+        cookie => $cookie,
+    );
+    ok( $logout_code == 302 && !-e $session_file,
+        'logout removes a corrupt presented session when no other copy stands' )
+      or diag("logout $logout_code body [$logout_body], record exists=" . ( -e $session_file ? 1 : 0 ));
+    is( ordinary( $rt, $cookie ), 401,
+        'guard: a corrupt session record remains unauthorizing after logout cleanup' );
 }
 
 {

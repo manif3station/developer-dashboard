@@ -341,12 +341,10 @@ sub _cookie_session_id {
 
 # delete_unreadable_presented($cookie)
 # The logout half of failing closed (issue 573). from_cookie answers an
-# unreadable or corrupt record as no session, which is right for
-# authorisation and wrong for logout on its own: the clean redirect would
-# stand beside a record that works again the moment storage recovers. When
-# the presented id names a record that stands but cannot be read as a
-# session, the record is deleted by that id - checked unlinks, so a refusal
-# dies loud for the caller to answer by name. A readable record on this
+# unreadable or corrupt record as no session. Logout refuses a path or I/O
+# error because it cannot verify the remote-address binding; a successfully
+# read malformed or non-session record cannot authenticate and is removed
+# only when no deeper copy could become visible. A readable session on this
 # second look is ended too - matching, unbound or expired, an expired
 # one bound elsewhere included, so a refused deletion there is loud
 # rather than a clean redirect swallowing the error - and the one
@@ -362,16 +360,49 @@ sub delete_unreadable_presented {
     my ( $self, $cookie, %args ) = @_;
     my $session_id = _cookie_session_id($cookie);
     return 0 if !defined $session_id || $session_id eq '';
-    return 0 if !grep { ( _path_judgement($_) )[0] ne 'absent' } $self->_session_file_candidates($session_id);
-    my $record = eval { $self->get($session_id) };
-    my $read_error = $@;
-    die "Unable to verify the presented session binding; logout refused\n"
-      if $read_error;
+    my @candidates = $self->_session_file_candidates($session_id);
+    my $record;
+    my $governing_index;
+    for my $index ( 0 .. $#candidates ) {
+        my ($state) = _path_judgement( $candidates[$index] );
+        next if $state eq 'absent';
+        die "Unable to verify the presented session binding; logout refused\n"
+          if $state eq 'indeterminate';
+        $governing_index = $index;
+        my $fh;
+        open $fh, '<:raw', $candidates[$index]
+          or die "Unable to verify the presented session binding; logout refused\n";
+        my $content = '';
+        while (1) {
+            my $chunk;
+            my $read = read( $fh, $chunk, 65536 );
+            if ( !defined $read ) {
+                close $fh;
+                die "Unable to verify the presented session binding; logout refused\n";
+            }
+            last if $read == 0;
+            $content .= $chunk;
+        }
+        close $fh
+          or die "Unable to verify the presented session binding; logout refused\n";
+        my $decoded = eval { json_decode($content) };
+        if ( !$@ && ref($decoded) eq 'HASH' ) {
+            $decoded->{session_id} = _safe_session_id($session_id);
+            $record = $decoded;
+        }
+        last;
+    }
+    return 0 if !defined $governing_index;
     if ( ref($record) ne 'HASH' ) {
-        my $still_stands = grep { ( _path_judgement($_) )[0] ne 'absent' }
-          $self->_session_file_candidates($session_id);
-        return 0 if !$still_stands;
-        die "Unable to verify the presented session binding; logout refused\n";
+        # A readable malformed/non-session record cannot authenticate.
+        # Do not remove it if doing so could expose a deeper valid copy.
+        for my $index ( $governing_index + 1 .. $#candidates ) {
+            my ($state) = _path_judgement( $candidates[$index] );
+            die "Unable to verify the presented session binding; logout refused\n"
+              if $state ne 'absent';
+        }
+        $self->delete($session_id);
+        return 1;
     }
     # Issue 573: readable on this second look is not nothing to do.
     # A transient first read made from_cookie answer no session, and

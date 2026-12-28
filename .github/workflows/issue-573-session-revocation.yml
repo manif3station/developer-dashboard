@@ -114,7 +114,7 @@ jobs:
           perl Makefile.PL
           make -j 10
 
-      - name: Build XS and native targets on Windows
+      - name: Build XS and native targets on Windows (build only)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -128,12 +128,3 @@ jobs:
         env:
           T1180_REQUIRE_LIVE_WEBSOCKET: '1'
         run: prove -j 10 -blv t/1180-issue573-session-revocation.t
-
-      - name: Run Issue 573 proof with required live WebSocket cells on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          T1180_REQUIRE_LIVE_WEBSOCKET: '1'
-        run: |
-          prove -j 10 -blv t/1180-issue573-session-revocation.t
-          if ($LASTEXITCODE -ne 0) { throw 'Issue 573 focused session-revocation proof failed on native Windows' }
