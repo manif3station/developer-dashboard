@@ -356,6 +356,18 @@ sub wait_frames {
     return @seen;
 }
 
+# collectors_failure_diag($label, $frames)
+# Reports the failed wait's frames and current live collectors producer state.
+# Input: assertion label and an array reference of received raw frames.
+# Output: one diagnostic string with producer count and server state.
+sub collectors_failure_diag {
+    my ( $label, $frames ) = @_;
+    my $producer_count = $server->producer_count('ws:collectors');
+    my $running = $server->{running} ? 1 : 0;
+    return "$label: frames A saw: " . join( ' | ', @{$frames} )
+      . "; ws:collectors producers=$producer_count; server running=$running";
+}
+
 # Whether any frame carries alpha at the given row status, as a
 # snapshot row or as a pushed row.
 sub carries_alpha {
@@ -958,12 +970,12 @@ SKIP: {
     my @hidden_rows = wait_frames( $a, 8, sub { carries_set( [], @_ ) } );
     ok( carries_set( [], @hidden_rows ),
         'a successful empty projection for hidden collectors reaches existing tabs' )
-      or diag 'frames A saw: ' . join( ' | ', @hidden_rows );
+      or diag collectors_failure_diag( 'hidden projection', \@hidden_rows );
     save_visible_collectors(@standing);
     my @visible_again = wait_frames( $a, 8, sub { carries_set( \@standing, @_ ) } );
     ok( carries_set( \@standing, @visible_again ),
         'restoring visible collectors delivers the full status set' )
-      or diag 'frames A saw: ' . join( ' | ', @visible_again );
+      or diag collectors_failure_diag( 'visible projection restored', \@visible_again );
 
     $config->save_global( { %{ $config->load_global }, collectors => [undef] } );
     ok( Developer::Dashboard::WebSocket::_collectors_visible_configured(
@@ -1009,12 +1021,13 @@ SKIP: {
     save_collectors(@shrunk);
     my @deleted = wait_frames( $a, 8, sub { carries_set( \@shrunk, @_ ) } );
     ok( carries_set( \@shrunk, @deleted ),
-        'guard: one collector deleted through config, tab A converges to the shrunk set' );
+        'guard: one collector deleted through config, tab A converges to the shrunk set' )
+      or diag collectors_failure_diag( 'one collector deleted', \@deleted );
     save_collectors();
     my @all_gone = wait_frames( $a, 8, sub { carries_set( [], @_ ) } );
     ok( carries_set( [], @all_gone ),
         'all collectors deleted through config, tab A converges to truly empty' )
-      or diag 'frames A saw: ' . join( ' | ', @all_gone );
+      or diag collectors_failure_diag( 'all collectors deleted', \@all_gone );
     $config->save_global( { %{ $config->load_global }, collectors => [undef] } );
     my ($malformed_empty_client) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $malformed_empty_client, 'ws:collectors' );
