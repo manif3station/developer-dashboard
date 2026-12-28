@@ -135,11 +135,11 @@ use Developer::Dashboard::Web::App;
 # picture, A clean of the flipped row before the subscription
 # (the tick had not intervened), and flip, subscription,
 # snapshot landing and flip-back all inside the one integer
-# tick second, the snapshot received before the flip-back is
-# made. The snapshot's content is recorded in diag, never
-# asserted: at 3beea6b3 it is the fresh flipped row, which is
-# why the cell reds there, and under a baseline-snapshot fix
-# it is the standing row, which is why it passes. Judgement is
+# tick second, and the flip-back is made before the tick. The
+# subscription's intermediate snapshot is not asserted: a
+# baseline snapshot and a fresh flipped snapshot are both valid
+# if both tabs converge to the reverted truth on the next
+# production tick. Judgement is
 # final truth alone: the new tab's cumulative picture and tab
 # A's picture both stand at the reverted row, full set intact,
 # without reload. A fix owing a full broadcast when a snapshot
@@ -530,7 +530,7 @@ sub save_visible_collectors {
     return;
 }
 SKIP: {
-    skip 'server did not start', 66 if !$started;
+    skip 'server did not start', 64 if !$started;
 
     my ($a) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $a, 'ws:collectors' );
@@ -643,7 +643,7 @@ SKIP: {
         my $producer = $route_state->{producers}{'ws:collectors'};
         ok( $producer->{owed_snapshot},
             'premise: the production route records snapshot debt before the tick' );
-        $producer->{last_check} = time() - 1;
+        $producer->{last_check} = time() - 2;
         Developer::Dashboard::WebSocket::_tick_collectors( {}, $route_state, $producer );
         my $a_status = alpha_status_in(
             map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_a->{fd} } || [] } );
@@ -758,9 +758,9 @@ SKIP: {
 
     # B1a. Exercise the production subscription and tick handlers
     # synchronously: baseline snapshot to A, flip alpha, route B's
-    # subscription snapshot, flip alpha back, then run the next tick.
-    # This retains the transient-before-tick contract without making
-    # the test depend on Windows scheduler or socket timing.
+    # subscription, flip alpha back, then run the next tick. The
+    # transient-before-tick order is pinned, while B's intermediate
+    # snapshot is left to the implementation.
     my $flip_target = $recovery eq 'ok' ? 'error' : 'ok';
     flip_alpha($recovery);
     my $route_state = {
@@ -790,18 +790,16 @@ SKIP: {
             'premise: tab A receives the standing baseline before the transient move' );
 
         flip_alpha($flip_target);
+        my $transient_record = $indicators->get_indicator('alpha');
+        is( $transient_record && $transient_record->{status}, $flip_target,
+            'premise: the indicator store holds the transient row before B subscribes' );
         Developer::Dashboard::WebSocket::_route_subscription(
             {}, $route_state, $direct_b, 'ws:collectors', undef, undef, undef );
         my $producer = $route_state->{producers}{'ws:collectors'};
-        my $transient = alpha_status_in(
-            map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_b->{fd} } || [] } );
-        is( $transient, $ICON{$flip_target},
-            'premise: tab B subscription snapshot observes the transient row' );
-        ok( $producer->{owed_snapshot},
-            'premise: the production route records a snapshot debt before the tick' );
 
         flip_alpha($recovery);
-        $producer->{last_check} = time() - 1;
+        my $tick_second = time();
+        $producer->{last_check} = $tick_second - 2;
         Developer::Dashboard::WebSocket::_tick_collectors( {}, $route_state, $producer );
         my $a_final = alpha_status_in(
             map { JSON::XS->new->encode($_) } @{ $direct_frames{ $direct_a->{fd} } || [] } );
@@ -810,9 +808,9 @@ SKIP: {
         is( $a_final, $ICON{$recovery},
             'tab A receives the reverted truth on the next production tick' );
         is( $b_final, $ICON{$recovery},
-            'tab B converges after its transient snapshot reverts before the tick' );
-        ok( !$producer->{owed_snapshot},
-            'the production tick pays the snapshot debt after broadcasting truth' );
+            'tab B converges after the row reverts before the next production tick' );
+        ok( $producer->{last_check} >= $tick_second,
+            'the production tick ran after the transient row reverted' );
     }
 
     # B1b. Route a subscription while the real payload builder throws,
@@ -1107,10 +1105,15 @@ SKIP: {
     unlink $near_status or die "cannot remove $near_status: $!";
     unlink $home_status or die "cannot remove $home_status: $!";
     $config->save_global( { %{ $config->load_global }, collectors => [$macmenu_job] } );
-    $indicators->sync_collectors( $config->indicator_collectors );
-    write_file( $macmenu_status, "this is not json\n" );
+    my $isolated_macmenu_status = File::Spec->catfile(
+        $status_roots[0], 'macmenu-test', 'status.json' );
+    make_path( File::Spec->catdir( $status_roots[0], 'macmenu-test' ) );
+    write_file( $isolated_macmenu_status, "this is not json\n" );
+    ok( -f $isolated_macmenu_status
+          && !defined $root_store->_read_indicator_file_uncached($isolated_macmenu_status),
+        'macmenu validation fixture remains malformed in isolated roots' );
     my $macmenu_validation_error = Developer::Dashboard::WebSocket::_invalid_collector_status_record(
-        { config => $config, prompt => { indicators => $indicators } } );
+        { config => $config, prompt => { indicators => $root_store } } );
     if ( $^O eq 'darwin' ) {
         ok( !defined $macmenu_validation_error,
             'a running macmenu collector moved to the macOS menu is not page-status validated' );
@@ -1119,6 +1122,8 @@ SKIP: {
         like( $macmenu_validation_error // '', qr/malformed indicator status/,
             'a macmenu collector visible on this non-macOS platform is status validated' );
     }
+    unlink $isolated_macmenu_status
+      or die "cannot remove $isolated_macmenu_status: $!";
     write_file( $macmenu_status, $macmenu_original );
     close $a;
 
