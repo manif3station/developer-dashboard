@@ -218,6 +218,26 @@
 - CPAN audit guards treated POD prose, comments, and JavaScript as Perl
   activation. The gate now filters those regions before scanning and retains
   real Dancer2, XSendfile, and File::Temp activation forms.
+- Housekeeper could remove an aged state root
+  while a live loop or supervisor was still
+  named by a pidfile or state record. It now
+  checks the complete root and keeps live,
+  unreadable or unknown state unchanged, while
+  still removing old torn records when no holder
+  can be found. The census also preserves worker
+  PIDs, treats EPERM and incomplete reads as
+  uncertain, and traverses collector directories
+  whose names contain record-like suffixes. Active
+  or unknown loop state without a valid numeric PID
+  now keeps the root; live or unproven collector PIDs
+  added after the census are checked again before
+  removal. Final rechecks now probe every distinct
+  positive numeric token in unchanged collector and
+  supervisor PID files, including tokens after a
+  non-bare first line. New or changed invalid entries
+  remain refusals. Complete worker PID arrays and token maps are recovered from
+  torn loop records only at object-member keys; null collections mean no
+  workers. Incomplete collections and partial-read errors retain the root.
 
 - The editor-script VM harness always accepted
   confirmation and left blur() empty, while its

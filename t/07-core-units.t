@@ -6767,12 +6767,12 @@ dies_like(
             return undef;
         };
         ok(
-            !$current_keeper->_state_root_has_live_collectors($foreign_root),
-            'issue 479 housekeeper scope: a collector of a different runtime is no live collector of the scanned root'
+            $current_keeper->_state_root_has_live_collectors($foreign_root),
+            'issue 479 housekeeper scope: a live PID with no proof for the scanned root is retained as a possible holder'
         );
         ok(
-            $current_keeper->_state_root_is_stale( $foreign_root, 60 ),
-            'issue 479 housekeeper scope: an aged metadata-less root naming another runtime collector stays stale'
+            !$current_keeper->_state_root_is_stale( $foreign_root, 60 ),
+            'issue 479 housekeeper scope: an aged metadata-less root naming a live PID is retained until it is no longer live'
         );
     }
     chdir $scope_cwd or die "Unable to chdir back to $scope_cwd: $!";

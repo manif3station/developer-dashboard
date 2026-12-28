@@ -239,6 +239,26 @@ Unreleased
   - Housekeeping in the distribution: SECURITY.md
     is excluded from the tarball beside
     SECURITY_CHECKS.md.
+  - Housekeeping now checks every collector and
+    supervisor process record in an aged state
+    root. A live or unproven holder, worker PID,
+    EPERM probe, unreadable record, or incomplete
+    directory census keeps the whole root and is
+    named in the run summary. Torn roots without a
+    discoverable holder are removed only after the
+    existing age threshold; collector directories
+    are inspected regardless of suffix-like names.
+    Active or unknown collector loop states without
+    a valid PID are retained. Complete worker PID arrays
+    and token maps are recovered from torn loop records
+    only when their key is an object member; null means
+    no workers. Incomplete collections and partial file
+    reads retain the root. Any live or unproven
+    collector PID that appears after the census is
+    checked before removal. Final rechecks probe every distinct positive
+    numeric token in unchanged collector and supervisor PID files, including
+    tokens after a non-bare first line; new or changed invalid entries remain
+    refusals.
   - The compiled prompt engine now bounds UTF-8 label counting at the NUL
     terminator. Malformed and truncated bytes count once each; valid prompt
     output remains unchanged.
