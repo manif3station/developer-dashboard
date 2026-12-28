@@ -1151,7 +1151,7 @@ sub _run_node {
         }
         Time::HiRes::sleep(0.05);
     }
-    Developer::Dashboard::GoRoutine::wait_process($pid);
+    my $status = Developer::Dashboard::GoRoutine::wait_process($pid);
     my $slurp = sub {
         my ($file) = @_;
         open my $fh, '<', $file or return '';
@@ -1161,7 +1161,8 @@ sub _run_node {
         return $bytes // '';
     };
     my $err = $slurp->($err_file);
-    return $slurp->($out_file) . ( length $err ? "\n$err" : '' );
+    my $output = $slurp->($out_file) . ( length $err ? "\n$err" : '' );
+    return ( $output, $status );
 }
 
 # _tls_recv_frame stores any trailing bytes against the live socket object,
@@ -2609,7 +2610,10 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         my $out;
         {
             local $ENV{NODE_PATH} = $modules;
-            $out = _run_node( $node, $driver, $page_file, $lib );
+            my $status;
+            ( $out, $status ) = _run_node( $node, $driver, $page_file, $lib );
+            diag "issue 547 DOM Node child raw wait status [$status], output:\n$out"
+              if !defined $status || $status != 0;
         }
         $out //= '';
         my ($line) = $out =~ /^OBS (\{.*\})$/m;
@@ -2641,7 +2645,9 @@ SKIP: {
     my $root   = Local::WebSocketProbe::repo_root();
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-backoff-driver.js' );
     my $lib    = File::Spec->catfile( $root, 'share', 'public', 'js', 'websocket.js' );
-    my $out = _run_node( $node, $driver, $lib );
+    my ( $out, $status ) = _run_node( $node, $driver, $lib );
+    diag "issue 547 backoff Node child raw wait status [$status], output:\n$out"
+      if !defined $status || $status != 0;
     $out //= '';
     my ($line) = $out =~ /^OBS (\{.*\})$/m;
     my $obs = $line ? eval { $JSON->decode($line) } : undef;
