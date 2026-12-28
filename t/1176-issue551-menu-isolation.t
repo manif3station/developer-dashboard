@@ -2044,7 +2044,9 @@ SKIP: {
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
         my ( $command, $entries ) = _worker_command( $dir, 'standing' );
         my $staged;
+        my $callback_completed = 0;
         my $result;
+        my $run_error = '';
         # Judged by the gaps between restorations, never by a
         # count in a fixed window (VM proof, 18 Dec 2026): the
         # first restoration carries the stopped worker's full
@@ -2099,9 +2101,11 @@ SKIP: {
                           while @restored_at < $seen - $base;
                         select undef, undef, undef, 0.05;
                     }
+                    $callback_completed = 1;
                     return 'served';
                 } );
             };
+            $run_error = $@;
             open STDERR, '>&', $saved or die "stderr restore: $!";
         }
         ok( $staged,
@@ -2120,9 +2124,11 @@ SKIP: {
             map { sprintf '%.2f', $restored_at[$_] - $restored_at[ $_ - 1 ] }
               1 .. $#restored_at )
           . ', stderr: ' . substr( _slurp($errfile), -600 );
-        is( $result, 'served',
-            'restoration backoff: the service serves and its '
-              . 'stop stands bounded through the wreckage' );
+        ok( $callback_completed,
+            'restoration backoff: the service callback completes before stop is judged' );
+        ok( !defined($result) && $run_error =~ /shutdown could not be confirmed/i,
+            'restoration backoff: missing state leaves shutdown explicitly unconfirmed' )
+          or diag "result=" . ( defined $result ? $result : 'undef' ) . " error=$run_error";
         kill 'KILL', grep { $_ && $_ != $$ }
           ( _entries($entries), _entry_parents($entries) );
     }
@@ -5452,13 +5458,13 @@ SKIP: {
         kill 'KILL', $dead;
         my $gone = _not_running_inside( 30, $dead );
         $put->( $w->{worker}, "$dead\n" );
-        $put->( $lock, "$succ $tok\n" );
+        $put->( $lock, "$dead $tok\n" );
         ok( $gone && $tok && kill( 0, $succ ),
-            'successor premise: tokenless note beside a proven successor record' );
+            'successor premise: dead tokenless note shares a pid with a token-bearing record' );
         my $stopped = $stop_in->( $lock, $w );
         ok( $stopped, 'successor record: tokenless note reaches ownership judgement' );
-        is( _slurp($lock), "$succ $tok\n",
-            'successor record: a tokenless note clears nothing' );
+        is( _slurp($lock), "$dead $tok\n",
+            'successor record: a matching pid without its token clears nothing' );
         kill 'KILL', $succ;
     }
     {    # live worker with a blank token: no cleanup is confirmed
@@ -6440,12 +6446,16 @@ SKIP: {
     skip 'monitor replacement race pin needs POSIX', 8 if $^O eq 'MSWin32';
     my $dir = tempdir( CLEANUP => 1 );
     my %state = (
-        config => { collectors => [] }, platform => 'macos',
-        worker_command => [ $^X, '-e', 'sleep 300' ], indicators => [],
+        config => { collectors => [
+            { name => 'build', indicator => { macmenu => 1, icon => 'B' } },
+        ] }, platform => 'macos',
+        worker_command => [ $^X, '-e', 'sleep 300' ],
+        indicators => [ { name => 'build', icon => 'B', status => 'ok' } ],
         service => $$,
         map { $_ => File::Spec->catfile( $dir, $_ ) }
           qw(verdict worker watcher shutdown),
     );
+    $state{service_token} = Developer::Dashboard::GoRoutine::process_row($$)->{start_token};
     $state{stopping_file} = File::Spec->catfile( $dir, 'stopping' );
     $state{state} = File::Spec->catfile( $dir, 'state.json' );
     my $old = 2147483000;
@@ -6555,7 +6565,7 @@ RETRY
         [ $^X, @retry_inc, $retry_script, $retry_state{state}, $retry_report,
           $retry_state{watcher} ], {} );
     my $retry_until = Time::HiRes::time() + 45;
-    my ( @attempts, @attempt_times, @attempt_pids );
+    my ( @attempts, @attempt_times, @attempt_pids, @prior_gone );
     for my $number ( 1 .. 4 ) {
         my $record = "$retry_report.$number";
         select undef, undef, undef, 0.05
@@ -6564,6 +6574,7 @@ RETRY
         my ( $attempt, $when, $first_gone, @pids ) = split ' ', _slurp($record);
         push @attempts, $attempt;
         push @attempt_times, $when;
+        push @prior_gone, $first_gone;
         @attempt_pids = @pids;
     }
     my @gaps = map { $attempt_times[$_] - $attempt_times[ $_ - 1 ] } 1 .. $#attempt_times;
@@ -6580,6 +6591,8 @@ RETRY
           && _gone_inside( 10, @attempt_pids[ 0 .. 2 ] )
           && !_gone_inside( 0, $attempt_pids[3] ),
         'replacement note retry: failed children end before one replacement stands' );
+    is_deeply( \@prior_gone, [ 1, 1, 1, 1 ],
+        'replacement note retry: each prior child ends before the next spawn' );
     ok( !$stop_already_written,
         'replacement note failure: monitor does not turn a retryable note fault into service shutdown' );
     _write( $retry_state{stopping_file}, "stopping\n" );

@@ -17,6 +17,11 @@ capture fails, the monitor ends and reaps the child it just spawned before it
 retries; an older bare pid note for an exited child does not block recovery.
 Live processes with unproven identity remain untouched, and the monitor does
 not start a duplicate watcher while their status is uncertain.
+When an exited child is named by an older bare pid note, the monitor collects
+it before publishing a replacement. If cleanup of an unreadable replacement
+does not confirm on its first attempt, cleanup is retried while the monitor
+keeps the next watcher deferred. A successful reap is distinguished from a
+timeout so no signal is sent to a released pid.
 
 The menu caps hints at 500 bytes and detail text at 64 KB, including an
 elision marker with the original byte count. UTF-8 sequences are kept whole.

@@ -20,17 +20,69 @@ plan skip_all => 'watcher stop ownership checks need POSIX process tokens'
 
 {
     my ( $dir, $watch, $lock, $successor, $successor_token ) = _stage();
-    my $dead = _dead_process();
-    _write( $watch->{worker}, "$dead\n" );
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+    _write( $watch->{worker}, "$successor\n" );
     _write( $lock, "$successor $successor_token\n" );
     _write( $watch->{shutdown}, "0\n" );
 
     my $runner = _runner();
     my $stopped = $runner->_stop_watcher($watch);
-    ok( $stopped, 'a real successful shutdown verdict reaches record ownership judgement' );
+    ok( !$stopped,
+        'a matching live worker with a tokenless note cannot prove ownership' );
     is( _read($lock), "$successor $successor_token\n",
-        'a tokenless dead worker note cannot clear a successor record' );
+        'a tokenless note cannot clear the matching successor record' );
     _kill_process($successor);
+}
+
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+    my $worker_note = File::Spec->catfile( $dir, 'worker' );
+    my $watcher_note = File::Spec->catfile( $dir, 'watcher' );
+    my $shutdown_note = File::Spec->catfile( $dir, 'shutdown' );
+    my $worker = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', 'sleep 300' ], {} );
+    my $worker_row = Developer::Dashboard::GoRoutine::process_row($worker)
+      or die 'worker process identity is unavailable';
+    my $watch = {
+        dir => $dir, pid => undef, monitor => undef,
+        worker => $worker_note, watcher => $watcher_note,
+        shutdown => $shutdown_note,
+    };
+    _write( $worker_note, "$worker $worker_row->{start_token}\n" );
+    _write( $watcher_note, "\n" );
+
+    my $runner = _runner();
+    my $live_error;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::SystemMenu::Runner::_start_watched = sub {
+            return ( $watch, $worker, 1 );
+        };
+        local *Developer::Dashboard::SystemMenu::Runner::_stop_watcher = sub { return 0 };
+        eval { $runner->run_with( sub { return 'served' } ) };
+        $live_error = $@;
+    }
+    like( $live_error,
+        qr/shutdown evidence:.*worker=$worker identity=stands running=1/s,
+        'unconfirmed shutdown evidence distinguishes a live token-matched worker' );
+
+    _kill_process($worker);
+    my $stale_error;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::SystemMenu::Runner::_start_watched = sub {
+            return ( $watch, $worker, 1 );
+        };
+        local *Developer::Dashboard::SystemMenu::Runner::_stop_watcher = sub { return 0 };
+        eval { $runner->run_with( sub { return 'served' } ) };
+        $stale_error = $@;
+    }
+    like( $stale_error,
+        qr/shutdown evidence:.*worker=$worker identity=gone running=0/s,
+        'unconfirmed shutdown evidence distinguishes a stale note for an ended worker' );
+    unlike( $live_error, qr/\Q$worker_row->{start_token}\E/,
+        'shutdown evidence never exposes the process identity token' );
 }
 
 {
@@ -87,8 +139,8 @@ MONITOR
 
 {
     my ( $dir, $watch, $lock, $successor, $successor_token ) = _stage();
-    my $dead = _dead_process();
-    _write( $watch->{worker}, "$dead\n" );
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+    _write( $watch->{worker}, "$successor\n" );
     _write( $lock, "$successor $successor_token\n" );
 
     my $runner = _runner();
@@ -97,6 +149,163 @@ MONITOR
     is( _read($lock), "$successor $successor_token\n",
         'unconfirmed watcher shutdown leaves the successor record intact' );
     _kill_process($successor);
+}
+
+{
+    my ( $dir, $watch, $lock, $successor, $successor_token ) = _stage();
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+    _kill_process($successor);
+    _write( $watch->{worker}, "$successor\n" );
+    _write( $lock, "$successor $successor_token\n" );
+    _write( $watch->{shutdown}, "0\n" );
+
+    my $runner = _runner();
+    my $stopped = $runner->_stop_watcher($watch);
+    ok( $stopped,
+        'an ended worker with a matching tokenless note reaches ownership comparison' );
+    is( _read($lock), "$successor $successor_token\n",
+        'a matching PID without its record token cannot clear the successor record' );
+}
+
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my %state = (
+        config => { collectors => [] }, platform => 'linux',
+        worker_command => [ $^X, '-e', 'sleep 300' ], indicators => [],
+        service => $$,
+        map { $_ => File::Spec->catfile( $dir, $_ ) }
+          qw(verdict worker watcher shutdown),
+    );
+    $state{stopping_file} = File::Spec->catfile( $dir, 'stopping' );
+    $state{state} = File::Spec->catfile( $dir, 'state.json' );
+    $state{service_token} = Developer::Dashboard::GoRoutine::process_row($$)->{start_token};
+    _write( $state{stopping_file}, "stopping\n" );
+    _write( $state{shutdown}, "pending\n" );
+    _write( $state{state}, JSON::XS->new->canonical->encode( \%state ) );
+    my $ready = File::Spec->catfile( $dir, 'watcher-ready' );
+    my $script = _write( File::Spec->catfile( $dir, 'watcher-main.pl' ), <<'WATCHER' );
+use strict;
+use warnings;
+require Developer::Dashboard::SystemMenu::Runner;
+open my $ready, '>', $ARGV[1] or die "write ready marker: $!";
+close $ready or die "close ready marker: $!";
+Developer::Dashboard::SystemMenu::Runner->watcher_main($ARGV[0]);
+WATCHER
+    my @inc = map { "-I$_" } grep { !ref && length } @INC;
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, @inc, $script, $state{state}, $ready ], {} );
+    my $ready_until = Time::HiRes::time() + 30;
+    select undef, undef, undef, 0.05
+      while !-e $ready
+      && Developer::Dashboard::GoRoutine::process_running($pid)
+      && Time::HiRes::time() < $ready_until;
+    ok( -e $ready, 'preexisting stop: watcher module loaded before lifecycle assertion' );
+    my $ended = _wait_ended( 10, $pid );
+    ok( $ended, 'preexisting stop: watcher exits while starting without a worker' );
+    my $shutdown = -e $state{shutdown} ? _read( $state{shutdown} ) : '<missing>';
+    is( $shutdown, "0\n",
+        'preexisting stop: watcher publishes the clean no-worker verdict' );
+    ok( !-e $state{worker} && !-e "$state{worker}.items" && !-e "$state{worker}.family",
+        'preexisting stop: no worker identity or family was started' );
+    Developer::Dashboard::GoRoutine::wait_process($pid) if $ended;
+    kill 'KILL', $pid if !$ended;
+}
+
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $fake_lib = File::Spec->catdir( $dir, 'lib' );
+    my $module = File::Spec->catfile(
+        $fake_lib, qw(Developer Dashboard SystemMenu Runner.pm) );
+    require File::Path;
+    File::Path::make_path( File::Spec->catdir( $fake_lib, qw(Developer Dashboard SystemMenu) ) );
+    my $loading = File::Spec->catfile( $dir, 'module-loading' );
+    my $loaded = File::Spec->catfile( $dir, 'module-loaded' );
+    my $source = <<'MODULE';
+package Developer::Dashboard::SystemMenu::Runner;
+use strict;
+use warnings;
+open my $ready, '>', '__LOADING__' or die $!;
+close $ready;
+select undef, undef, undef, 2;
+sub watcher_main {
+    open my $done, '>', '__LOADED__' or die $!;
+    close $done;
+    return;
+}
+1;
+MODULE
+    $source =~ s/__LOADING__/$loading/;
+    $source =~ s/__LOADED__/$loaded/;
+    _write( $module, $source );
+    my $state = File::Spec->catfile( $dir, 'state.json' );
+    local @INC = ( $fake_lib, @INC );
+    my $runner = _runner();
+    my $pid = $runner->_spawn_watcher( { state => $state } );
+    my $until = Time::HiRes::time() + 10;
+    select undef, undef, undef, 0.05
+      while !-e $loading && Time::HiRes::time() < $until;
+    ok( -e $loading, 'preload race: child reached the delayed module load' );
+    kill 'TERM', $pid if -e $loading;
+    Time::HiRes::sleep(0.1);
+    ok( Developer::Dashboard::GoRoutine::process_running($pid),
+        'preload race: TERM cannot kill the watcher before its module finishes loading' );
+    my $ended = _wait_ended( 10, $pid );
+    ok( $ended && -e $loaded,
+        'preload race: the watcher entry point runs after a deferred TERM' );
+    Developer::Dashboard::GoRoutine::wait_process($pid) if $ended;
+    kill 'KILL', $pid if !$ended;
+}
+
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $worker_started = File::Spec->catfile( $dir, 'worker-started' );
+    my $worker_program = <<'WORKER';
+open my $fh, '>', '__WORKER_STARTED__' or die $!;
+close $fh;
+sleep 300;
+WORKER
+    $worker_program =~ s/__WORKER_STARTED__/$worker_started/;
+    my %state = (
+        config => { collectors => [] }, platform => 'linux',
+        worker_command => [ $^X, '-e', $worker_program ],
+        indicators => [], service => $$,
+        map { $_ => File::Spec->catfile( $dir, $_ ) }
+          qw(verdict worker watcher shutdown),
+    );
+    $state{stopping_file} = File::Spec->catfile( $dir, 'stopping' );
+    $state{state} = File::Spec->catfile( $dir, 'state.json' );
+    $state{service_token} = Developer::Dashboard::GoRoutine::process_row($$)->{start_token};
+    my $worker_dir = File::Spec->catdir( $dir, 'worker-note-directory' );
+    mkdir $worker_dir or die "mkdir $worker_dir: $!";
+    $state{worker} = $worker_dir;
+    _write( $state{state}, JSON::XS->new->canonical->encode( \%state ) );
+    my $ready = File::Spec->catfile( $dir, 'watcher-ready' );
+    my $script = _write( File::Spec->catfile( $dir, 'watcher-main.pl' ), <<'WATCHER' );
+use strict;
+use warnings;
+require Developer::Dashboard::SystemMenu::Runner;
+open my $ready, '>', $ARGV[1] or die "write ready marker: $!";
+close $ready or die "close ready marker: $!";
+Developer::Dashboard::SystemMenu::Runner->watcher_main($ARGV[0]);
+WATCHER
+    my @inc = map { "-I$_" } grep { !ref && length } @INC;
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, @inc, $script, $state{state}, $ready ], {} );
+    my $until = Time::HiRes::time() + 30;
+    select undef, undef, undef, 0.05
+      while !-e $ready
+      && Developer::Dashboard::GoRoutine::process_running($pid)
+      && Time::HiRes::time() < $until;
+    ok( -e $ready, 'worker-note failure: watcher module loaded before ownership check' );
+    my $ended = _wait_ended( 20, $pid );
+    ok( $ended, 'worker-note failure: watcher ends without starting an untracked worker' );
+    ok( !-e $worker_started,
+        'worker-note failure: no child starts when its ownership note cannot publish' );
+    my $shutdown = -e $state{shutdown} ? _read( $state{shutdown} ) : '<missing>';
+    is( $shutdown, "0\n",
+        'worker-note failure: shutdown reports the worker was never started' );
+    Developer::Dashboard::GoRoutine::wait_process($pid) if $ended;
+    kill 'KILL', $pid if !$ended;
 }
 
 done_testing();
@@ -226,13 +435,14 @@ t/1176-issue551-stop-verdict.t - verify issue 551 shutdown verdict and record ow
 
 =head1 PURPOSE
 
-This focused test pins three issue 551 stop guarantees. A successful shutdown
-verdict must let the runner reach record ownership comparison, where a
-tokenless dead worker note cannot clear a successor's record. A dead watcher
-without a shutdown verdict must remain unconfirmed and leave that record
-intact. The replacement monitor must also invalidate an old successful
-shutdown verdict before publishing a new watcher identity. The test uses
-temporary files and child processes and does not start a native menu.
+This focused test pins issue 551 stop ownership and verdict guarantees. A
+tokenless note for a live matching PID cannot prove ownership; an ended worker
+with the same PID as a token-bearing record reaches ownership comparison but
+cannot clear that record without its token. A dead watcher without a shutdown
+verdict must remain unconfirmed and leave the record intact. The replacement
+monitor must invalidate an old successful shutdown verdict before publishing a
+new watcher identity. The test uses temporary files and child processes and
+does not start a native menu.
 
 =head1 USAGE
 

@@ -2413,8 +2413,10 @@ sub _spawn_watcher {
     my ( $self, $watch ) = @_;
     my @inc = map { "-I$_" } grep { !ref && length } @INC;
     return spawn(
-        [ $^X, @inc, '-MDeveloper::Dashboard::SystemMenu::Runner',
-          '-e', 'Developer::Dashboard::SystemMenu::Runner->watcher_main($ARGV[0])',
+        [ $^X, @inc,
+          '-e', '$SIG{TERM} = "IGNORE"; $SIG{INT} = "IGNORE"; '
+            . 'require Developer::Dashboard::SystemMenu::Runner; '
+            . 'Developer::Dashboard::SystemMenu::Runner->watcher_main($ARGV[0])',
           $watch->{state} ],
         {},
     );
@@ -2571,6 +2573,15 @@ sub _stopping_requested {
     return $state->{stopping_file} && -e $state->{stopping_file} ? 1 : 0;
 }
 
+# _backoff_after_stability($backoff, $stable_since, $now)
+# Resets retry delay only after the last published watcher has stood for a minute.
+# Input: current delay in seconds, watcher publication time or undef, and current time.
+# Output: the current delay, or one second after a full minute of stability.
+sub _backoff_after_stability {
+    my ( $backoff, $stable_since, $now ) = @_;
+    return defined($stable_since) && $now - $stable_since >= 60 ? 1 : $backoff;
+}
+
 # monitor_main($state_path)
 # The monitor process (issue 551 hostile read): restoration
 # cannot live in a service SIGCHLD handler, because the real
@@ -2602,12 +2613,25 @@ sub monitor_main {
           || _stopping_requested($state);
     };
     my $backoff = 1;
-    my $since = Time::HiRes::time();
+    my $stable_since = Time::HiRes::time();
     while ( !$ending->() ) {
         my $pid = _noted_pid( $state->{watcher} );
         if ( !$pid && _note_unreadable( $state->{watcher} ) ) {
             # unreadable is not dead: no duplicate watcher
             Time::HiRes::sleep(0.1); next;
+        }
+        if ( !$pid && _watch_state_read( $state->{watcher} ) =~ /\A([0-9]+)/ ) {
+            my $noted_pid = $1 + 0;
+            my $exited = eval { Developer::Dashboard::GoRoutine::process_exited($noted_pid) };
+            if ($exited) {
+                my $collected = eval { $self->_collect_if_exited($noted_pid) };
+                if ( !$collected ) {
+                    my $error = $@ || "child collection did not confirm completion\n";
+                    print STDERR "system menu exited watcher $noted_pid could not be collected: $error";
+                    Time::HiRes::sleep(0.1);
+                    next;
+                }
+            }
         }
         if ( ( !$pid && -e $state->{watcher} )
             || ( $pid && ( !process_running($pid)
@@ -2672,24 +2696,24 @@ sub monitor_main {
                         print STDERR
                           "system menu replacement watcher identity remains unconfirmed; "
                           . "no second watcher will start until cleanup is confirmed\n";
+                        $identity = 'gone' if $self->_stop_spawned_child($new);
                     }
                     Time::HiRes::sleep(0.1);
                     $identity = $self->_member_identity($member);
                 }
                 last if $ending->();
-                $backoff = 1 if Time::HiRes::time() - $since >= 60;
+                $backoff = _backoff_after_stability( $backoff, $stable_since, Time::HiRes::time() );
                 my $until = Time::HiRes::time() + $backoff;
                 Time::HiRes::sleep(0.05)
                   while Time::HiRes::time() < $until && !$ending->();
                 $backoff = $backoff * 2 > 30 ? 30 : $backoff * 2;
-                $since = Time::HiRes::time();
                 next;
             }
+            $stable_since = Time::HiRes::time();
             last if $ending->();
-            $backoff = 1 if Time::HiRes::time() - $since >= 60;
+            $backoff = _backoff_after_stability( $backoff, $stable_since, Time::HiRes::time() );
             Time::HiRes::sleep($backoff);
             $backoff = $backoff * 2 > 30 ? 30 : $backoff * 2;
-            $since = Time::HiRes::time();
         }
         Time::HiRes::sleep(0.1);
     }
@@ -2790,8 +2814,15 @@ sub watcher_main {
     require Time::HiRes;
     my $state = eval { JSON::XS->new->utf8->decode( _watch_state_read($state_path) ) };
     if ( !$state ) { print STDERR "system menu watch state is gone; the system menu is lost\n"; exit 2 }
+    my $stopping = 0;
+    $SIG{TERM} = sub { $stopping = 1 };
+    $SIG{INT}  = sub { $stopping = 1 };
     unlink $state->{shutdown} if $state->{shutdown};
-    exit 0 if _stopping_requested($state);
+    if ( _stopping_requested($state) || !_service_alive( $state->{service}, $state->{service_token} ) ) {
+        _watch_state_write( $state->{verdict}, "none\n" ) if $state->{verdict};
+        _watch_state_write( $state->{shutdown}, "0\n" ) if $state->{shutdown};
+        exit 0;
+    }
     my $self  = $class->new(
         config         => $state->{config},
         platform       => $state->{platform},
@@ -2800,9 +2831,6 @@ sub watcher_main {
             $state->{indicators} ),
     );
     $self->{_watch_worker_file} = $state->{worker};
-    my $stopping = 0;
-    $SIG{TERM} = sub { $stopping = 1 };
-    $SIG{INT}  = sub { $stopping = 1 };
     my $service_gone = sub { !_service_alive( $state->{service}, $state->{service_token} ) };
     # One ending judgement for every loop and wait below:
     # signal, stopping file, or service gone.
@@ -2835,8 +2863,12 @@ sub watcher_main {
         Time::HiRes::sleep(0.2);
     }
     unlink $1 if _watch_state_read( $state->{verdict} ) =~ /started\t[0-9]+\t([^\n]+)/;
-    _watch_state_write( $state->{worker}, "starting
-" );
+    if ( !_watch_state_write( $state->{worker}, "starting\n" ) ) {
+        print STDERR "system menu watcher could not publish its worker ownership note; no worker was started\n";
+        _watch_state_write( $state->{verdict}, "none\n" ) if $state->{verdict};
+        _watch_state_write( $state->{shutdown}, "0\n" ) if $state->{shutdown};
+        exit 0;
+    }
     my $started = eval { $self->start };
     if ( my $error = $@ ) {
         print STDERR
@@ -2935,14 +2967,18 @@ sub watcher_main {
 # A bare wait on a live own child has no bound (551): poll
 # completion briefly, collect only the exited, leave the
 # living (unproven or standing) unsignalled and unwaited.
+# _bounded_reap($self, $pid)
+# Polls an owned child for completion and collects it before returning success.
+# Input: runner object and process id of one directly spawned child.
+# Output: true when the child is collected, false when the bound expires.
 sub _bounded_reap {
     my ( $self, $pid ) = @_;
-    return if !$pid;
+    return 0 if !$pid;
     require Time::HiRes;
     my $until = Time::HiRes::time() + 2;
     while (1) {
-        return if eval { $self->_collect_if_exited($pid) };
-        return if Time::HiRes::time() >= $until;
+        return 1 if eval { $self->_collect_if_exited($pid) };
+        return 0 if Time::HiRes::time() >= $until;
         Time::HiRes::sleep(0.05);
     }
 }
@@ -3200,6 +3236,49 @@ sub _stop_watcher {
     return 1;
 }
 
+# _shutdown_identity_evidence($watch, $started)
+# Summarises the identity and running state left after an unconfirmed stop.
+# Input: runner object, optional watcher state hash, and optional direct worker pid.
+# Output: a diagnostic string with process ids and ownership states, never tokens.
+sub _shutdown_identity_evidence {
+    my ( $self, $watch, $started ) = @_;
+    my @evidence;
+    my $describe = sub {
+        my ( $label, $pid, $token ) = @_;
+        return "$label=none" if !$pid;
+        my $identity = $self->_identity_state( $pid, $token );
+        my $running = process_running($pid) ? 1 : 0;
+        return "$label=$pid identity=$identity running=$running";
+    };
+
+    if ($watch) {
+        my ( $worker, $worker_token ) = defined $watch->{worker}
+          ? _watch_state_read( $watch->{worker} ) =~ /\A([0-9]+)(?: ([^\s]+))?/
+          : ();
+        my ( $watcher, $watcher_token ) = defined $watch->{watcher}
+          ? _watch_state_read( $watch->{watcher} ) =~ /\A([0-9]+)(?: ([^\s]+))?/
+          : ();
+        push @evidence,
+          $describe->( 'worker', $worker || $started, $worker_token || $self->{menu_pid_token} );
+        push @evidence, $describe->( 'watcher', $watcher || $watch->{pid},
+            $watcher_token || $watch->{pid_token} );
+        push @evidence,
+          $describe->( 'monitor', $watch->{monitor}, $watch->{monitor_token} );
+
+        my $shutdown = defined $watch->{shutdown}
+          ? _watch_state_read( $watch->{shutdown} ) : undef;
+        my $shutdown_state = !defined $shutdown ? 'missing'
+          : $shutdown =~ /\A0\n?\z/ ? 'success'
+          : $shutdown =~ /\A[0-9]+\n?\z/ ? 'failure' : 'malformed';
+        push @evidence, "shutdown_note=$shutdown_state";
+    }
+    else {
+        push @evidence, $describe->( 'worker', $started, $self->{menu_pid_token} );
+        push @evidence, 'watcher=none', 'monitor=none', 'shutdown_note=not-applicable';
+    }
+    return join '; ', @evidence;
+}
+
 
 # run_with($callback)
 # Runs one foreground service while the configured native menu worker is active,
@@ -3280,8 +3359,11 @@ sub run_with {
     # result is distinct - a start that yielded to a
     # standing instance started nothing, its stop has
     # nothing to confirm, and the result stands.
-    die "System menu shutdown could not be confirmed for the menu worker\n"
-      if ( $started || $watcher ) && !$stop_result;
+    if ( ( $started || $watcher ) && !$stop_result ) {
+        my $evidence = $self->_shutdown_identity_evidence( $watcher, $started );
+        die "System menu shutdown could not be confirmed for the menu worker\n"
+          . "shutdown evidence: $evidence\n";
+    }
     return $result;
 }
 

@@ -962,7 +962,11 @@ On POSIX, watcher notes require a readable process start token. If identity
 capture fails, the monitor ends and reaps the child it just spawned before it
 retries; an older bare pid note for an exited child does not block recovery.
 Live processes with unproven identity remain untouched, and the monitor does
-not start a duplicate watcher while their status is uncertain.
+not start a duplicate watcher while their status is uncertain. The monitor
+collects an exited child named by an older bare pid note before replacing it.
+Unreadable replacement cleanup retries until the child is confirmed gone, and
+the bounded reap result prevents a second signal after the child has been
+collected.
 
 Menu hints are capped at 500 bytes. Detail text is capped at 64 KB with a
 head, tail, and byte-count marker. UTF-8 boundaries are preserved. The menu

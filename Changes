@@ -7,6 +7,9 @@ Unreleased
     now require a readable start token; the monitor cleans up a newly spawned
     child by its direct-child completion state when identity lookup fails, and
     an exited child with an older bare pid note no longer blocks recovery.
+    The monitor collects exited bare-note children before replacement, retries
+    unreadable replacement cleanup until it confirms, and never sends KILL
+    after the direct child has been reaped.
 
   - Rendered pages now use print-only rules to hide the product dashboard
     chrome, set the product page background to white, and remove the product
