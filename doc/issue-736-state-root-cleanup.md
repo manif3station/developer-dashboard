@@ -7,7 +7,8 @@ EPERM, incomplete directory listings, unreadable records, and read errors after
 partial bytes also keep the root, with a visible retention reason.
 
 When a loop record is torn, Housekeeper recovers scalar PID fields and any
-complete `active_worker_pids` array or `active_worker_tokens` map. If either worker
+complete `active_worker_pids` array or `active_worker_tokens` map whose key is
+an object member. A `null` worker collection means there are no workers. If a
 collection is incomplete or cannot be safely inspected, Housekeeper retains the
 root. A complete collection containing only dead PIDs does not block age-based
 cleanup. Torn records with no discoverable holders remain eligible for removal

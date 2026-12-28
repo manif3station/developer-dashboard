@@ -300,6 +300,53 @@ ok( !-e $torn_dead_worker_tokens,
 ok( grep( { $_->{path} eq $torn_dead_worker_tokens } @{ $torn_dead_worker_tokens_result->{removed} } ),
     'age cleanup reports the torn no-live-worker token root' );
 
+my $worker_key_string_record = json_encode_stored({
+    pid => $dead_pid_fixture,
+    message => "literal 'active_worker_pids':[" . $current_pid . ']',
+});
+$worker_key_string_record =~ s/\}\s*\z// or die 'Unable to make the worker-key string fixture torn';
+my $torn_worker_key_in_string = _state_root_fixture(
+    'issue736-torn-worker-key-in-string',
+    7200,
+    {
+        'collectors/alpha/loop.json' => $worker_key_string_record . ',"broken":',
+        'runtime.json' => json_encode_stored({ runtime_root => '/gone/torn-worker-key-in-string' }),
+    },
+);
+my $torn_worker_key_in_string_result = _cleanup_root( $torn_worker_key_in_string, 60 );
+ok( !-e $torn_worker_key_in_string,
+    'a worker-key-looking string in a torn record is not treated as a live worker collection' );
+ok( grep( { $_->{path} eq $torn_worker_key_in_string } @{ $torn_worker_key_in_string_result->{removed} } ),
+    'age cleanup reports the root with only a worker-key-looking string' );
+
+my $torn_null_worker_array = _state_root_fixture(
+    'issue736-torn-null-worker-array',
+    7200,
+    {
+        'collectors/alpha/loop.json' => '{"pid":' . $dead_pid_fixture . ',"active_worker_pids":null,"broken":',
+        'runtime.json' => json_encode_stored({ runtime_root => '/gone/torn-null-worker-array' }),
+    },
+);
+my $torn_null_worker_array_result = _cleanup_root( $torn_null_worker_array, 60 );
+ok( !-e $torn_null_worker_array,
+    'a null active_worker_pids value in a torn record means there are no workers' );
+ok( grep( { $_->{path} eq $torn_null_worker_array } @{ $torn_null_worker_array_result->{removed} } ),
+    'age cleanup reports the root with a null worker array' );
+
+my $torn_null_worker_tokens = _state_root_fixture(
+    'issue736-torn-null-worker-tokens',
+    7200,
+    {
+        'collectors/alpha/loop.json' => '{"pid":' . $dead_pid_fixture . ',"active_worker_tokens":null,"broken":',
+        'runtime.json' => json_encode_stored({ runtime_root => '/gone/torn-null-worker-tokens' }),
+    },
+);
+my $torn_null_worker_tokens_result = _cleanup_root( $torn_null_worker_tokens, 60 );
+ok( !-e $torn_null_worker_tokens,
+    'a null active_worker_tokens value in a torn record means there are no workers' );
+ok( grep( { $_->{path} eq $torn_null_worker_tokens } @{ $torn_null_worker_tokens_result->{removed} } ),
+    'age cleanup reports the root with a null worker-token map' );
+
 my @worker_token_pids;
 Developer::Dashboard::Housekeeper::_collect_record_pids(
     { active_worker_tokens => { 41 => { pid => 42 } } },
@@ -1022,7 +1069,9 @@ PIDs, torn loop records, dead readable records, and the active runtime root. It
 also checks EPERM, partial directory reads, failed record reads, and collector
 names that resemble record suffixes. All possible-holder roots remain unchanged,
 no holder is signalled, and torn roots with no discoverable holder are retained
-before the existing minimum age and removed after it. Final rechecks inspect each
+before the existing minimum age and removed after it. Complete worker
+collections are recovered only from object-member keys; null means no workers,
+and key-like text inside a string is ignored. Final rechecks inspect each
 distinct numeric PID token in unchanged collector and supervisor PID files. The
 fixture uses the current test process as an unproven live PID so it does not spawn
 or signal an unrelated process.

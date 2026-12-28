@@ -628,9 +628,10 @@ inspected even when their names contain `.pid` or `.json`. A torn record is
 eligible for age-based removal only after the existing age threshold and only
 when the full walk finds no live holder. A collector loop record with an
  active or unknown status and no valid numeric PID also keeps its root.
-complete worker PID array or token map is recovered from a torn loop record;
-an incomplete worker collection keeps the root because its holders cannot be
-fully inspected. A file read error after partial bytes also keeps the root. A
+complete worker PID array or token map is recovered from a torn loop record
+only when its key is an object member, while a `null` collection means there
+are no workers. An incomplete worker collection keeps the root because its
+holders cannot be fully inspected. A file read error after partial bytes also keeps the root. A
 live or unproven collector PID that appears after the census is checked again
 before removal. Final rechecks probe every distinct positive numeric token in
 unchanged collector and supervisor PID files, including tokens after a non-bare

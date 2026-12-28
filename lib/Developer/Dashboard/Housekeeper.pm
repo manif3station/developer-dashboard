@@ -530,8 +530,12 @@ sub _collect_record_pids {
 # Output: true when every worker collection is complete and inspectable, false otherwise.
 sub _collect_torn_worker_pids {
     my ( $raw, $pids ) = @_;
-    while ( $raw =~ /["']active_worker_pids["']\s*:\s*/g ) {
+    while ( $raw =~ /(?:\A|[{,])\s*"active_worker_pids"\s*:\s*/g ) {
         my $start = pos($raw);
+        if ( substr( $raw, $start ) =~ /\Anull(?=\s*(?:,|[}\]]|\z))/ ) {
+            pos($raw) = $start + 4;
+            next;
+        }
         my $end = _matching_json_collection_end( $raw, $start, '[' );
         return 0 if !defined $end;
         my $collection = substr( $raw, $start, $end - $start + 1 );
@@ -543,8 +547,12 @@ sub _collect_torn_worker_pids {
         }
         pos($raw) = $end + 1;
     }
-    while ( $raw =~ /["']active_worker_tokens["']\s*:\s*/g ) {
+    while ( $raw =~ /(?:\A|[{,])\s*"active_worker_tokens"\s*:\s*/g ) {
         my $start = pos($raw);
+        if ( substr( $raw, $start ) =~ /\Anull(?=\s*(?:,|[}\]]|\z))/ ) {
+            pos($raw) = $start + 4;
+            next;
+        }
         my $end = _matching_json_collection_end( $raw, $start, '{' );
         return 0 if !defined $end;
         my $collection = substr( $raw, $start, $end - $start + 1 );

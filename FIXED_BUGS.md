@@ -39,8 +39,8 @@
   supervisor PID files, including tokens after a
   non-bare first line. New or changed invalid entries
   remain refusals. Complete worker PID arrays and token maps are recovered from
-  torn loop records; incomplete collections and partial-read errors retain the
-  root.
+  torn loop records only at object-member keys; null collections mean no
+  workers. Incomplete collections and partial-read errors retain the root.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.
