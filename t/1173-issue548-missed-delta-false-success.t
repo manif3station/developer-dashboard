@@ -879,6 +879,10 @@ SKIP: {
         };
         Developer::Dashboard::WebSocket::_route_subscription(
             $route_cfg, $throw_state, $throw_a, 'ws:collectors', undef, undef, undef );
+        my $throw_producer = $throw_state->{producers}{'ws:collectors'};
+        ok( ref($throw_producer->{last_payload}) eq 'HASH'
+              && join( ',', sort keys %{ $throw_producer->{last_rows} } ) eq 'alpha,beta',
+            'premise: a valid full collector snapshot is cached before the builder throws' );
         write_file( $throw_flag, "throw\n" );
         my $throw_direct = !eval {
             Developer::Dashboard::Web::App::_page_status_payload( {}, \my $tu, 0 ); 1 };
@@ -892,9 +896,11 @@ SKIP: {
                 $route_cfg, $throw_state, $throw_b, 'ws:collectors', undef, undef, undef );
         }
         my $throw_after = throw_call_count();
-        my $throw_producer = $throw_state->{producers}{'ws:collectors'};
-        ok( $throw_after > $throw_before && !@{ $throw_frames{ $throw_b->{fd} } || [] },
-            'premise: B subscription reaches the throwing builder before the tick' );
+        my $throw_cached_rows = picture_rows(
+            map { JSON::XS->new->encode($_) } @{ $throw_frames{ $throw_b->{fd} } || [] } );
+        ok( $throw_after > $throw_before
+              && join( ',', sort keys %{$throw_cached_rows} ) eq 'alpha,beta',
+            'premise: B subscription receives the valid cached snapshot while the builder throws' );
         like( join( '', @throw_warnings ), qr/issue548 flagged builder throw/,
             'the subscription builder failure remains visible' );
         ok( $throw_producer->{owed_snapshot},

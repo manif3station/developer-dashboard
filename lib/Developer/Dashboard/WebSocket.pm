@@ -2529,10 +2529,21 @@ sub _route_subscription {
     }
     if ( $producer->{kind} eq 'collectors' ) {
         my $payload = _status_payload($state);
+        my $using_cached_payload = 0;
         # Issue 548: a builder that yields nothing sends this
         # tab no snapshot at all, so the next truthful tick
         # owes everyone the whole truth, identical rows or not.
-        $producer->{owed_snapshot} = 1 if !$payload;
+        if ( !$payload ) {
+            $producer->{owed_snapshot} = 1;
+            # A builder failure remains visible through its warning, but a
+            # subscriber can still receive the last known truthful picture.
+            # Keep the debt set so the next successful tick reconciles every
+            # subscriber against the shared broadcast baseline.
+            if ( ref( $producer->{last_payload} ) eq 'HASH' ) {
+                $payload = $producer->{last_payload};
+                $using_cached_payload = 1;
+            }
+        }
         if ($payload) {
             # Issue 548: the snapshot goes to the new client
             # alone, so it must not move the shared broadcast
@@ -2567,7 +2578,7 @@ sub _route_subscription {
             {
                 $payload = $producer->{last_payload};
             }
-            elsif ( keys %{ $producer->{subscribers} } == 1 ) {
+            elsif ( !$using_cached_payload && keys %{ $producer->{subscribers} } == 1 ) {
                 $producer->{last_payload}  = $payload;
                 $producer->{last_rows}     = $rows;
                 $producer->{last_order}    = $order;
