@@ -263,6 +263,14 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
         { first => 49152, last => 65535 },
         'issue 547: parses Windows port numbers without English labels'
     );
+    my $bad_windows_range = !eval {
+        _issue547_ephemeral_port_range_from_output(
+            'MSWin32', "Protocole TCP plage dynamique\nPort de début : 49152\n"
+        );
+        1;
+    };
+    ok( $bad_windows_range,
+        'issue 547: rejects an incomplete Windows range after a valid parse' );
     my $bad_range = !eval {
         _issue547_ephemeral_port_range_from_output( 'linux', "65530 61000\n" );
         1;
@@ -1020,7 +1028,8 @@ sub _issue547_ephemeral_port_range_from_output {
     }
     elsif ( $platform eq 'MSWin32' ) {
         my @values = $output =~ /:\s*(\d+)\s*$/mg;
-        my ( $start, $count ) = @values if @values == 2;
+        my ( $start, $count );
+        ( $start, $count ) = @values if @values == 2;
         ( $first, $last ) = ( $start, $start + $count - 1 )
           if defined $start && defined $count && $count > 0;
     }

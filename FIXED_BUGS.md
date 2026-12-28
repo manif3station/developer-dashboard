@@ -16,8 +16,10 @@
 - The Issue 547 test port allocator ignored free ports above a low-start
   ephemeral range, and Windows range parsing relied on English `netsh` labels.
   The parser now validates the two numeric range fields independent of their
-  translated labels, and allocation searches both unprivileged intervals
-  outside the ephemeral range while retaining occupancy checks.
+  translated labels, declares parse variables unconditionally, and rejects
+  malformed output without relying on undefined conditional declaration
+  semantics. Allocation searches both unprivileged intervals outside the
+  ephemeral range while retaining occupancy checks.
 - The Issue 547 Windows test steward treated an exited owner as alive while a
   spawned-process handle remained open, leaving the steward and harness in a
   circular wait. The helper now judges the exact process handle with a bounded
