@@ -413,21 +413,18 @@ for my $page (@pages) {
         '632 nofile: page 0 whose Ajax names no file, transient URLs disabled, is refused in the same words, never forked onto a token URL the server answers 403' )
       or diag "answered $zero->[0]; url [" . $emitted_url->( $zero->[1] ) . ']';
 
-    # The same page where transient URLs stand allowed: the token
-    # road is the honest one there, for 0 as for any saved page,
-    # and the emitted URL must answer the code output. A fix that
-    # refuses page 0 outright reds here.
+    # The same page where transient URLs stand allowed still refuses
+    # a fileless saved-bookmark Ajax call. Page id 0 remains a real
+    # saved page and renders its own marker, but it cannot fall onto
+    # a caller-supplied transient token URL.
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my $allowed = $request->( path => '/app/0' );
-    my $url     = $emitted_url->( $allowed->[1] );
-    my $answer  = $follow->($url);
     ok( $allowed->[0] == 200
-          && $url =~ m{\A/ajax\?token=}
-          && $answer->[0] == 200
-          && index( $answer->[1], 'NOFILE632-zero' ) >= 0,
-        '632 nofile: the same page 0 where transient URLs stand allowed emits the token URL and that URL answers the code output whole, never refused for its id' )
-      or diag "render $allowed->[0]; url [$url]; followed $answer->[0] ["
-      . substr( $answer->[1], 0, 160 ) . ']';
+          && index( $allowed->[1], 'MARKER632-zero' ) >= 0
+          && $allowed->[1] =~ /file is required for saved bookmark Ajax/
+          && $emitted_url->( $allowed->[1] ) eq '',
+        '632 nofile: page 0 keeps its identity but refuses fileless Ajax even when transient URLs are enabled' )
+      or diag "render $allowed->[0]; url [" . $emitted_url->( $allowed->[1] ) . ']';
 }
 
 done_testing();
@@ -446,15 +443,16 @@ its Ajax handler file whole, emits the stable saved URL with
 its singleton cleanup, answers that URL with the handler output,
 sees its own id in the handler environment, names a standing
 handler with no code, streams a saved code block onto the same
-road, and is refused in words where its Ajax names no file and
-transient URLs stand disabled, while the token road still serves
-it where transient URLs stand allowed. The opposite control
-stands beside it: an id-less page stores no handler and emits
-no stable saved URL in either transient mode, so a defined-only
-fix cannot pass by putting the empty id on the saved road. On master 0596095b6 the
-page id stood behind truth tests in both PageRuntime code roads
-and in the Zipper saved gate, so page 0 was silently forked onto
-a token URL the server answered 403, its handler never stored.
+road, and is refused in words where its Ajax names no file with
+transient URLs either disabled or enabled. The enabled case also
+keeps page 0's identity and rendered marker while refusing to emit
+an unusable token URL. The opposite control stands beside it: an
+id-less page stores no handler and emits no stable saved URL in
+either transient mode, so a defined-only fix cannot pass by putting
+the empty id on the saved road. On master 0596095b6 the page id
+stood behind truth tests in both PageRuntime code roads and in the
+Zipper saved gate, so page 0 was silently forked onto a token URL
+the server answered 403, its handler never stored.
 
 The ticket's second item is already done and deliberately not
 pinned again here: t/41-skill-dispatcher-direct-coverage.t,
