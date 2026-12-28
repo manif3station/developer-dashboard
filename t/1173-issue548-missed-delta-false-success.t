@@ -530,7 +530,7 @@ sub save_visible_collectors {
     return;
 }
 SKIP: {
-    skip 'server did not start', 63 if !$started;
+    skip 'server did not start', 62 if !$started;
 
     my ($a) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $a, 'ws:collectors' );
@@ -602,6 +602,16 @@ SKIP: {
           && $restored_payload->{hash}{alpha}
           && $restored_payload->{hash}{beta},
         'restoring the valid indicator record restores the standing status projection' );
+    my $restored_baseline_icon = $restored_payload->{hash}{alpha}{status};
+    my $restored_baseline_status = $restored_baseline_icon eq $ICON{error} ? 'error' : 'ok';
+    my $post_restore_status = $restored_baseline_status eq 'ok' ? 'error' : 'ok';
+    recv_frames( $a, 0.3 );
+    flip_alpha($post_restore_status);
+    my @post_restore_live_frames = wait_frames( $a, 4,
+        sub { carries_alpha( $ICON{$post_restore_status}, @_ ) } );
+    ok( carries_alpha( $ICON{$post_restore_status}, @post_restore_live_frames ),
+        'a later collector change reaches tab A through the live WebSocket after restoration' );
+    flip_alpha($restored_baseline_status);
 
     # A. Force the missed-delta order through the production handlers:
     # A gets the baseline, the row changes, B's subscription receives the
