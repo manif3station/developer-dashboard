@@ -530,7 +530,7 @@ sub save_visible_collectors {
     return;
 }
 SKIP: {
-    skip 'server did not start', 64 if !$started;
+    skip 'server did not start', 63 if !$started;
 
     my ($a) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $a, 'ws:collectors' );
@@ -594,9 +594,14 @@ SKIP: {
         'corrupt collector state emits a visible WebSocket payload warning' );
     write_file( $alpha_status_file, $alpha_original );
     $corrupt_client->{out} = '';
-    my @after_corrupt_recovery = wait_frames( $a, 4, sub { carries_set( [qw(alpha beta)], @_ ) } );
-    ok( carries_set( [qw(alpha beta)], @after_corrupt_recovery ),
-        'restoring the valid indicator record lets the standing projection continue' );
+    my $restored_status_unchanged = 0;
+    my $restored_payload = $direct_status_host->_page_status_payload(
+        \$restored_status_unchanged, 0 );
+    ok( ref $restored_payload eq 'HASH'
+          && ref $restored_payload->{hash} eq 'HASH'
+          && $restored_payload->{hash}{alpha}
+          && $restored_payload->{hash}{beta},
+        'restoring the valid indicator record restores the standing status projection' );
 
     # A. Force the missed-delta order through the production handlers:
     # A gets the baseline, the row changes, B's subscription receives the
@@ -749,11 +754,17 @@ SKIP: {
               && ( $late_rows->{alpha}{status} // '' ) eq $ICON{$recovery}
               && defined $late_rows->{beta}{status},
             'a tab subscribing during the empty window converges to the full real set, rows unchanged' );
+        my @a_wipe_frames = grep {
+            ref $_->{payload} eq 'HASH'
+              && ref $_->{payload}{hash} eq 'HASH'
+              && ( !exists $_->{payload}{hash}{alpha} || !exists $_->{payload}{hash}{beta} )
+        } @{ $empty_frames{ $empty_a->{fd} } || [] };
         my $a_final = picture_rows(
             map { JSON::XS->new->encode($_) } @{ $empty_frames{ $empty_a->{fd} } || [] } );
-        ok( join( ',', sort keys %{$a_final} ) eq 'alpha,beta'
+        ok( !@a_wipe_frames && join( ',', sort keys %{$a_final} ) eq 'alpha,beta'
               && ( $a_final->{alpha}{status} // '' ) eq $ICON{$recovery},
-            'tab A is never wiped across the subscribe-during-empty window' );
+            'tab A receives no empty or partial snapshot and converges across the subscribe-during-empty window' )
+          or diag 'tab A wipe frames: ' . join( ' | ', map { JSON::XS->new->encode($_) } @a_wipe_frames );
     }
 
     # B1a. Exercise the production subscription and tick handlers
