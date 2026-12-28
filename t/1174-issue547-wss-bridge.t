@@ -1,6 +1,19 @@
 use strict;
 use warnings;
 
+# Keep one final status marker registered before any product modules load, so
+# it runs after their END handlers. Input: Perl's final child status and this
+# test's last named stage. Output: failure-only teardown diagnostics on stderr.
+our $ISSUE547_FINAL_STAGE = 'test compilation';
+BEGIN {
+    END {
+        my $raw_status = $?;
+        if ($raw_status != 0) {
+            print STDERR "issue547 final END status [$raw_status] stage [$main::ISSUE547_FINAL_STAGE] errno [$!] error [$@]\n";
+        }
+    }
+}
+
 # Issue 547 pins: the HTTPS WebSocket bridge lives.
 #
 # The page derives wss: from an HTTPS page, but the
@@ -221,6 +234,63 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
     ok( $died, 'issue 547: port selection dies when the allocator never returns a port' );
     like( $exhaustion_error, qr/could not allocate a valid local port after 16 attempts/,
         'issue 547: port selection reports allocator exhaustion' );
+}
+{
+    is_deeply(
+        _issue547_ephemeral_port_range_from_output( 'linux', "32768\t60999\n" ),
+        { first => 32768, last => 60999 },
+        'issue 547: parses the Linux configured ephemeral port range'
+    );
+    is_deeply(
+        _issue547_ephemeral_port_range_from_output( 'darwin', "49152\n65535\n" ),
+        { first => 49152, last => 65535 },
+        'issue 547: parses the macOS configured ephemeral port range'
+    );
+    is_deeply(
+        _issue547_ephemeral_port_range_from_output(
+            'MSWin32',
+            "Protocol tcp Dynamic Port Range\nStart Port      : 49152\nNumber of Ports : 16384\n",
+        ),
+        { first => 49152, last => 65535 },
+        'issue 547: parses the Windows configured ephemeral port range'
+    );
+    my $bad_range = !eval {
+        _issue547_ephemeral_port_range_from_output( 'linux', "65530 61000\n" );
+        1;
+    };
+    ok( $bad_range, 'issue 547: rejects an invalid or reversed ephemeral range' );
+    my @checked;
+    my $candidate = _issue547_allocate_non_ephemeral_port(
+        { first => 32768, last => 60999 },
+        sub { push @checked, $_[0]; return $_[0] == 12000 },
+        12000,
+    );
+    is( $candidate, 12001,
+        'issue 547: allocator advances past a bind-confirmed occupied candidate below the ephemeral range' );
+    is_deeply( \@checked, [ 12000, 12001 ],
+        'issue 547: allocator checks every candidate instead of blindly retrying' );
+    my @reserved_checks;
+    my $reserved_candidate = _issue547_allocate_non_ephemeral_port(
+        { first => 32768, last => 60999 },
+        sub { push @reserved_checks, $_[0]; return 0 },
+        12000,
+        [12000],
+    );
+    is( $reserved_candidate, 12001,
+        'issue 547: allocator skips a port reserved by the other member of the pair' );
+    is_deeply( \@reserved_checks, [12001],
+        'issue 547: reserved candidates are not mistaken for bind-tested availability' );
+}
+{
+    my $days = 37;
+    my $seconds = $days * 86400;
+    my $generated_at = 1_801_654_338;
+    ok( _issue547_certificate_lifetime_matches(
+            $generated_at, $generated_at + $seconds, $days, 180 ),
+        'issue 547: certificate lifetime uses its own not-before and not-after, independent of test delay' );
+    ok( !_issue547_certificate_lifetime_matches(
+            $generated_at, $generated_at + $seconds - 181, $days, 180 ),
+        'issue 547: certificate lifetime rejects a pair outside the configured lifetime tolerance' );
 }
 {
     is(
@@ -882,7 +952,7 @@ sub _issue547_pick_free_port {
       if defined $is_occupied && ref $is_occupied ne 'CODE';
     my %reserved = map { $_ => 1 } @reserved;
     for ( 1 .. 16 ) {
-        my $port = $allocate_port->();
+        my $port = $allocate_port->( { reserved => \@reserved } );
         next
           if !defined $port || $port !~ /\A\d+\z/ || $port < 1 || $port > 65535;
         next if $reserved{$port};
@@ -912,6 +982,118 @@ sub _issue547_pick_free_port_pair {
           if !$is_occupied->($web_port) && !$is_occupied->($ws_port);
     }
     die "issue 547 could not allocate two unoccupied local ports after 16 attempts\n";
+}
+
+# _issue547_ephemeral_port_range_from_output($platform, $output)
+# Parses the operating system's configured outbound ephemeral TCP port range.
+# Input: platform name and native range output. Output: first and last ports,
+# or dies when the output is unsupported or invalid.
+sub _issue547_ephemeral_port_range_from_output {
+    my ( $platform, $output ) = @_;
+    die 'issue 547 ephemeral range platform is required'
+      if !defined $platform || $platform eq '';
+    die 'issue 547 ephemeral range output is required'
+      if !defined $output || $output eq '';
+    my ( $first, $last );
+    if ( $platform eq 'linux' ) {
+        ( $first, $last ) = $output =~ /\A\s*(\d+)\s+(\d+)\s*\z/;
+    }
+    elsif ( $platform eq 'darwin' ) {
+        my @values = $output =~ /^\s*(\d+)\s*$/mg;
+        ( $first, $last ) = @values if @values == 2;
+    }
+    elsif ( $platform eq 'MSWin32' ) {
+        my ( $start, $count ) = $output =~ /Start\s+Port\s*:\s*(\d+).*?Number\s+of\s+Ports\s*:\s*(\d+)/is;
+        ( $first, $last ) = ( $start, $start + $count - 1 )
+          if defined $start && defined $count && $count > 0;
+    }
+    else {
+        die "issue 547 does not support ephemeral range platform [$platform]\n";
+    }
+    die "issue 547 could not parse ephemeral TCP port range for [$platform]\n"
+      if !defined $first || !defined $last
+      || $first < 1024 || $first > 65535 || $last < $first || $last > 65535;
+    return { first => $first + 0, last => $last + 0 };
+}
+
+# _issue547_local_ephemeral_port_range()
+# Reads the configured ephemeral TCP port range on this host. Input: none.
+# Output: first and last ports, or dies with the native query failure.
+sub _issue547_local_ephemeral_port_range {
+    my ($output, $status);
+    if ( $^O eq 'linux' ) {
+        open my $fh, '<', '/proc/sys/net/ipv4/ip_local_port_range'
+          or die "issue 547 cannot read Linux ephemeral port range: $!\n";
+        $output = do { local $/; <$fh> };
+        close $fh or die "issue 547 cannot close Linux ephemeral port range: $!\n";
+    }
+    elsif ( $^O eq 'darwin' ) {
+        ( $output, my $stderr, $status ) = capture {
+            system 'sysctl', '-n', 'net.inet.ip.portrange.first', 'net.inet.ip.portrange.last';
+        };
+        die "issue 547 macOS ephemeral port range query failed (status $status): $stderr\n"
+          if $status != 0;
+    }
+    elsif ( $^O eq 'MSWin32' ) {
+        ( $output, my $stderr, $status ) = capture {
+            system 'netsh', 'int', 'ipv4', 'show', 'dynamicport', 'tcp';
+        };
+        die "issue 547 Windows ephemeral port range query failed (status $status): $stderr\n"
+          if $status != 0;
+    }
+    else {
+        die "issue 547 cannot query ephemeral port range on [$^O]\n";
+    }
+    return _issue547_ephemeral_port_range_from_output( $^O, $output );
+}
+
+# _issue547_allocate_non_ephemeral_port($range, $is_occupied, $start)
+# Finds a bind-checked non-privileged port below the host's ephemeral range.
+# Input: parsed range, occupancy callback, and optional first candidate.
+# Output: available candidate, or dies when the non-ephemeral range is full.
+sub _issue547_allocate_non_ephemeral_port {
+    my ( $range, $is_occupied, $start, $reserved ) = @_;
+    die 'issue 547 non-ephemeral allocator requires a range hash'
+      if ref $range ne 'HASH'
+      || !defined $range->{first} || !defined $range->{last}
+      || $range->{first} < 1024 || $range->{first} > 65535
+      || $range->{last} < $range->{first} || $range->{last} > 65535;
+    die 'issue 547 non-ephemeral allocator requires an occupancy callback'
+      if ref $is_occupied ne 'CODE';
+    $reserved = [] if !defined $reserved;
+    die 'issue 547 non-ephemeral allocator reserved ports must be an array reference'
+      if ref $reserved ne 'ARRAY';
+    my %reserved = map { $_ => 1 } @{$reserved};
+    my $minimum = 1024;
+    my $maximum = $range->{first} - 1;
+    die "issue 547 host ephemeral range leaves no non-privileged test ports\n"
+      if $maximum < $minimum;
+    my $count = $maximum - $minimum + 1;
+    $start = $minimum + ( $$ % $count ) if !defined $start;
+    die 'issue 547 non-ephemeral allocator start candidate is invalid'
+      if $start !~ /\A\d+\z/ || $start < $minimum || $start > $maximum;
+    for my $offset ( 0 .. $count - 1 ) {
+        my $candidate = $minimum + ( ( $start - $minimum + $offset ) % $count );
+        next if $reserved{$candidate};
+        return $candidate if !$is_occupied->($candidate);
+    }
+    die "issue 547 no bindable non-ephemeral TCP port is available below $range->{first}\n";
+}
+
+# _issue547_certificate_lifetime_matches($not_before, $not_after, $days, $tolerance)
+# Compares the generated certificate's own validity interval with its configured
+# lifetime, independent of the time spent starting or inspecting the service.
+# Input: Unix validity timestamps, positive lifetime days, and seconds of
+# permitted certificate timestamp rounding. Output: true when the interval
+# matches the configured duration within tolerance, otherwise false.
+sub _issue547_certificate_lifetime_matches {
+    my ( $not_before, $not_after, $days, $tolerance ) = @_;
+    return 0
+      if !defined $not_before || !defined $not_after
+      || $not_before !~ /\A\d+\z/ || $not_after !~ /\A\d+\z/
+      || !defined $days || $days !~ /\A\d+\z/ || $days < 1
+      || !defined $tolerance || $tolerance !~ /\A\d+\z/;
+    return abs( ( $not_after - $not_before ) - ( $days * 86400 ) ) <= $tolerance ? 1 : 0;
 }
 
 # _issue547_child_start_failure_diagnostic($death, $before, $after)
@@ -949,12 +1131,12 @@ sub _issue547_port_is_listening {
     return 0;
 }
 
-# _issue547_listener_ownership_diagnostic($port, $managed_pid)
-# Captures Linux listener and process-group ownership after a failed stop
-# predicate. Input: occupied TCP port and managed background pid. Output:
-# a diagnostic containing ss and ps results, or an explicit unavailable/error
+# _issue547_socket_ownership_diagnostic($port, $managed_pid)
+# Captures Linux TCP socket and process ownership after a failed bind or
+# listener predicate. Input: TCP port and managed background pid. Output: a
+# diagnostic containing ss and ps results, or an explicit unavailable/error
 # description when the native inspection tools cannot run.
-sub _issue547_listener_ownership_diagnostic {
+sub _issue547_socket_ownership_diagnostic {
     my ( $port, $managed_pid ) = @_;
     return "listener ownership inspection is Linux-only (platform $^O)"
       if $^O ne 'linux';
@@ -963,13 +1145,13 @@ sub _issue547_listener_ownership_diagnostic {
     return 'listener ownership inspection unavailable: ss or ps is missing'
       if !$ss || !$ps;
     my ( $ss_out, $ss_err, $ss_exit ) = capture {
-        system( $ss, '-H', '-ltnp', 'sport = :' . $port );
+        system( $ss, '-H', '-tanp', 'sport = :' . $port );
     };
     my @owner_pids = $ss_out =~ /\bpid=(\d+)/g;
     my %seen = map { $_ => 1 } grep { defined && /^\d+$/ } ( $managed_pid, @owner_pids );
     my $pid_list = join ',', sort { $a <=> $b } keys %seen;
     return "ss exit [$ss_exit] stdout [$ss_out] stderr [$ss_err]; "
-      . 'no listener or managed pid was reported for ps inspection'
+      . 'no TCP socket or managed pid was reported for ps inspection'
       if !length $pid_list;
     my ( $ps_out, $ps_err, $ps_exit ) = capture {
         system( $ps, '-o', 'pid=,ppid=,pgid=,args=', '-p', $pid_list );
@@ -3053,8 +3235,14 @@ sub _ac3_failure_names_certificate {
         ok( defined $expired_at && $expired_at < time(),
             "premise: $label, the dashboard pair standing is truly expired, read back from its own file" )
           or diag 'not_after ' . ( $expired_at // 'unread' ) . ', now ' . time();
+        my $ephemeral_range = _issue547_local_ephemeral_port_range();
         my ( $web_port, $ws_port ) = _issue547_pick_free_port_pair(
-            sub { Local::WebSocketProbe::free_port() }, $listening,
+            sub {
+                my ($options) = @_;
+                _issue547_allocate_non_ephemeral_port(
+                    $ephemeral_range, $listening, undef, $options->{reserved} );
+            },
+            $listening,
         );
         Local::WebSocketProbe::set_web_config( $config,
             { websocket_port => $ws_port, ssl_validity_days => 37 } );
@@ -3215,12 +3403,20 @@ sub _ac3_failure_names_certificate {
             "control: $label, the same background start on the valid pair and the same ports succeeds" )
           or diag $good_failure_diagnostic;
         diag "WSS listener owner immediately after failed start on port [$ws_port]: "
-          . _issue547_listener_ownership_diagnostic( $ws_port, $good_pid )
+          . _issue547_socket_ownership_diagnostic( $ws_port, $good_pid )
           if !$good_pid && $good_failure_diagnostic =~ /Address already in use/i;
         my ( $ws_sock, $ws_status ) =
           $good_pid ? _tls_handshake( $ws_port, 10 ) : ();
         like( $ws_status // '', qr{^HTTP/1\.1 101},
-            "control: $label, and its companion serves wss, judged on the wire" );
+            "control: $label, and its companion serves wss, judged on the wire" )
+          or do {
+            my $good_log_at_handshake = $slurp->($good_child_log) // '';
+            diag "WSS handshake failure on port [$ws_port], response ["
+              . ( $ws_status // 'no response' ) . "]; listener/process ownership: "
+              . _issue547_socket_ownership_diagnostic( $ws_port, $good_pid );
+            diag _issue547_child_start_failure_diagnostic(
+                $good_death, $good_log_before, $good_log_at_handshake );
+          };
         close $ws_sock if $ws_sock;
         my $web_tls = $good_pid ? IO::Socket::SSL->new(
             PeerAddr => '127.0.0.1', PeerPort => $web_port,
@@ -3254,10 +3450,10 @@ sub _ac3_failure_names_certificate {
             diag "stop death [$stop_death]; managed pid [$managed_pid_text] state ["
               . $managed_pid_state . "]; web port [$web_port] occupied [$web_listener_remains]; websocket port [$ws_port] occupied [$ws_listener_remains]";
             diag "web listener owner: "
-              . _issue547_listener_ownership_diagnostic( $web_port, $good_pid )
+              . _issue547_socket_ownership_diagnostic( $web_port, $good_pid )
               if $web_listener_remains;
             diag "websocket listener owner: "
-              . _issue547_listener_ownership_diagnostic( $ws_port, $good_pid )
+              . _issue547_socket_ownership_diagnostic( $ws_port, $good_pid )
               if $ws_listener_remains;
           };
 
@@ -3312,27 +3508,42 @@ sub _ac3_failure_names_certificate {
         };
         my $legacy_death = $@ // '';
         my $legacy_log_after = $slurp->($legacy_child_log) // '';
+        my $legacy_failure_diagnostic = _issue547_child_start_failure_diagnostic(
+            $legacy_death, $legacy_log_before, $legacy_log_after );
         _issue547_progress("$label: legacy-pair regeneration start returned");
         ok( $legacy_pid,
             "issue 547: $label, the background start over the legacy mismatched pair succeeds, as the foreground does" )
-          or diag _issue547_child_start_failure_diagnostic(
-            $legacy_death, $legacy_log_before, $legacy_log_after );
+          or diag $legacy_failure_diagnostic;
+        diag "WSS listener owner immediately after failed legacy start on port [$ws_port]: "
+          . _issue547_socket_ownership_diagnostic( $ws_port, $legacy_pid )
+          if !$legacy_pid && $legacy_failure_diagnostic =~ /Address already in use/i;
         my $regenerated_proved = eval {
             Developer::Dashboard::WebSocket::_prove_ssl_pair( $cert_file, $key_file );
             1;
         };
+        my $regenerated_from = $not_before->($cert_file);
         my $regenerated_until = $not_after->($cert_file);
         ok( $slurp->($cert_file) ne $legacy_bytes && $regenerated_proved,
             "issue 547: $label, and the pair standing is a regenerated one that proves whole" )
           or diag 'proof death [' . ( $@ // '' ) . ']';
-        ok( defined $regenerated_until
-              && abs( $regenerated_until - ( time() + 37 * 86400 ) ) < 180,
+        ok( _issue547_certificate_lifetime_matches(
+                $regenerated_from, $regenerated_until, 37, 180 ),
             "issue 547: $label, background regeneration honours the configured 37-day certificate lifetime" )
-          or diag 'not_after ' . ( $regenerated_until // 'unread' ) . ', expected near ' . ( time() + 37 * 86400 );
-        ok( $legacy_pid && $listening->($web_port) && $listening->($ws_port),
+          or diag 'not_before ' . ( $regenerated_from // 'unread' ) . ', not_after '
+          . ( $regenerated_until // 'unread' ) . ', expected interval near ' . ( 37 * 86400 );
+        my $legacy_web_listening = $listening->($web_port);
+        my $legacy_ws_listening  = $listening->($ws_port);
+        ok( $legacy_pid && $legacy_web_listening && $legacy_ws_listening,
             "issue 547: $label, with both ports listening behind it" )
-          or diag _issue547_child_start_failure_diagnostic(
-            $legacy_death, $legacy_log_before, $legacy_log_after );
+          or do {
+            diag "legacy background listener state: web port [$web_port] listening [$legacy_web_listening], WSS port [$ws_port] listening [$legacy_ws_listening]";
+            diag _issue547_child_start_failure_diagnostic(
+                $legacy_death, $legacy_log_before, $legacy_log_after );
+            diag "legacy web listener/process ownership: "
+              . _issue547_socket_ownership_diagnostic( $web_port, $legacy_pid );
+            diag "legacy WSS listener/process ownership: "
+              . _issue547_socket_ownership_diagnostic( $ws_port, $legacy_pid );
+          };
         my $legacy_stopped = $legacy_pid ? eval { $manager->stop_web; 1 } : 0;
         my $legacy_stop_death = $legacy_pid ? ($@ // '') : 'no serve stood to stop';
         $deadline = Time::HiRes::time() + 30;
@@ -3387,8 +3598,10 @@ sub _ac3_failure_names_certificate {
 # inside END meets an interpreter already coming down and
 # its failure is swallowed either way. Here a stop that
 # dies or hangs reds this file by name.
+$ISSUE547_FINAL_STAGE = 'before final collector and server teardown';
 $collector_runner->stop_loop('ws.issue547') if $collector_runner;
 for my $s (@servers) { $s->stop }
+$ISSUE547_FINAL_STAGE = 'after final collector and server teardown';
 
 # _issue547_should_skip_workflow_contract($has_git, $workflow_present)
 # Decides whether the repository-only workflow contract assertions should
@@ -3401,6 +3614,7 @@ sub _issue547_should_skip_workflow_contract {
 }
 
 done_testing();
+$ISSUE547_FINAL_STAGE = 'after done_testing';
 
 __END__
 
