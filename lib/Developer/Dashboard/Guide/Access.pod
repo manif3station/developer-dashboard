@@ -167,6 +167,14 @@ account it can judge and reports a non-zero error if storage could not be
 judged or updated; restore the affected storage and rerun the command in
 the same layer context.
 
+Deployment compatibility. Epoch revocation is enforced only by server
+processes that check the account epoch. Drain every pre-epoch HTTP and
+WebSocket process sharing these account and session roots before relying on
+session revocation; older binaries do not read the epoch and cannot enforce
+it. Before rolling back to a pre-epoch build, stop the epoch-aware readers
+and isolate or clear retained session files across all affected layers
+before starting the older build.
+
 Logging out through the Logout link, C</logout>, ends only the session
 presented by that request and keeps the helper account. Other sessions for
 the same username remain valid. A refused session deletion is reported as

@@ -826,6 +826,68 @@ my $WS_BOUND    = 10;
     }
     is( $revoke_lock_roots[0], $home_users,
         'bulk revocation preserves the supplied home-end root before deduplicating account copies' );
+
+    my $shared_user_file = File::Spec->catfile( $project_users, 'shared_lock_user.json' );
+    wfile( $shared_user_file,
+        $JSON->encode( { username => 'shared_lock_user', session_epoch => 'shared-lock-epoch' } ) );
+    my $project_only_auth = bless {
+        paths => bless( { roots => [$project_users] }, 'Local::Issue573::AliasPathRegistry' ),
+    }, 'Developer::Dashboard::Auth';
+    my $layered_auth = bless {
+        paths => bless( { roots => [ $project_users, $home_users ] }, 'Local::Issue573::AliasPathRegistry' ),
+    }, 'Developer::Dashboard::Auth';
+    my ( @project_lock_roots, @layered_lock_roots );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Auth::_try_account_lock = sub {
+            push @project_lock_roots, $_[1];
+            return 'lock-held';
+        };
+        $project_only_auth->_account_write_locks( [$shared_user_file] );
+    }
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Auth::_try_account_lock = sub {
+            push @layered_lock_roots, $_[1];
+            return 'lock-held';
+        };
+        $layered_auth->_account_write_locks( [$shared_user_file] );
+    }
+    ok( ( grep { $_ eq $project_users } @project_lock_roots )
+          && ( grep { $_ eq $project_users } @layered_lock_roots ),
+        'every writer of one physical account copy takes that copy layer lock across root-chain shapes' )
+      or diag( 'project-only locks: ' . join( ', ', @project_lock_roots )
+          . '; layered locks: ' . join( ', ', @layered_lock_roots ) );
+
+    my @backfill_lock_roots;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Auth::_account_lock = sub {
+            push @backfill_lock_roots, $_[1];
+            return 'lock-held';
+        };
+        local *Developer::Dashboard::Auth::_record_still_stands = sub { return 1 };
+        local *Developer::Dashboard::Auth::_store_user_record = sub { return $_[1] };
+        $layered_auth->_ensure_session_epoch(
+            { username => 'shared_lock_user', session_epoch => undef }, $shared_user_file );
+    }
+    ok( ( grep { $_ eq $project_users } @backfill_lock_roots ),
+        'login epoch backfill takes the owning layer lock for its physical account copy' )
+      or diag( 'login backfill locks: ' . join( ', ', @backfill_lock_roots ) );
+
+    my @revoke_owner_lock_roots;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Auth::_account_lock = sub {
+            push @revoke_owner_lock_roots, $_[1];
+            return 'lock-held';
+        };
+        local *Developer::Dashboard::Auth::_store_user_record = sub { return 1 };
+        $layered_auth->revoke_sessions('shared_lock_user');
+    }
+    ok( ( grep { $_ eq $project_users } @revoke_owner_lock_roots ),
+        'session revocation takes the owning layer lock for its physical account copy' )
+      or diag( 'revoke locks: ' . join( ', ', @revoke_owner_lock_roots ) );
 }
 
 {
@@ -2109,13 +2171,10 @@ sub run_d2_cmd {
 }
 {
     # --- (15) Logout over an unreadable record ------------------
-    # The cell 10 disjunction, one seat earlier: the record
-    # cannot even be opened. Fail closed for authorisation,
-    # but logout must be loud, or the cookie dead once the
-    # record is readable again - never a clean 302 beside a
-    # session that works again. Delete-by-id and rethrowing
-    # the storage error each pass one half; the pin prescribes
-    # neither.
+    # When the record cannot be read, logout cannot prove that the
+    # presented cookie belongs to this peer. It must refuse loudly
+    # and leave the unreadable record alone, so a cookie stolen from
+    # another address cannot end that peer's live session.
     my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
     $rt->{auth}->add_user( username => 'unr_victim', password => 'unr-victim-12345', role => 'helper' );
     $rt->{auth}->add_user( username => 'unr_stand',  password => 'unr-stand-123456', role => 'helper' );
@@ -2135,7 +2194,12 @@ sub run_d2_cmd {
     my $bits_before = $SEAM_BIT_573{$victim_file};
     my ( $lo_code, $lo_body ) = ( 0, '' );
     my $lo_ok = eval {
-        ( $lo_code, $lo_body ) = request( $rt, path => '/logout', cookie => $victim_cookie );
+        ( $lo_code, $lo_body ) = request(
+            $rt,
+            path       => '/logout',
+            cookie     => $victim_cookie,
+            remote_addr => '203.0.113.99',
+        );
         1;
     };
     my $lo_crash = $@ || '';
@@ -2145,8 +2209,8 @@ sub run_d2_cmd {
     my $loud = $bit_in_run && ( !$lo_ok
       || $lo_code >= 500
       || ( $lo_code != 302 && $lo_body =~ /fail|unable|error|could not/i ) );
-    ok( $after_code == 401 || $loud,
-        '(15) logout over an unreadable record is loud, or the cookie is dead once readable again' )
+    ok( $loud && $after_code == 200,
+        '(15) logout refuses an unreadable record from a different address and leaves its live session intact' )
       or diag("logout $lo_code body [$lo_body] crash [$lo_crash] bit=$bit_in_run, session after: $after_code $after_crash");
     is( ordinary( $rt, $stand_cookie ), 200,
         '(15) guard: the stander stands through the unreadable logout' );
@@ -3334,7 +3398,21 @@ my $strict_error = '';
 eval { $paths->runtime_layers( strict => 1, fresh => 1 ); 1 }
   or $strict_error = $@ || 'strict scan failed without an error';
 my @tolerant = $paths->runtime_layers(fresh => 1);
-my $present = grep { File::Spec->canonpath($_) eq File::Spec->canonpath($ENV{DD573_STAT_TARGET}) } @tolerant;
+my $resolved_identity = sub {
+    my ($path) = @_;
+    return if !defined $path;
+    my $parent = Cwd::abs_path( File::Basename::dirname($path) );
+    my $identity = defined $parent
+      ? File::Spec->catdir( $parent, File::Basename::basename($path) )
+      : File::Spec->canonpath($path);
+    $identity = lc $identity if $^O eq 'MSWin32';
+    return File::Spec->canonpath($identity);
+};
+my $target_identity = $resolved_identity->( $ENV{DD573_STAT_TARGET} );
+my $present = grep {
+    my $identity = $resolved_identity->($_);
+    defined $identity && defined $target_identity && $identity eq $target_identity
+} @tolerant;
 print "STRICT_DIED=" . ( $strict_error =~ /Unable to judge the runtime layer/ ? 1 : 0 ) . "\n";
 print "TOLERANT_OMITTED=" . ( $present ? 0 : 1 ) . "\n";
 PERL
@@ -4509,12 +4587,17 @@ sub lan_ip {
     local $/;
     my $access_pod = <$access_fh>;
     close $access_fh or die "Unable to close $access_path: $!";
+    $access_pod =~ s/\s+/ /g;
 
     ok( $access_pod =~ /d2 auth revoke-sessions/ && $access_pod =~ /d2 auth list-sessions/,
         'Access guide documents the session listing and explicit revocation commands' );
     ok( $access_pod =~ /Rotating a helper password.{0,250}earlier sessions stop\s+working/is
           && $access_pod =~ /Logging out.{0,200}only the session\s+presented/is,
         'Access guide documents rotation revocation and presented-session logout' );
+    ok( $access_pod =~ /Drain every pre-epoch HTTP and WebSocket process sharing these account and session roots/
+          && $access_pod =~ /older binaries do not read the epoch and cannot enforce it/
+          && $access_pod =~ /isolate or clear retained session files across all affected layers/,
+        'Access guide documents the mixed-version and rollback limits' );
     ok( index( $access_pod, 'Neither rotation nor C<d2 auth remove-user> revokes' ) < 0
           && index( $access_pod, 'There is no in-product command that lists' ) < 0,
         'Access guide no longer states the removed revocation defect' );
@@ -4534,6 +4617,12 @@ for my $public_doc (
           && $content =~ /Rotating the helper password or removing the account invalidates its issued sessions\./
           && index( $content, 'Logging out removes both the helper session and that helper account.' ) < 0,
         "$name documents revocation and presented-session logout" );
+    if ( $name eq 'module POD' ) {
+        ok( $content =~ /Drain every pre-epoch HTTP and WebSocket process sharing these account and session roots/
+              && $content =~ /older binaries do not read the epoch and cannot enforce it/
+              && $content =~ /isolate or clear retained session files across all affected layers/,
+            'module POD documents the mixed-version and rollback limits' );
+    }
 }
 
 SKIP: {
@@ -4547,6 +4636,9 @@ SKIP: {
     $content =~ s/\s+/ /g;
     ok( $content =~ /Logging out ends only the presented session and keeps the helper account\./
           && $content =~ /Rotating the helper password or removing the account invalidates its issued sessions\./
+          && $content =~ /Drain every pre-epoch HTTP and WebSocket process sharing these account and session roots/
+          && $content =~ /older binaries do not read the epoch and cannot enforce it/
+          && $content =~ /isolate or clear retained session files across all affected layers/
           && index( $content, 'Logging out removes both the helper session and that helper account.' ) < 0,
         'README documents revocation and presented-session logout' );
 }

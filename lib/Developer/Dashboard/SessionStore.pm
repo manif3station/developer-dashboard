@@ -364,26 +364,29 @@ sub delete_unreadable_presented {
     return 0 if !defined $session_id || $session_id eq '';
     return 0 if !grep { ( _path_judgement($_) )[0] ne 'absent' } $self->_session_file_candidates($session_id);
     my $record = eval { $self->get($session_id) };
-    if ( !$@ && ref($record) eq 'HASH' ) {
-        # Issue 573: readable on this second look is not nothing to do.
-        # A transient first read made from_cookie answer no session, and
-        # leaving the now-readable record logged out clean beside a live
-        # token. The one record another address must not end is a live
-        # one bound elsewhere; everything else presented here - matching,
-        # unbound or expired - is ended.
-        # Live is from_cookie's own judgement, the same boundary: an
-        # expiry it calls dead is dead here, a malformed one epoch 0,
-        # and a shape-valid but out-of-range one dead likewise - the
-        # parser's fail-closed nought covers it since issue 573, and
-        # the eval stands so no parser death can ever leave the
-        # logout fallback over a record it exists to end.
-        my $expiry = eval { _iso8601_to_epoch( $record->{expires_at}, on_error => 'zero' ) };
-        $expiry = 0 if $@ || !defined $expiry;
-        return 0
-          if $expiry > time
-          && defined $record->{remote_addr} && $record->{remote_addr} ne ''
-          && ( !defined $args{remote_addr} || $record->{remote_addr} ne $args{remote_addr} );
+    my $read_error = $@;
+    die "Unable to verify the presented session binding; logout refused\n"
+      if $read_error;
+    if ( ref($record) ne 'HASH' ) {
+        my $still_stands = grep { ( _path_judgement($_) )[0] ne 'absent' }
+          $self->_session_file_candidates($session_id);
+        return 0 if !$still_stands;
+        die "Unable to verify the presented session binding; logout refused\n";
     }
+    # Issue 573: readable on this second look is not nothing to do.
+    # A transient first read made from_cookie answer no session, and
+    # leaving the now-readable record logged out clean beside a live
+    # token. The one record another address must not end is a live
+    # one bound elsewhere; everything else presented here - matching,
+    # unbound or expired - is ended. Live is from_cookie's own judgement,
+    # the same boundary: an expiry it calls dead is dead here, a malformed
+    # one epoch 0, and a shape-valid but out-of-range one dead likewise.
+    my $expiry = eval { _iso8601_to_epoch( $record->{expires_at}, on_error => 'zero' ) };
+    $expiry = 0 if $@ || !defined $expiry;
+    return 0
+      if $expiry > time
+      && defined $record->{remote_addr} && $record->{remote_addr} ne ''
+      && ( !defined $args{remote_addr} || $record->{remote_addr} ne $args{remote_addr} );
     $self->delete($session_id);
     return 1;
 }

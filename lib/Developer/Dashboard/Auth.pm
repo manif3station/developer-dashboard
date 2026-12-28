@@ -304,16 +304,18 @@ sub verify_user {
 # password and epoch, home another - both reporting success, and
 # a revoke could overwrite a rotation with the old password
 # fields. Per-copy re-reads cannot prevent that; multi-file
-# writes need serialisation. The lock stands in the auth
-# directory of the last, home-end, visible root, so home-only,
-# any project over that home and overlay contexts hold the same
-# lock, and a looped users directory does not block it. Derivations
-# stand outside; judgement and every rename or unlink inside.
+# writes need serialisation. The lock set includes the home-end
+# root and each layer that owns a standing account copy. Every
+# writer that can touch one physical copy takes that copy layer's
+# lock, so different root-chain shapes still meet at the same
+# lock. Roots are deduplicated by lock-file identity and acquired
+# in canonical order, so overlapping chains cannot deadlock.
+# Derivations stand outside; judgement and every rename or unlink
+# inside.
 # Readers never take it, so a session check mid-rotation can see
 # the effective copy new and a deeper one old transiently, never
-# a split at completion. Chains whose last root differs are not
-# serialised against each other. The stable lock file is never
-# renamed or unlinked, the standing house shape.
+# a split at completion. The stable lock file is never renamed or
+# unlinked, the standing house shape.
 # Input: last visible users root, or none to discover strict.
 # Output: lexical lock handle, released on close or scope exit.
 sub _account_lock {
@@ -321,6 +323,26 @@ sub _account_lock {
     my $lock = $self->_try_account_lock($users_root);
     die $lock->{message} if ref $lock eq 'HASH';
     return $lock;
+}
+
+# _account_locks_for_roots($roots)
+# Acquires account locks in a stable order for all supplied layer roots. A
+# physical account file is always protected by the lock beside its owning
+# users root, so different root-chain shapes still share that lock.
+# Input: array reference of users-root paths; duplicates and aliases allowed.
+# Output: array reference of lexical lock handles, released when it goes out
+#         of scope; dies before callers write if any required lock is refused.
+sub _account_locks_for_roots {
+    my ( $self, $roots ) = @_;
+    my %seen;
+    my @unique = grep {
+        defined $_ && !$seen{ _account_lock_identity($_) }++
+    } @{$roots};
+    @unique = sort {
+        _account_lock_identity($a) cmp _account_lock_identity($b)
+    } @unique;
+    my @locks = map { $self->_account_lock($_) } @unique;
+    return \@locks;
 }
 
 # _try_account_lock($users_root)
@@ -386,36 +408,17 @@ sub _try_account_lock {
 }
 
 # _account_write_locks($candidates, new_file => $coderef)
-# The locks an add, rotation or removal writes under (issue
-# 573). The home-end lock first, blocking, exactly as always:
-# where it stands, nothing below changes, the copies judged
-# inside it and a name that is not a regular file still the
-# caller's to attempt in place. Only where that open is refused
-# EACCES, EPERM or EROFS, or the home auth directory never stood
-# and its creation is refused the same way, may the write
-# degrade - loudly, a warning naming the home-end seat that
-# could not be taken, never a silent fallback - and only where
-# every copy can be judged and no copy stands in the refused
-# layer: a read-only home then bricks no project-only account,
-# while a layered account, an unjudgeable copy, a flock failure
-# or any other errno rethrows the original lock error before
-# anything is changed, never a project copy alone certified
-# whole. Degraded, each standing layer's own .accounts.lock -
-# the seat the bulk fallback already takes - is held together,
-# sorted by canonical path so two degraded writers can never
-# deadlock, and the copies are judged again inside: a standing
-# set that moved dies loud with nothing changed. A genuinely
-# new account locks its write layer where that is not the
-# refused one; an unknown removal takes no lock and the caller
-# dies unknown. Bulk revoke, a named revoke and the login
-# writes take no seat here and stay strict.
-# HONEST LIMITS, named: degraded writers serialise against each
-# other and against the bulk per-copy fallback, which holds the
-# same layer lock, but not against a holder of the home lock
-# itself - another user the home end still admits, or a
-# permissions change mid-write - and a login backfill beside a
-# refused home lock still fails strict, warned, as it always
-# did.
+# The locks an add, rotation or removal writes under (issue 573).
+# It judges the candidates, then takes the home-end lock and each
+# standing copy's owning-layer lock, deduplicated and sorted by
+# physical lock identity. A new account also locks its write layer.
+# It judges every copy again while those locks stand before any
+# write. Only a refused home lock may degrade, and only when no
+# standing copy or new write target is in that home layer; every
+# copy-layer lock must still succeed. That path warns explicitly.
+# Any other lock failure, an indeterminate copy, or a changed copy
+# set dies before writing. Bulk revoke and login backfill take the
+# same owning-layer lock for every file they rewrite.
 # Input: candidate record paths in lookup order, and for an add
 #        a coderef naming the write file of a new account.
 # Output: lock handles, the deduplicated copies, their
@@ -435,53 +438,55 @@ sub _account_write_locks {
     # its later spelling. The lock must stay at the same home-end seat.
     my @roots = $self->{paths}->users_roots( read_only => 1 );
     my $home_root = @roots ? $roots[-1] : dirname( $candidates->[-1] );
-    my $home_root_identity = _account_path_identity($home_root);
-    my $home_lock = $self->_try_account_lock($home_root);
-    if ( ref $home_lock ne 'HASH' ) {
-        return ( [ defined $home_lock ? $home_lock : () ], \@copies,
-            [ map { [ _path_judgement($_) ] } @copies ], undef );
-    }
-    die $home_lock->{message} if !$home_lock->{refused};
+    my $home_lock_identity = _account_lock_identity($home_root);
     my @judgements = map { [ _path_judgement($_) ] } @copies;
-    die $home_lock->{message}
-      if grep { $_->[0] eq 'indeterminate' } @judgements;
     my @standing = map { $copies[$_] }
       grep { $judgements[$_][0] eq 'present' } 0 .. $#copies;
-    die $home_lock->{message}
-      if grep {
-        _account_path_identity( dirname($_) ) eq $home_root_identity
-      } @standing;
     my $new_file;
-    my @lock_roots;
-    if (@standing) {
-        my %seen_root;
-        my @unique_roots;
-        for my $root ( map { dirname($_) } @standing ) {
-            my $identity = _account_path_identity($root);
-            next if $seen_root{$identity}++;
-            push @unique_roots, $root;
-        }
-        @lock_roots = sort {
-            _account_path_identity($a) cmp _account_path_identity($b)
-        } @unique_roots;
-    }
-    elsif ( $args{new_file} ) {
+    if ( !@standing && $args{new_file} ) {
         $new_file = $args{new_file}->();
-        die $home_lock->{message}
-          if _account_path_identity( dirname($new_file) ) eq $home_root_identity;
-        @lock_roots = ( dirname($new_file) );
     }
-    else {
-        return ( [], \@copies, \@judgements, undef );
+    my @lock_roots = ( $home_root, map { dirname($_) } @standing );
+    push @lock_roots, dirname($new_file) if defined $new_file;
+    my %seen_root;
+    @lock_roots = grep {
+        !$seen_root{ _account_lock_identity($_) }++
+    } @lock_roots;
+    @lock_roots = sort {
+        _account_lock_identity($a) cmp _account_lock_identity($b)
+    } @lock_roots;
+    my ( @locks, $home_lock );
+    for my $root (@lock_roots) {
+        my $identity = _account_lock_identity($root);
+        my $lock = $self->_try_account_lock($root);
+        if ( ref $lock eq 'HASH' ) {
+            if ( $identity eq $home_lock_identity && $lock->{refused} ) {
+                $home_lock = $lock;
+                next;
+            }
+            die $lock->{message};
+        }
+        push @locks, $lock if defined $lock;
     }
-    my @locks  = map { $self->_account_lock($_) } @lock_roots;
+    if ($home_lock) {
+        my $home_has_copy = grep {
+            _account_lock_identity( dirname($_) ) eq $home_lock_identity
+        } @standing;
+        my $new_file_in_home = defined $new_file
+          && _account_lock_identity( dirname($new_file) ) eq $home_lock_identity;
+        die $home_lock->{message} if $home_has_copy || $new_file_in_home;
+        return ( [], \@copies, \@judgements, undef )
+          if !@standing && !defined $new_file;
+    }
     my @inside = map { [ _path_judgement($_) ] } @copies;
     die "the account copies changed while the degraded account locks were taken, so nothing was changed\n"
       if grep { $inside[$_][0] ne $judgements[$_][0] } 0 .. $#copies;
-    my $reason = $home_lock->{message};
-    chomp $reason;
-    warn "Auth: the home-end account lock in " . dirname($home_root) . " could not be taken ($reason); "
-      . "writing under the standing layers' own .accounts.lock instead\n";
+    if ($home_lock) {
+        my $reason = $home_lock->{message};
+        chomp $reason;
+        warn "Auth: the home-end account lock in " . dirname($home_root) . " could not be taken ($reason); "
+          . "writing under the standing layers' own .accounts.lock instead\n";
+    }
     return ( \@locks, \@copies, \@inside, $new_file );
 }
 
@@ -505,6 +510,18 @@ sub _account_path_identity {
     }
     my $identity = _path_identity( $ancestor, empty_fallback => 1 );
     return File::Spec->canonpath( File::Spec->catfile( $identity, @tail, $entry ) );
+}
+
+# _account_lock_identity($users_root)
+# Resolves the lock-file path identity so symlinked users roots deduplicate to
+# the same physical `.accounts.lock` before locks are acquired.
+# Input: users-root path string.
+# Output: canonical identity string for the root's account lock file.
+sub _account_lock_identity {
+    my ($users_root) = @_;
+    return _account_path_identity(
+        File::Spec->catfile( $users_root, '.accounts.lock' )
+    );
 }
 
 # _record_named_by_file($record, $file)
@@ -966,7 +983,10 @@ sub _ensure_session_epoch {
         updated_at => _now_iso8601( tz => "utc" ) };
     my $stale = 0;
     my $stored = eval {
-        my $account_lock = $self->_account_lock;
+        my @roots = $self->{paths}->users_roots( read_only => 1 );
+        my @lock_roots = ( dirname($file) );
+        push @lock_roots, $roots[-1] if @roots;
+        my $account_locks = $self->_account_locks_for_roots( \@lock_roots );
         _record_still_stands( $user, $file )
           ? $self->_store_user_record( $record, $file )
           : do { $stale = 1; undef };
@@ -1048,41 +1068,57 @@ sub revoke_sessions {
         next if $seen_candidate{ _account_path_identity($candidate) }++;
         push @candidates, $candidate;
     }
-    # Issue 573, Ryan's lock fallback: the one lock stands at the
-    # home end, so a home auth directory storage cannot judge or
-    # open used to abandon every reachable account in --all at the
-    # lock, before a copy was attempted. In the bulk seat alone a
-    # home lock that cannot be taken is a collected failure - the
-    # command stays loud and non-zero, nothing behind the broken
-    # home certified - and each reachable copy is then attempted
-    # under a lock in its own layer, a copy whose own lock will not
-    # stand skipped and named, never a false cut. A named revoke
-    # takes the home lock or dies, strict as always.
+    # Issue 573: every existing copy is guarded by its owning-layer
+    # lock, together with the home-end lock, in canonical order. A
+    # named revoke is strict if any required lock cannot be taken.
+    # Bulk revoke records a lock-set failure, then attempts each
+    # reachable copy under its own layer lock so one refused layer
+    # cannot silently certify the rest as a complete cut.
     my $lock_fallback = 0;
-    my $account_lock;
+    my $account_locks;
+    my @initial_judgements = map { [ _path_judgement($_) ] } @candidates;
+    for my $index ( 0 .. $#candidates ) {
+        my ( $state, $error ) = @{ $initial_judgements[$index] };
+        push @failures, "the account record in $candidates[$index] could not be judged ($error), so that copy was not cut"
+          if $state eq 'indeterminate';
+        push @files, $candidates[$index] if $state eq 'present';
+    }
+    my @lock_roots = ( defined $home_lock_root ? ($home_lock_root) : (), map { dirname($_) } @files );
     if (@candidates) {
-        if ( $args{roots} ) {
-            $account_lock = eval { $self->_account_lock($home_lock_root) };
-            if ( !$account_lock ) {
-                my $error = $@ || 'unknown lock failure';
-                chomp $error;
+        $account_locks = eval { $self->_account_locks_for_roots( \@lock_roots ) };
+        if ( !$account_locks ) {
+            my $error = $@ || 'unknown lock failure';
+            chomp $error;
+            if ( $args{roots} ) {
                 $lock_fallback = 1;
                 push @failures,
-                  "the home-end account lock could not be taken ($error), so reachable copies were attempted per copy and nothing behind the broken home end is certified cut";
+                  "the account lock set could not be taken ($error), so reachable copies were attempted per copy and nothing behind the refused layer is certified cut";
+            }
+            else {
+                die "$error\n";
             }
         }
-        else {
-            $account_lock = $self->_account_lock($home_lock_root);
-        }
     }
-    for my $file (@candidates) {
-        my ( $state, $error ) = _path_judgement($file);
-        # A copy storage cannot judge is a failure of this command, never
-        # a copy a file test dropped from the list (issue 573): its epoch
-        # stands uncut, and exit 0 would certify a revoke that never saw it.
-        push @failures, "the account record in $file could not be judged ($error), so that copy was not cut"
-          if $state eq 'indeterminate';
-        push @files, $file if $state eq 'present';
+    if ( !$lock_fallback ) {
+        my @inside_judgements = map { [ _path_judgement($_) ] } @candidates;
+        my @inside_files;
+        for my $index ( 0 .. $#candidates ) {
+            my ( $before_state ) = @{ $initial_judgements[$index] };
+            my ( $inside_state, $inside_error ) = @{ $inside_judgements[$index] };
+            if ( $inside_state ne $before_state ) {
+                push @failures,
+                  "the account record in $candidates[$index] changed while its locks were taken, so that copy was not cut";
+                next;
+            }
+            if ( $inside_state eq 'indeterminate' ) {
+                push @failures,
+                  "the account record in $candidates[$index] could not be judged ($inside_error), so that copy was not cut"
+                  if $before_state ne 'indeterminate';
+                next;
+            }
+            push @inside_files, $candidates[$index] if $inside_state eq 'present';
+        }
+        @files = @inside_files;
     }
     die "Unknown user $username: no helper account stands to revoke sessions for\n"
       if !@files && !@failures;
@@ -1097,6 +1133,12 @@ sub revoke_sessions {
                   "the account record in $file was not cut: its own layer lock could not be taken ($error)";
                 next;
             }
+        }
+        my ( $copy_state, $copy_error ) = _path_judgement($file);
+        if ( $copy_state ne 'present' ) {
+            push @failures,
+              "the account record in $file changed before it could be cut ($copy_error)";
+            next;
         }
         my $ok = eval {
             open my $fh, '<:raw', $file or die "Unable to read $file: $!\n";

@@ -1084,6 +1084,13 @@ could not be judged or updated; restore the affected storage and rerun the
 revoke in the same layer context. To revoke a username literally named
 C<help>, use C<d2 auth revoke-sessions -- help>.
 
+Session-epoch revocation is enforced only by server processes that check the
+account epoch. Drain every pre-epoch HTTP and WebSocket process sharing these
+account and session roots before relying on session revocation; older binaries
+do not read the epoch and cannot enforce it. Before rolling back to a pre-epoch
+build, stop the epoch-aware readers and isolate or clear retained session files
+across all affected layers before starting the older build.
+
 Remove a helper login user:
 
   d2 auth remove-user helper
