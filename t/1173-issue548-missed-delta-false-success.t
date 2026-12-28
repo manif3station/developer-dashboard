@@ -538,7 +538,7 @@ sub save_visible_collectors {
     return;
 }
 SKIP: {
-    skip 'server did not start', 62 if !$started;
+    skip 'server did not start', 80 if !$started;
 
     my ($a) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $a, 'ws:collectors' );

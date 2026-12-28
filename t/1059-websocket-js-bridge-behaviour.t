@@ -70,7 +70,31 @@ my $runner = Developer::Dashboard::CollectorRunner->new(
 # outlives its temporary home and loads the box the proofs are
 # timed on (Peter's sweep of the AMD64 leg, 9 Dec 2026).
 my @started_loops;
-END { for my $name (@started_loops) { eval { $runner->stop_loop($name) } } }
+# stop_fixture_loops($runner, $names)
+# Stops every collector loop this test started and reports the
+# loops still running after the stop attempts. Cleanup errors are
+# retained and reported after every fixture loop has been tried.
+# Input: CollectorRunner object and an array reference of names.
+# Output: list of running loop records that remain after cleanup.
+sub stop_fixture_loops {
+    my ( $loop_runner, $loop_names ) = @_;
+    my @errors;
+    for my $name ( @{$loop_names} ) {
+        my $stopped = eval { $loop_runner->stop_loop($name); 1 };
+        if ( !$stopped ) {
+            my $error = $@ || "unknown stop error for $name";
+            chomp $error;
+            push @errors, $error;
+        }
+    }
+    @{$loop_names} = ();
+    die join "\n", @errors if @errors;
+    return $loop_runner->running_loops();
+}
+
+END {
+    stop_fixture_loops( $runner, \@started_loops ) if @started_loops;
+}
 
 my @jobs;
 for my $name (qw(flowA flowB pulse)) {
@@ -320,6 +344,10 @@ NODE
 }
 
 $server->stop if $server && $started;
+
+my @remaining_fixture_loops = stop_fixture_loops( $runner, \@started_loops );
+is( scalar @remaining_fixture_loops, 0,
+    'all fixture collector loops stop before the temporary home is released' );
 
 done_testing();
 
