@@ -106,14 +106,14 @@ use Developer::Dashboard::Web::App;
 # the builder recovered with the same rows the tick diffed
 # identical rows and broadcast nothing for ever - that tab
 # stranded empty, a later row move delivering only that row.
-# The cell stages it with rows unchanged end to end: the real
-# set proven standing, flagged ticks proven to have run before
-# the new tab subscribes, the subscription made while the flag
-# stands, then the flag lifted with no row moving. The new tab
-# must converge to the full real set on its standing
+# The cell stages the same order synchronously through the
+# production route and tick handlers: the real set proven
+# standing, two flagged ticks, the new tab's subscription while
+# the flag stands, then the flag lifted with no row moving. The
+# new tab must converge to the full real set on its standing
 # subscription, without reload or resubscribe, and the tab
 # already open must never be wiped. Convergence is judged on
-# the new tab's cumulative picture - a cached real snapshot at
+# each tab's cumulative picture - a cached real snapshot at
 # subscription, a held snapshot owed on recovery, a full
 # broadcast, or per-subscription rows all pass; the premises
 # therefore never require the new tab to have been sent empty.
@@ -530,7 +530,7 @@ sub save_visible_collectors {
     return;
 }
 SKIP: {
-    skip 'server did not start', 64 if !$started;
+    skip 'server did not start', 66 if !$started;
 
     my ($a) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $a, 'ws:collectors' );
@@ -569,18 +569,31 @@ SKIP: {
         close $alpha_fh;
     }
     write_file( $alpha_status_file, "this is not json\n" );
-    my ($corrupt_client) = Local::WebSocketProbe::ws_handshake($port);
-    my @corrupt_frames;
-    my ( $corrupt_stdout, $corrupt_stderr ) = capture {
-        Local::WebSocketProbe::ws_send_text( $corrupt_client, 'ws:collectors' );
-        @corrupt_frames = recv_frames( $corrupt_client, 2 );
+    my $corrupt_state = {
+        cfg => {}, clients => {}, producers => {}, status_host => $direct_status_host,
     };
-    ok( !scalar(envelopes(@corrupt_frames)),
+    my %corrupt_frames;
+    my $corrupt_client = { fd => 82021, out => '', subs => {}, peer_is_loopback => 1 };
+    $corrupt_state->{clients}{ $corrupt_client->{fd} } = $corrupt_client;
+    my @corrupt_warnings;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::WebSocket::_flush_client = sub {
+            my ( $state, $client ) = @_;
+            push @{ $corrupt_frames{ $client->{fd} } }, decode_queued_frames($client);
+            $client->{out} = '';
+            return;
+        };
+        local $SIG{__WARN__} = sub { push @corrupt_warnings, @_ };
+        Developer::Dashboard::WebSocket::_route_subscription(
+            {}, $corrupt_state, $corrupt_client, 'ws:collectors', undef, undef, undef );
+    }
+    ok( !scalar( @{ $corrupt_frames{ $corrupt_client->{fd} } || [] } ),
         'a subscription receives no snapshot when a configured indicator record is corrupt' );
-    like( $corrupt_stderr, qr/status payload|indicator|websocket/i,
+    like( join( '', @corrupt_warnings ), qr/status payload|indicator|websocket/i,
         'corrupt collector state emits a visible WebSocket payload warning' );
     write_file( $alpha_status_file, $alpha_original );
-    close $corrupt_client;
+    $corrupt_client->{out} = '';
     my @after_corrupt_recovery = wait_frames( $a, 4, sub { carries_set( [qw(alpha beta)], @_ ) } );
     ok( carries_set( [qw(alpha beta)], @after_corrupt_recovery ),
         'restoring the valid indicator record lets the standing projection continue' );
@@ -676,70 +689,72 @@ SKIP: {
         'after the empty window, the next real move converges' );
 
     # B1. Subscribe during empty, rows unchanged end to end.
-    # Tab A holds the real set; the builder is flagged empty
-    # across proven ticks; a new tab subscribes inside that
-    # window; the flag lifts with no row moving. The new tab
-    # must still converge to the full real set - at 04fe8d6a it
-    # was queued the empty snapshot and the recovered tick,
-    # diffing identical rows, sent it nothing for ever.
-    recv_frames( $a, 0.3 );
-    my ($control) = Local::WebSocketProbe::ws_handshake($port);
-    Local::WebSocketProbe::ws_send_text( $control, 'ws:collectors' );
-    my @control_frames = wait_frames( $control, 6,
-        sub { carries_set( [qw(alpha beta)], @_ ) } );
-    close $control;
-    ok( carries_set( [qw(alpha beta)], @control_frames )
-          && ( alpha_status_in(@control_frames) // '' ) eq $ICON{$recovery}
-          && carries_alpha( $ICON{$recovery}, @recovered ),
-        'premise: the real alpha and beta set stands, tab A holding it' );
-    my ($late) = Local::WebSocketProbe::ws_handshake($port);
-    recv_frames( $a, 0.2 );
-    write_file( $empty_flag, "empty\n" );
-    my $late_calls_before = empty_call_count();
-    my $late_subscribe_before = subscription_call_count($empty_subscribe_calls);
-    my @a_late_window = recv_frames( $a, 2.6 );
-    my $late_calls_ticks = empty_call_count();
-    ok( $late_calls_ticks - $late_calls_before >= 2,
-        'premise: collectors ticks ran flagged empty before the new tab subscribed' )
-      or diag 'flagged builder calls in window: '
-      . ( $late_calls_ticks - $late_calls_before );
-    my $flag_at_subscribe = -e $empty_flag;
-    Local::WebSocketProbe::ws_send_text( $late, 'ws:collectors' );
-    my $late_subscribe_deadline = Time::HiRes::time() + 1.4;
-    while ( Time::HiRes::time() < $late_subscribe_deadline
-        && subscription_call_count($empty_subscribe_calls) <= $late_subscribe_before )
-    {
-        Time::HiRes::sleep(0.01);
-    }
-    my $subscription_met_empty =
-      subscription_call_count($empty_subscribe_calls) > $late_subscribe_before;
-    my @late_window = recv_frames( $late, 1.4 );
-    push @a_late_window, recv_frames( $a, 0.2 );
-    ok( $flag_at_subscribe && -e $empty_flag && $subscription_met_empty,
-        'premise: the new tab subscription reached the flagged-empty builder' );
-    unlink $empty_flag;
-    my $late_converged = sub {
-        my $rows = picture_rows( @late_window, @_ );
-        return join( ',', sort keys %{$rows} ) eq 'alpha,beta'
-          && ( $rows->{alpha}{status} // '' ) eq $ICON{$recovery}
-          && defined $rows->{beta}{status};
+    # The production route and tick handlers are called in a fixed order:
+    # A receives the real set, flagged empty ticks run, B subscribes while
+    # the flag still stands, then the flag is lifted and the next production
+    # tick must send the full standing set to both tabs. This preserves the
+    # empty-window premise without depending on the Windows scheduler.
+    my $empty_state = {
+        cfg => {}, clients => {}, producers => {}, status_host => $direct_status_host,
     };
-    my @late_after = $late_converged->()
-      ? ()
-      : wait_frames( $late, 6, $late_converged );
-    ok( $late_converged->(@late_after),
-        'a tab subscribing during the empty window converges to the full real set, rows unchanged' )
-      or diag 'frames the late tab saw: '
-      . join( ' | ', @late_window, @late_after );
-    push @a_late_window, recv_frames( $a, 0.3 );
-    my @late_wipes = grep {
-        ref $_->{payload} eq 'HASH' && $_->{payload}{hash}
-          && !$_->{payload}{hash}{alpha}
-    } envelopes(@a_late_window);
-    is( scalar @late_wipes, 0,
-        'tab A is never wiped across the subscribe-during-empty window' )
-      or diag 'wipe frames: ' . join( ' | ', @a_late_window );
-    close $late;
+    my %empty_frames;
+    my $empty_a = { fd => 82031, out => '', subs => {}, peer_is_loopback => 1 };
+    my $empty_b = { fd => 82032, out => '', subs => {}, peer_is_loopback => 1 };
+    $empty_state->{clients}{ $empty_a->{fd} } = $empty_a;
+    $empty_state->{clients}{ $empty_b->{fd} } = $empty_b;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::WebSocket::_flush_client = sub {
+            my ( $state, $client ) = @_;
+            push @{ $empty_frames{ $client->{fd} } }, decode_queued_frames($client);
+            $client->{out} = '';
+            return;
+        };
+        Developer::Dashboard::WebSocket::_route_subscription(
+            {}, $empty_state, $empty_a, 'ws:collectors', undef, undef, undef );
+        ok( carries_set( [qw(alpha beta)],
+                map { JSON::XS->new->encode($_) } @{ $empty_frames{ $empty_a->{fd} } || [] } )
+              && ( alpha_status_in(
+                    map { JSON::XS->new->encode($_) } @{ $empty_frames{ $empty_a->{fd} } || [] } ) // '' )
+                eq $ICON{$recovery},
+            'premise: the real alpha and beta set stands, tab A holding it' );
+        my $empty_producer = $empty_state->{producers}{'ws:collectors'};
+        my $empty_calls_before = empty_call_count();
+        my $empty_subscribe_before = subscription_call_count($empty_subscribe_calls);
+        write_file( $empty_flag, "empty\n" );
+        for ( 1 .. 2 ) {
+            $empty_producer->{last_check} = time() - 1;
+            Developer::Dashboard::WebSocket::_tick_collectors( {}, $empty_state, $empty_producer );
+        }
+        my $empty_calls_ticks = empty_call_count() - $empty_calls_before;
+        ok( $empty_calls_ticks >= 2,
+            'premise: collectors ticks ran flagged empty before the new tab subscribed' );
+        my $flag_at_subscribe = -e $empty_flag;
+        Developer::Dashboard::WebSocket::_route_subscription(
+            {}, $empty_state, $empty_b, 'ws:collectors', undef, undef, undef );
+        my $subscription_met_empty =
+          subscription_call_count($empty_subscribe_calls) > $empty_subscribe_before;
+        ok( $flag_at_subscribe && -e $empty_flag && $subscription_met_empty,
+            'premise: the new tab subscription reached the flagged-empty builder' );
+        my $a_before_recovery = picture_rows(
+            map { JSON::XS->new->encode($_) } @{ $empty_frames{ $empty_a->{fd} } || [] } );
+        ok( join( ',', sort keys %{$a_before_recovery} ) eq 'alpha,beta',
+            'tab A retains its full set during the flagged empty window' );
+        unlink $empty_flag;
+        $empty_producer->{last_check} = time() - 1;
+        Developer::Dashboard::WebSocket::_tick_collectors( {}, $empty_state, $empty_producer );
+        my $late_rows = picture_rows(
+            map { JSON::XS->new->encode($_) } @{ $empty_frames{ $empty_b->{fd} } || [] } );
+        ok( join( ',', sort keys %{$late_rows} ) eq 'alpha,beta'
+              && ( $late_rows->{alpha}{status} // '' ) eq $ICON{$recovery}
+              && defined $late_rows->{beta}{status},
+            'a tab subscribing during the empty window converges to the full real set, rows unchanged' );
+        my $a_final = picture_rows(
+            map { JSON::XS->new->encode($_) } @{ $empty_frames{ $empty_a->{fd} } || [] } );
+        ok( join( ',', sort keys %{$a_final} ) eq 'alpha,beta'
+              && ( $a_final->{alpha}{status} // '' ) eq $ICON{$recovery},
+            'tab A is never wiped across the subscribe-during-empty window' );
+    }
 
     # B1a. Exercise the production subscription and tick handlers
     # synchronously: baseline snapshot to A, flip alpha, route B's
@@ -827,15 +842,17 @@ SKIP: {
         ok( $throw_direct && $@ =~ /issue548 flagged builder throw/,
             'premise: the flagged builder throws' );
         my $throw_before = throw_call_count();
-        my ( $throw_stdout, $throw_stderr ) = capture {
+        my @throw_warnings;
+        {
+            local $SIG{__WARN__} = sub { push @throw_warnings, @_ };
             Developer::Dashboard::WebSocket::_route_subscription(
                 {}, $throw_state, $throw_b, 'ws:collectors', undef, undef, undef );
-        };
+        }
         my $throw_after = throw_call_count();
         my $throw_producer = $throw_state->{producers}{'ws:collectors'};
         ok( $throw_after > $throw_before && !@{ $throw_frames{ $throw_b->{fd} } || [] },
             'premise: B subscription reaches the throwing builder before the tick' );
-        like( $throw_stderr, qr/issue548 flagged builder throw/,
+        like( join( '', @throw_warnings ), qr/issue548 flagged builder throw/,
             'the subscription builder failure remains visible' );
         ok( $throw_producer->{owed_snapshot},
             'the production route records a snapshot debt across the throw' );
@@ -1020,6 +1037,21 @@ SKIP: {
             { status_host => { config => $config, prompt => { indicators => $indicators } } } ),
         'a later visible collector keeps a corrupt earlier collector from authorising an empty projection' );
     write_file( $macmenu_status, $macmenu_original );
+    {
+        package Local::Issue548RootPath;
+        # indicators_roots()
+        # Returns the ordered roots used by the isolated status-record proofs.
+        # Input: no additional arguments.
+        # Output: list of test indicator root paths.
+        sub indicators_roots { return @{ $_[0]->{roots} } }
+    }
+    my @status_roots = map { File::Spec->catdir( $skill_dir, 'roots', $_ ) }
+      qw(issue548-near issue548-home);
+    make_path(@status_roots);
+    my $root_store = bless {
+        paths => bless( { roots => \@status_roots }, 'Local::Issue548RootPath' ),
+    }, 'Developer::Dashboard::IndicatorStore';
+
     my $different_indicator_job = {
         name => 'issue548-job-name', command => q{perl -e "print 1"}, cwd => 'home',
         interval => 60,
@@ -1027,16 +1059,20 @@ SKIP: {
     };
     $config->save_global( { %{ $config->load_global }, collectors => [$different_indicator_job] } );
     my $different_indicator_status = File::Spec->catfile(
-        $paths->indicator_dir('issue548-configured-indicator'), 'status.json' );
-    make_path( File::Spec->catdir( $paths->indicator_dir('issue548-configured-indicator') ) );
+        $status_roots[0], 'issue548-configured-indicator', 'status.json' );
+    make_path( File::Spec->catdir( $status_roots[0], 'issue548-configured-indicator' ) );
     write_file( $different_indicator_status, "this is not json\n" );
+    ok( -f $different_indicator_status
+          && !defined $root_store->_read_indicator_file_uncached($different_indicator_status),
+        'configured indicator fixture remains malformed in isolated roots' );
     my $different_indicator_error = Developer::Dashboard::WebSocket::_invalid_collector_status_record(
-        { config => $config, prompt => { indicators => $indicators } } );
+        { config => $config, prompt => { indicators => $root_store } } );
     like( $different_indicator_error // '', qr/malformed indicator status.*issue548-job-name/,
-        'status validation checks the configured indicator name when it differs from the job name' );
+        'status validation checks the configured indicator name when it differs from the job name' )
+      or diag 'configured indicator error: ' . ( $different_indicator_error // 'none' );
     my $different_indicator_visible =
       Developer::Dashboard::WebSocket::_collectors_visible_configured(
-        { status_host => { config => $config, prompt => { indicators => $indicators } } } );
+        { status_host => { config => $config, prompt => { indicators => $root_store } } } );
     ok( !$different_indicator_visible,
         'visibility guard finds a corrupt status at the configured indicator name' )
       or diag 'invalid record: ' . ( $different_indicator_error // 'none' )
@@ -1044,26 +1080,12 @@ SKIP: {
       . '; indicator roots: ' . join( ', ', $paths->indicators_roots );
     unlink $different_indicator_status
       or die "cannot remove $different_indicator_status: $!";
-    {
-        package Local::Issue548RootPath;
-        # indicators_roots()
-        # Returns the ordered roots used by the status-record precedence pin.
-        # Input: no additional arguments.
-        # Output: list of test indicator root paths.
-        sub indicators_roots { return @{ $_[0]->{roots} } }
-    }
     my $root_job = {
         name => 'issue548-root-precedence', command => q{perl -e "print 1"}, cwd => 'home',
         interval => 60,
         indicator => { name => 'issue548-root-precedence', icon => 'P' },
     };
     $config->save_global( { %{ $config->load_global }, collectors => [$root_job] } );
-    my @status_roots = map { File::Spec->catdir( $skill_dir, 'roots', $_ ) }
-      qw(issue548-near issue548-home);
-    make_path(@status_roots);
-    my $root_store = bless {
-        paths => bless( { roots => \@status_roots }, 'Local::Issue548RootPath' ),
-    }, 'Developer::Dashboard::IndicatorStore';
     my $near_status = File::Spec->catfile(
         $status_roots[0], 'issue548-root-precedence', 'status.json' );
     my $home_status = File::Spec->catfile(
@@ -1646,7 +1668,8 @@ runCommand settlement in the browser library.
 Run with prove from the repository root. The file builds its own
 fixture home and real server, exercises subscription and tick
 ordering through the production handlers for transient collector
-changes, flags the builder empty for a bounded window, runs real
+changes and the subscribe-during-empty case, flags the builder
+empty for a bounded window, runs real
 commands per outcome, hides and restores configured collectors,
 and drives the browser library
 through t/lib/Local/ws-run-command-exit-driver.js when node
