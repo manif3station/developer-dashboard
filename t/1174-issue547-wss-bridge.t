@@ -205,11 +205,13 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
         'issue 547: fixture child keeps the staged Socket pair ahead of core Perl XS paths' );
 }
 {
-    my @candidates = ( undef, 0, 70000, 45232, 45233 );
-    is(
-        _issue547_pick_free_port( sub { shift @candidates }, 45232 ), 45233,
-        'issue 547: port selection retries invalid and reserved allocator results'
+    my @candidates = ( undef, 0, 70000, 45232, 45233, 45233, 45234 );
+    my %occupied = ( 45232 => 1 );
+    my ( $web_port, $ws_port ) = _issue547_pick_free_port_pair(
+        sub { shift @candidates }, sub { $occupied{ $_[0] } },
     );
+    is_deeply( [ $web_port, $ws_port ], [ 45233, 45234 ],
+        'issue 547: port pair retries invalid, occupied and duplicate allocator results' );
     my $died = !eval {
         _issue547_pick_free_port( sub { undef } );
         1;
@@ -218,6 +220,17 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
     ok( $died, 'issue 547: port selection dies when the allocator never returns a port' );
     like( $exhaustion_error, qr/could not allocate a valid local port after 16 attempts/,
         'issue 547: port selection reports allocator exhaustion' );
+}
+{
+    is(
+        _issue547_child_start_failure_diagnostic(
+            'Unable to start dashboard web service (child exited with status 2)',
+            "older stderr\n",
+            "older stderr\nAddress already in use\n",
+        ),
+        "death [Unable to start dashboard web service (child exited with status 2)], child stderr delta [Address already in use\n]",
+        'issue 547: status-2 child diagnostics retain the exact failure and only this start stderr'
+    );
 }
 {
     my $listener = IO::Socket::INET->new(
@@ -267,7 +280,7 @@ my $native_workflow_path = File::Spec->catfile(
     $Bin, '..', '.github', 'workflows', 'issue-547-native-wss.yml'
 );
 SKIP: {
-    skip 'workflow contract is repository-only; distribution archives omit .github', 20
+    skip 'workflow contract is repository-only; distribution archives omit .github', 21
       if _issue547_should_skip_workflow_contract(
         -e $repository_metadata, -e $native_workflow_path );
     my $native_workflow_fh;
@@ -323,7 +336,7 @@ SKIP: {
         'issue 547 workflow contract: Windows verifies Socket.pm in the architecture-specific install tree' );
     my ($socket_stage) = $native_workflow =~
       /^      - name: Stage a matched Socket XS pair on Windows\r?\n(.*?)(?=^      - name:|\z)/ms;
-    my $socket_activation_at = index( $socket_stage // '', '$env:PERL5LIB = ($socketPaths -join' );
+    my $socket_activation_at = index( $socket_stage // '', q{$env:PERL5LIB = ($socketPaths -join ';')} );
     my $socket_probe_at      = index( $socket_stage // '', 'perl -MSocket' );
     ok( defined $socket_stage
           && $socket_activation_at >= 0
@@ -332,6 +345,23 @@ SKIP: {
     like( $native_workflow,
         qr/DEVELOPER_DASHBOARD_PERL5LIB_PREPEND=\$socketArchLib/,
         'issue 547 workflow contract: the fixture child receives the staged Socket XS directory' );
+    my @owner_watch_inputs = qw(
+      t/1179-issue547-steward-owner-watch.t
+      t/lib/Local/TempSteward.pm
+      lib/Developer/Dashboard/Collector.pm
+      lib/Developer/Dashboard/CollectorRunner.pm
+      lib/Developer/Dashboard/FileRegistry.pm
+      lib/Developer/Dashboard/GoRoutine.pm
+      lib/Developer/Dashboard/PathRegistry.pm
+      lib/Developer/Dashboard/PerlEnv.pm
+      lib/Developer/Dashboard/Platform.pm
+      lib/Developer/Dashboard/ProcessSupervision.pm
+    );
+    my @missing_owner_watch_inputs = grep {
+        $native_workflow !~ /^\s+- '\Q$_\E'\s*$/m
+    } @owner_watch_inputs;
+    is_deeply( \@missing_owner_watch_inputs, [],
+        'issue 547 workflow contract: path filter covers the owner-watch test, fixture and Perl runtime inputs' );
 }
 # The required-node guard stands here, at the top, before the
 # certificate premise, any server and the collector loop: the
@@ -834,22 +864,68 @@ if ( !$cert_made ) {
 
 my @servers;
 
-# _issue547_pick_free_port($allocate_port, @reserved)
-# Validates an OS-allocated port and avoids ports already selected by this fixture.
-# Input: allocator code reference and zero or more reserved TCP ports.
-# Output: an unreserved positive TCP port, or dies after 16 invalid candidates.
+# _issue547_pick_free_port($allocate_port, $options)
+# Picks a valid port that is neither reserved by this fixture nor occupied.
+# Input: allocator code reference and optional reserved ports and occupancy callback.
+# Output: an available positive TCP port, or dies after 16 rejected candidates.
 sub _issue547_pick_free_port {
-    my ( $allocate_port, @reserved ) = @_;
+    my ( $allocate_port, $options ) = @_;
+    $options = {} if !defined $options;
     die 'issue 547 port selection requires an allocator callback'
       if ref $allocate_port ne 'CODE';
+    die 'issue 547 port selection options must be a hash reference'
+      if ref $options ne 'HASH';
+    my @reserved = @{ $options->{reserved} || [] };
+    my $is_occupied = $options->{is_occupied};
+    die 'issue 547 port occupancy check must be a callback'
+      if defined $is_occupied && ref $is_occupied ne 'CODE';
     my %reserved = map { $_ => 1 } @reserved;
     for ( 1 .. 16 ) {
         my $port = $allocate_port->();
         next
           if !defined $port || $port !~ /\A\d+\z/ || $port < 1 || $port > 65535;
-        return $port if !$reserved{$port};
+        next if $reserved{$port};
+        next if $is_occupied && $is_occupied->($port);
+        return $port;
     }
     die "issue 547 could not allocate a valid local port after 16 attempts\n";
+}
+
+# _issue547_pick_free_port_pair($allocate_port, $is_occupied)
+# Selects distinct, unoccupied web and WebSocket ports, retrying if a port
+# becomes occupied between selection and the final preflight check.
+# Input: allocator and callback that returns true for an occupied TCP port.
+# Output: two distinct available TCP ports, or dies after bounded retries.
+sub _issue547_pick_free_port_pair {
+    my ( $allocate_port, $is_occupied ) = @_;
+    die 'issue 547 port pair requires an occupancy callback'
+      if ref $is_occupied ne 'CODE';
+    for ( 1 .. 16 ) {
+        my $web_port = _issue547_pick_free_port(
+            $allocate_port, { is_occupied => $is_occupied } );
+        my $ws_port = _issue547_pick_free_port(
+            $allocate_port,
+            { reserved => [$web_port], is_occupied => $is_occupied },
+        );
+        return ( $web_port, $ws_port )
+          if !$is_occupied->($web_port) && !$is_occupied->($ws_port);
+    }
+    die "issue 547 could not allocate two unoccupied local ports after 16 attempts\n";
+}
+
+# _issue547_child_start_failure_diagnostic($death, $before, $after)
+# Reports the caller death and only stderr written by that child start.
+# Input: start failure text and stderr snapshots before and after the start.
+# Output: a readable failure diagnostic with the append or replacement delta.
+sub _issue547_child_start_failure_diagnostic {
+    my ( $death, $before, $after ) = @_;
+    $death  = '' if !defined $death;
+    $before = '' if !defined $before;
+    $after  = '' if !defined $after;
+    my $delta = index( $after, $before ) == 0
+      ? substr( $after, length $before )
+      : $after;
+    return "death [$death], child stderr delta [$delta]";
 }
 
 # _issue547_port_is_listening($port)
@@ -2941,10 +3017,9 @@ sub _ac3_failure_names_certificate {
         ok( defined $expired_at && $expired_at < time(),
             "premise: $label, the dashboard pair standing is truly expired, read back from its own file" )
           or diag 'not_after ' . ( $expired_at // 'unread' ) . ', now ' . time();
-        my $web_port = _issue547_pick_free_port(
-            sub { Local::WebSocketProbe::free_port() } );
-        my $ws_port = _issue547_pick_free_port(
-            sub { Local::WebSocketProbe::free_port() }, $web_port );
+        my ( $web_port, $ws_port ) = _issue547_pick_free_port_pair(
+            sub { Local::WebSocketProbe::free_port() }, $listening,
+        );
         Local::WebSocketProbe::set_web_config( $config,
             { websocket_port => $ws_port, ssl_validity_days => 37 } );
         ok( !$listening->($web_port) && !$listening->($ws_port),
@@ -3088,16 +3163,20 @@ sub _ac3_failure_names_certificate {
             "premise: $label, the valid dashboard pair stands restored, read back from its own file" )
           or diag 'not_after ' . ( $valid_until // 'unread' ) . ', now ' . time();
         _issue547_progress("$label: valid-certificate start beginning");
+        my $good_child_log = $files->dashboard_log . '.stderr';
+        my $good_log_before = $slurp->($good_child_log) // '';
         my $good_pid = eval {
             $manager->start_web(
                 host => '127.0.0.1', port => $web_port,
                 workers => 1, ssl => 1 );
         };
         my $good_death = $@ // '';
+        my $good_log_after = $slurp->($good_child_log) // '';
         _issue547_progress("$label: valid-certificate start returned");
         ok( $good_pid,
             "control: $label, the same background start on the valid pair and the same ports succeeds" )
-          or diag "death [$good_death]";
+          or diag _issue547_child_start_failure_diagnostic(
+            $good_death, $good_log_before, $good_log_after );
         my ( $ws_sock, $ws_status ) =
           $good_pid ? _tls_handshake( $ws_port, 10 ) : ();
         like( $ws_status // '', qr{^HTTP/1\.1 101},
@@ -3169,16 +3248,20 @@ sub _ac3_failure_names_certificate {
           or diag "proof death [$legacy_proof_death]";
         my $legacy_bytes = $slurp->($cert_file);
         _issue547_progress("$label: legacy-pair regeneration start beginning");
+        my $legacy_child_log = $files->dashboard_log . '.stderr';
+        my $legacy_log_before = $slurp->($legacy_child_log) // '';
         my $legacy_pid = eval {
             $manager->start_web(
                 host => '127.0.0.1', port => $web_port,
                 workers => 1, ssl => 1 );
         };
         my $legacy_death = $@ // '';
+        my $legacy_log_after = $slurp->($legacy_child_log) // '';
         _issue547_progress("$label: legacy-pair regeneration start returned");
         ok( $legacy_pid,
             "issue 547: $label, the background start over the legacy mismatched pair succeeds, as the foreground does" )
-          or diag "death [$legacy_death]";
+          or diag _issue547_child_start_failure_diagnostic(
+            $legacy_death, $legacy_log_before, $legacy_log_after );
         my $regenerated_proved = eval {
             Developer::Dashboard::WebSocket::_prove_ssl_pair( $cert_file, $key_file );
             1;
@@ -3192,7 +3275,9 @@ sub _ac3_failure_names_certificate {
             "issue 547: $label, background regeneration honours the configured 37-day certificate lifetime" )
           or diag 'not_after ' . ( $regenerated_until // 'unread' ) . ', expected near ' . ( time() + 37 * 86400 );
         ok( $legacy_pid && $listening->($web_port) && $listening->($ws_port),
-            "issue 547: $label, with both ports listening behind it" );
+            "issue 547: $label, with both ports listening behind it" )
+          or diag _issue547_child_start_failure_diagnostic(
+            $legacy_death, $legacy_log_before, $legacy_log_after );
         my $legacy_stopped = $legacy_pid ? eval { $manager->stop_web; 1 } : 0;
         my $legacy_stop_death = $legacy_pid ? ($@ // '') : 'no serve stood to stop';
         $deadline = Time::HiRes::time() + 30;
