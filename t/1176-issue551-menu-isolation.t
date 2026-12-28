@@ -4479,6 +4479,8 @@ my ( $mode, $state_path, $record ) = @ARGV;
 require Developer::Dashboard::SystemMenu::Runner;
 require Time::HiRes;
 my $now = 1000; my $alive = 1; my @seen;
+my $monitor_attempts = 0;
+my $last_monitor_attempt;
 my $append = sub { open my $h, '>>', $record or die $!; print {$h} $_[0]; close $h };
 # Ended is not clean: a child that crashed after recording
 # its waits passed ended plus exact record. The mains exit,
@@ -4489,10 +4491,6 @@ if ( $mode ne 'unreadable' ) {
     *Time::HiRes::time = sub { $now };
     *Time::HiRes::sleep = sub {
         my $seconds = shift // 0; $now += $seconds;
-        if ( $mode eq 'monitor-backoff' && $seconds >= 1 ) {
-            push @seen, $seconds; $append->("$seconds\n");
-            $alive = 0 if @seen >= 8;
-        }
     };
 }
 *Developer::Dashboard::SystemMenu::Runner::_service_alive = sub { $alive };
@@ -4513,7 +4511,18 @@ if ( $mode eq 'unreadable' ) {
     Developer::Dashboard::SystemMenu::Runner->monitor_main($state_path);
 }
 elsif ( $mode eq 'monitor-backoff' ) {
-    *Developer::Dashboard::SystemMenu::Runner::_spawn_watcher = sub { $append->("attempt\n"); return };
+    *Developer::Dashboard::SystemMenu::Runner::_spawn_watcher = sub {
+        if ( defined $last_monitor_attempt ) {
+            my $waited = $now - $last_monitor_attempt;
+            push @seen, $waited;
+            $append->( sprintf( "%.6f\n", $waited ) );
+        }
+        $last_monitor_attempt = $now;
+        ++$monitor_attempts;
+        $append->("attempt\n");
+        $alive = 0 if $monitor_attempts >= 8;
+        return;
+    };
     Developer::Dashboard::SystemMenu::Runner->monitor_main($state_path);
 }
 elsif ( $mode eq 'unconfirmed-backoff' ) {
@@ -4633,12 +4642,17 @@ LOOP
             my $ended = _gone_inside( 60, $pid );
             kill 'KILL', $pid if !$ended;
             my @rec = $lines->($record);
+            my @attempts = grep { $_ eq 'attempt' } @rec;
+            my @waits = grep { /\A[0-9.]+\z/ } @rec;
             ok( $ended && grep( { $_ eq 'exit=0' } @rec )
-                  && grep( { $_ eq 'attempt' } @rec ) == 8,
-                'backoff premise: monitor loop ended clean, 8 restorations attempted' )
+                  && @attempts == 8,
+                'backoff premise: monitor loop ended clean after 8 restoration attempts' )
               or diag "record=@rec", $child_diag->($dir);
-            is_deeply( [ grep { /\A[0-9.]+\z/ } @rec ], [ 1, 2, 4, 8, 16, 30, 30, 30 ],
-                'backoff capped: monitor waits double to 30 and stay there' )
+            my @want = ( 1, 2, 4, 8, 16, 30, 30 );
+            my $waits_mismatch = grep { abs( $waits[$_] - $want[$_] ) > 0.11 }
+              ( 0 .. $#want );
+            ok( @waits == @want && !$waits_mismatch,
+                'backoff capped: elapsed monitor retry gaps double to 30 and stay there' )
               or diag "record=@rec", $child_diag->($dir);
         }
         {   # worker restart backoff (the AC seat), start times
