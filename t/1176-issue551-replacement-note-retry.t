@@ -15,15 +15,23 @@ use Developer::Dashboard::GoRoutine ();
 use Developer::Dashboard::SystemMenu::Runner ();
 use JSON::XS ();
 
-is( Developer::Dashboard::SystemMenu::Runner::_backoff_after_stability( 16, 100, 159 ), 16,
-    'backoff remains capped until the last replacement has stood for a full minute' );
-is( Developer::Dashboard::SystemMenu::Runner::_backoff_after_stability( 16, 100, 160 ), 1,
-    'backoff resets after a replacement stands for a full minute' );
-is( Developer::Dashboard::SystemMenu::Runner::_backoff_after_stability( 16, undef, 200 ), 16,
-    'failed replacements do not reset backoff without a stable replacement timestamp' );
-
 plan skip_all => 'replacement watcher retry checks require POSIX process control'
   if $^O eq 'MSWin32';
+
+my ( $short_run_backoff, $short_run_timestamp ) =
+  Developer::Dashboard::SystemMenu::Runner::_backoff_after_stability( 16, 100, 159 );
+is( $short_run_backoff, 16,
+    'backoff remains capped until the last replacement has stood for a full minute' );
+ok( !defined $short_run_timestamp, 'a lost watcher stability timestamp is consumed once' );
+my ( $stable_run_backoff, $stable_run_timestamp ) =
+  Developer::Dashboard::SystemMenu::Runner::_backoff_after_stability( 16, 100, 160 );
+is( $stable_run_backoff, 1,
+    'backoff resets after a replacement stands for a full minute' );
+ok( !defined $stable_run_timestamp, 'a stable watcher timestamp is cleared after its loss' );
+my ($retry_after_loss) =
+  Developer::Dashboard::SystemMenu::Runner::_backoff_after_stability( 2, $stable_run_timestamp, 220 );
+is( $retry_after_loss, 2,
+    'failed replacements do not reset backoff without a stable replacement timestamp' );
 
 {
     my $runner = Developer::Dashboard::SystemMenu::Runner->new(
@@ -300,11 +308,14 @@ my $real_note = \&Developer::Dashboard::SystemMenu::Runner::_note_pid;
 my $real_row = \&Developer::Dashboard::GoRoutine::process_row;
 my $real_stop = \&Developer::Dashboard::SystemMenu::Runner::_stop_spawned_child;
 my @spawned;
+my @prior_gone;
 my $unreadable_pid;
 my $attempt = 0;
 my $stop_attempt = 0;
 no warnings qw(redefine prototype);
 *Developer::Dashboard::SystemMenu::Runner::_spawn_watcher = sub {
+    push @prior_gone,
+      @spawned ? !Developer::Dashboard::GoRoutine::process_running( $spawned[-1] ) : 1;
     my $pid = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, '-e', 'sleep 300' ], {} );
     push @spawned, $pid;
@@ -320,10 +331,8 @@ no warnings qw(redefine prototype);
     my ( $path, $pid, $token ) = @_;
     if ( $path eq $watcher_path ) {
         ++$attempt;
-        my $first_gone = @spawned > 1
-          ? !Developer::Dashboard::GoRoutine::process_running( $spawned[0] ) : 1;
         my $text = join ' ', $attempt, sprintf( '%.6f', Time::HiRes::time() ),
-          $first_gone, @spawned;
+          $prior_gone[ $attempt - 1 ], @spawned;
         Developer::Dashboard::SystemMenu::Runner::_watch_state_write(
             "$report.$attempt", "$text\n"
         ) or die "publish $report: state write failed\n";

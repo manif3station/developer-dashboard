@@ -6006,10 +6006,13 @@ SKIP: {
         $put->( $state{shutdown}, "0\n" );
         $put->( $state{state}, JSON::XS->new->canonical->encode( \%state ) );
         my $report = File::Spec->catfile( $dir, 'shutdown-before-spawn' );
+        my $ready = File::Spec->catfile( $dir, 'monitor-ready' );
         my $script = _write( File::Spec->catfile( $dir, 'monitor.pl' ), <<'MONITOR' );
 use strict; use warnings;
 require Developer::Dashboard::SystemMenu::Runner;
-my ( $state_path, $shutdown_path, $report ) = @ARGV;
+my ( $state_path, $shutdown_path, $report, $ready_path ) = @ARGV;
+open my $ready, '>', $ready_path or die "write monitor ready: $!";
+close $ready or die "close monitor ready: $!";
 no warnings 'redefine';
 *Developer::Dashboard::SystemMenu::Runner::_spawn_watcher = sub {
     my $text = Developer::Dashboard::SystemMenu::Runner::_watch_state_read($shutdown_path);
@@ -6022,7 +6025,11 @@ Developer::Dashboard::SystemMenu::Runner->monitor_main($state_path);
 MONITOR
         my @inc = map { "-I$_" } grep { !ref && length } @INC;
         my $monitor = Developer::Dashboard::GoRoutine::spawn(
-            [ $^X, @inc, $script, $state{state}, $state{shutdown}, $report ], {} );
+            [ $^X, @inc, $script, $state{state}, $state{shutdown}, $report, $ready ], {} );
+        my $ready_until = Time::HiRes::time() + 30;
+        select undef, undef, undef, 0.05
+          while !-e $ready && Time::HiRes::time() < $ready_until;
+        ok( -e $ready, 'stale shutdown: monitor module loads before replacement deadline' );
         my $until = Time::HiRes::time() + 10;
         select undef, undef, undef, 0.05
           while !-e $report && Time::HiRes::time() < $until;
@@ -6463,10 +6470,13 @@ SKIP: {
     _write( $state{worker}, "\n" );
     _write( $state{state}, JSON::XS->new->utf8->canonical->encode( \%state ) );
     my $report = File::Spec->catfile( $dir, 'replacement-spawned' );
+    my $ready = File::Spec->catfile( $dir, 'monitor-ready' );
     my $script = _write( File::Spec->catfile( $dir, 'monitor-race.pl' ), <<'RACE' );
 use strict; use warnings;
-my ($state,$report)=@ARGV;
+my ($state,$report,$ready)=@ARGV;
 require Developer::Dashboard::SystemMenu::Runner;
+open my $ready_fh, '>', $ready or die "write monitor ready: $!";
+close $ready_fh or die "close monitor ready: $!";
 no warnings 'redefine';
 *Developer::Dashboard::SystemMenu::Runner::_spawn_watcher = sub {
     my $pid=Developer::Dashboard::GoRoutine::spawn(
@@ -6481,15 +6491,19 @@ Developer::Dashboard::SystemMenu::Runner->monitor_main($state);
 RACE
     my @inc = map { "-I$_" } grep { !ref && length } @INC;
     my $monitor = Developer::Dashboard::GoRoutine::spawn(
-        [ $^X, @inc, $script, $state{state}, $report ], {} );
+        [ $^X, @inc, $script, $state{state}, $report, $ready ], {} );
+    my $ready_until = Time::HiRes::time() + 30;
+    select undef, undef, undef, 0.05
+      while !-e $ready && Time::HiRes::time() < $ready_until;
     my $until = Time::HiRes::time() + 10;
     select undef, undef, undef, 0.05
       while !-e $report && Time::HiRes::time() < $until;
     my ($replacement) = -e $report ? _slurp($report) =~ /\A([0-9]+)/ : ();
     my $monitor_row = eval { Developer::Dashboard::GoRoutine::process_row($monitor) } || {};
-    ok( $replacement && kill( 0, $replacement ) && $monitor_row->{start_token},
+    ok( -e $ready && $replacement && kill( 0, $replacement ) && $monitor_row->{start_token},
         'replacement race premise: monitor spawned a stopped replacement before publishing its note' )
-      or diag "replacement=", $replacement // 'undef', " report=", -e $report ? _slurp($report) : 'missing';
+      or diag "ready=", -e $ready ? 1 : 0, " replacement=", $replacement // 'undef',
+      " report=", -e $report ? _slurp($report) : 'missing';
     my $watch = {
         dir => $dir, monitor => $monitor,
         monitor_token => $monitor_row->{start_token}, pid => $old, pid_token => 'old-token',
@@ -6536,9 +6550,12 @@ require Developer::Dashboard::GoRoutine;
 my ( $state_path, $report, $watcher_path ) = @ARGV;
 my $real_note = \&Developer::Dashboard::SystemMenu::Runner::_note_pid;
 my @spawned;
+my @prior_gone;
 my $attempt = 0;
 no warnings 'redefine';
 *Developer::Dashboard::SystemMenu::Runner::_spawn_watcher = sub {
+    push @prior_gone,
+      @spawned ? !Developer::Dashboard::GoRoutine::process_running( $spawned[-1] ) : 1;
     my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, '-e', 'sleep 300' ], {} );
     push @spawned, $pid;
     return $pid;
@@ -6547,10 +6564,8 @@ no warnings 'redefine';
     my ( $path, $pid, $token ) = @_;
     if ( $path eq $watcher_path ) {
         ++$attempt;
-        my $first_gone = @spawned > 1
-          ? !Developer::Dashboard::GoRoutine::process_running( $spawned[0] ) : 1;
         my $report_text = join ' ', $attempt, sprintf( '%.6f', Time::HiRes::time() ),
-          $first_gone, @spawned;
+          $prior_gone[ $attempt - 1 ], @spawned;
         Developer::Dashboard::SystemMenu::Runner::_watch_state_write(
             "$report.$attempt", "$report_text\n"
         ) or die "publish $report: state write failed\n";

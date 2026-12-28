@@ -2579,7 +2579,8 @@ sub _stopping_requested {
 # Output: the current delay, or one second after a full minute of stability.
 sub _backoff_after_stability {
     my ( $backoff, $stable_since, $now ) = @_;
-    return defined($stable_since) && $now - $stable_since >= 60 ? 1 : $backoff;
+    my $next = defined($stable_since) && $now - $stable_since >= 60 ? 1 : $backoff;
+    return ( $next, undef );
 }
 
 # monitor_main($state_path)
@@ -2638,6 +2639,8 @@ sub monitor_main {
                 || eval { Developer::Dashboard::GoRoutine::process_exited($pid) }
                 || _process_zombie($pid) ) ) )
         {
+            ( $backoff, $stable_since ) =
+              _backoff_after_stability( $backoff, $stable_since, Time::HiRes::time() );
             eval { wait_process($pid) } if $pid;
             print STDERR
               "system menu watcher " . ( $pid || "gone" ) . " ended under the live service; "
@@ -2665,8 +2668,13 @@ sub monitor_main {
             my $new = eval { $self->_spawn_watcher( { state => $state_path } ) };
             if ( !$new ) {
                 print STDERR "system menu watcher could not be restored: $@";
+                my $until = Time::HiRes::time() + $backoff;
+                Time::HiRes::sleep(0.05)
+                  while Time::HiRes::time() < $until && !$ending->();
+                $backoff = $backoff * 2 > 30 ? 30 : $backoff * 2;
+                next;
             }
-            elsif ( !_note_pid( $state->{watcher}, $new ) ) {
+            if ( !_note_pid( $state->{watcher}, $new ) ) {
                 print STDERR "system menu replacement watcher identity note could not be written; "
                   . "restoration is deferred\n";
                 my $row = eval { Developer::Dashboard::GoRoutine::process_row($new) };
@@ -2702,7 +2710,6 @@ sub monitor_main {
                     $identity = $self->_member_identity($member);
                 }
                 last if $ending->();
-                $backoff = _backoff_after_stability( $backoff, $stable_since, Time::HiRes::time() );
                 my $until = Time::HiRes::time() + $backoff;
                 Time::HiRes::sleep(0.05)
                   while Time::HiRes::time() < $until && !$ending->();
@@ -2711,7 +2718,6 @@ sub monitor_main {
             }
             $stable_since = Time::HiRes::time();
             last if $ending->();
-            $backoff = _backoff_after_stability( $backoff, $stable_since, Time::HiRes::time() );
             Time::HiRes::sleep($backoff);
             $backoff = $backoff * 2 > 30 ? 30 : $backoff * 2;
         }
@@ -3265,8 +3271,9 @@ sub _shutdown_identity_evidence {
         push @evidence,
           $describe->( 'monitor', $watch->{monitor}, $watch->{monitor_token} );
 
-        my $shutdown = defined $watch->{shutdown}
-          ? _watch_state_read( $watch->{shutdown} ) : undef;
+        my $shutdown_path = $watch->{shutdown};
+        my $shutdown = defined $shutdown_path && -e $shutdown_path
+          ? _watch_state_read($shutdown_path) : undef;
         my $shutdown_state = !defined $shutdown ? 'missing'
           : $shutdown =~ /\A0\n?\z/ ? 'success'
           : $shutdown =~ /\A[0-9]+\n?\z/ ? 'failure' : 'malformed';

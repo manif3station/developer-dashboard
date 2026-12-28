@@ -66,6 +66,8 @@ plan skip_all => 'watcher stop ownership checks need POSIX process tokens'
     like( $live_error,
         qr/shutdown evidence:.*worker=$worker identity=stands running=1/s,
         'unconfirmed shutdown evidence distinguishes a live token-matched worker' );
+    like( $live_error, qr/shutdown_note=missing/,
+        'unconfirmed shutdown evidence distinguishes an absent shutdown note' );
 
     _kill_process($worker);
     my $stale_error;
@@ -83,6 +85,29 @@ plan skip_all => 'watcher stop ownership checks need POSIX process tokens'
         'unconfirmed shutdown evidence distinguishes a stale note for an ended worker' );
     unlike( $live_error, qr/\Q$worker_row->{start_token}\E/,
         'shutdown evidence never exposes the process identity token' );
+}
+
+{
+    my ( $dir, $watch, $lock, $worker, $worker_token ) = _stage();
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+    _write( $watch->{worker}, "$worker $worker_token\n" );
+    _write( $watch->{watcher}, "\n" );
+    _write( $watch->{shutdown}, "not-a-verdict\n" );
+
+    my $runner = _runner();
+    my $error;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::SystemMenu::Runner::_start_watched = sub {
+            return ( $watch, $worker, 1 );
+        };
+        local *Developer::Dashboard::SystemMenu::Runner::_stop_watcher = sub { return 0 };
+        eval { $runner->run_with( sub { return 'served' } ) };
+        $error = $@;
+    }
+    like( $error, qr/shutdown evidence:.*shutdown_note=malformed/s,
+        'unconfirmed shutdown evidence distinguishes malformed note contents' );
+    _kill_process($worker);
 }
 
 {
@@ -266,9 +291,12 @@ sleep 300;
 WORKER
     $worker_program =~ s/__WORKER_STARTED__/$worker_started/;
     my %state = (
-        config => { collectors => [] }, platform => 'linux',
+        config => {
+            collectors => [],
+            indicators => [ { name => 'worker', indicator => { ubuntu => 1 } } ],
+        }, platform => 'ubuntu',
         worker_command => [ $^X, '-e', $worker_program ],
-        indicators => [], service => $$,
+        indicators => [ { name => 'worker', icon => 'W', status => 'ok' } ], service => $$,
         map { $_ => File::Spec->catfile( $dir, $_ ) }
           qw(verdict worker watcher shutdown),
     );
@@ -279,6 +307,8 @@ WORKER
     mkdir $worker_dir or die "mkdir $worker_dir: $!";
     $state{worker} = $worker_dir;
     _write( $state{state}, JSON::XS->new->canonical->encode( \%state ) );
+    my $instance_lock = File::Spec->catfile( $dir, 'instance.lock' );
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $instance_lock;
     my $ready = File::Spec->catfile( $dir, 'watcher-ready' );
     my $script = _write( File::Spec->catfile( $dir, 'watcher-main.pl' ), <<'WATCHER' );
 use strict;
@@ -304,6 +334,60 @@ WATCHER
     my $shutdown = -e $state{shutdown} ? _read( $state{shutdown} ) : '<missing>';
     is( $shutdown, "0\n",
         'worker-note failure: shutdown reports the worker was never started' );
+    Developer::Dashboard::GoRoutine::wait_process($pid) if $ended;
+    kill 'KILL', $pid if !$ended;
+}
+
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $worker_started = File::Spec->catfile( $dir, 'worker-started' );
+    my $worker_program = <<'WORKER';
+open my $fh, '>', '__WORKER_STARTED__' or die $!;
+close $fh or die $!;
+$SIG{TERM} = sub { exit 0 };
+sleep 300;
+WORKER
+    $worker_program =~ s/__WORKER_STARTED__/$worker_started/;
+    my %state = (
+        config => {
+            collectors => [],
+            indicators => [ { name => 'worker', indicator => { ubuntu => 1 } } ],
+        }, platform => 'ubuntu',
+        worker_command => [ $^X, '-e', $worker_program ],
+        indicators => [ { name => 'worker', icon => 'W', status => 'ok' } ], service => $$,
+        map { $_ => File::Spec->catfile( $dir, $_ ) }
+          qw(verdict worker watcher shutdown),
+    );
+    $state{stopping_file} = File::Spec->catfile( $dir, 'stopping' );
+    $state{state} = File::Spec->catfile( $dir, 'state.json' );
+    $state{service_token} = Developer::Dashboard::GoRoutine::process_row($$)->{start_token};
+    _write( $state{state}, JSON::XS->new->canonical->encode( \%state ) );
+    my $instance_lock = File::Spec->catfile( $dir, 'instance.lock' );
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $instance_lock;
+    my $ready = File::Spec->catfile( $dir, 'watcher-ready' );
+    my $script = _write( File::Spec->catfile( $dir, 'watcher-main.pl' ), <<'WATCHER' );
+use strict;
+use warnings;
+require Developer::Dashboard::SystemMenu::Runner;
+open my $ready, '>', $ARGV[1] or die "write ready marker: $!";
+close $ready or die "close ready marker: $!";
+Developer::Dashboard::SystemMenu::Runner->watcher_main($ARGV[0]);
+WATCHER
+    my @inc = map { "-I$_" } grep { !ref && length } @INC;
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, @inc, $script, $state{state}, $ready ], {} );
+    my $until = Time::HiRes::time() + 30;
+    select undef, undef, undef, 0.05
+      while !-e $worker_started
+      && Developer::Dashboard::GoRoutine::process_running($pid)
+      && Time::HiRes::time() < $until;
+    ok( -e $worker_started,
+        'worker-note positive control: eligible worker starts when ownership note is writable' );
+    _write( $state{stopping_file}, "stopping\n" );
+    my $ended = _wait_ended( 20, $pid );
+    ok( $ended, 'worker-note positive control: watcher shuts down the noted worker' );
+    is( _read( $state{shutdown} ), "0\n",
+        'worker-note positive control: watcher publishes clean shutdown after worker stop' );
     Developer::Dashboard::GoRoutine::wait_process($pid) if $ended;
     kill 'KILL', $pid if !$ended;
 }
