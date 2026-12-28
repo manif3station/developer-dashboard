@@ -245,6 +245,17 @@ my $socket_pair_dir = tempdir( CLEANUP => 1 );
         'issue 547: listener probe exposes bind errors other than address in use' );
     ok( $died, 'issue 547: listener probe dies on an unexpected bind error' );
 }
+{
+    my $progress_file = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'issue547-progress.txt' );
+    local $ENV{DD_ISSUE547_PROGRESS_FILE} = $progress_file;
+    ok( _issue547_progress('issue 547: progress marker fixture'),
+        'issue 547: progress marker records a stage when configured' );
+    open my $fh, '<', $progress_file or die "issue 547 progress marker is unreadable: $!\n";
+    my $line = <$fh>;
+    close $fh or die "issue 547 progress marker close failed: $!\n";
+    is( $line, "issue 547: progress marker fixture\n",
+        'issue 547: progress marker writes the exact current stage' );
+}
 ok( !_issue547_should_skip_workflow_contract( 1, 0 ),
     'issue 547 workflow gate: a Git checkout cannot skip a missing workflow' );
 ok( !_issue547_should_skip_workflow_contract( 0, 1 ),
@@ -831,6 +842,21 @@ sub _issue547_port_is_listening {
     }
     close $probe or die "issue 547 listener probe close failed: $!\n";
     return 0;
+}
+
+# _issue547_progress($stage)
+# Appends one named ticket-test stage to the optional workflow progress file.
+# Input: non-empty stage text; output: true when written, false when unconfigured.
+sub _issue547_progress {
+    my ($stage) = @_;
+    my $path = $ENV{DD_ISSUE547_PROGRESS_FILE};
+    return 0 if !defined $path || !length $path;
+    die 'issue 547 progress marker requires a stage label'
+      if !defined $stage || !length $stage;
+    open my $fh, '>>', $path or die "issue 547 progress marker open failed: $!\n";
+    print {$fh} "$stage\n" or die "issue 547 progress marker write failed: $!\n";
+    close $fh or die "issue 547 progress marker close failed: $!\n";
+    return 1;
 }
 
 # _start_on(%args)
@@ -2895,12 +2921,14 @@ sub _ac3_failure_names_certificate {
             { websocket_port => $ws_port, ssl_validity_days => 37 } );
         ok( !$listening->($web_port) && !$listening->($ws_port),
             "premise: $label, both ports stand free before the expired start" );
+        _issue547_progress("$label: expired-certificate start beginning");
         my $pid = eval {
             $manager->start_web(
                 host => '127.0.0.1', port => $web_port,
                 workers => 1, ssl => 1 );
         };
         my $death = $@ // '';
+        _issue547_progress("$label: expired-certificate start returned");
         ok( !$pid && $death ne '',
             "issue 547 criterion 3: $label, an expired certificate fails the background start" )
           or diag "pid " . ( $pid // 'none' ) . ", death [$death]";
@@ -2971,12 +2999,14 @@ sub _ac3_failure_names_certificate {
         # Windows is its last few bytes and the window premise
         # reds under a lawful expired-only preflight.
         my $log_before = $slurp->($child_log) // '';
+        _issue547_progress("$label: not-yet-valid-certificate start beginning");
         my $early_pid = eval {
             $manager->start_web(
                 host => '127.0.0.1', port => $web_port,
                 workers => 1, ssl => 1 );
         };
         my $early_death = $@ // '';
+        _issue547_progress("$label: not-yet-valid-certificate start returned");
         ok( !$early_pid && $early_death ne '',
             "issue 547 criterion 3 control: $label, a not-yet-valid certificate fails the same background start" )
           or diag "pid " . ( $early_pid // 'none' ) . ", death [$early_death]";
@@ -3029,12 +3059,14 @@ sub _ac3_failure_names_certificate {
         ok( defined $valid_until && $valid_until > time(),
             "premise: $label, the valid dashboard pair stands restored, read back from its own file" )
           or diag 'not_after ' . ( $valid_until // 'unread' ) . ', now ' . time();
+        _issue547_progress("$label: valid-certificate start beginning");
         my $good_pid = eval {
             $manager->start_web(
                 host => '127.0.0.1', port => $web_port,
                 workers => 1, ssl => 1 );
         };
         my $good_death = $@ // '';
+        _issue547_progress("$label: valid-certificate start returned");
         ok( $good_pid,
             "control: $label, the same background start on the valid pair and the same ports succeeds" )
           or diag "death [$good_death]";
@@ -3108,12 +3140,14 @@ sub _ac3_failure_names_certificate {
             "premise: $label, and the standing pair truly does not prove - the key is not the certificate's" )
           or diag "proof death [$legacy_proof_death]";
         my $legacy_bytes = $slurp->($cert_file);
+        _issue547_progress("$label: legacy-pair regeneration start beginning");
         my $legacy_pid = eval {
             $manager->start_web(
                 host => '127.0.0.1', port => $web_port,
                 workers => 1, ssl => 1 );
         };
         my $legacy_death = $@ // '';
+        _issue547_progress("$label: legacy-pair regeneration start returned");
         ok( $legacy_pid,
             "issue 547: $label, the background start over the legacy mismatched pair succeeds, as the foreground does" )
           or diag "death [$legacy_death]";
@@ -3151,12 +3185,14 @@ sub _ac3_failure_names_certificate {
         ok( Developer::Dashboard::Web::Server::_ssl_cert_has_expected_profile($cert_file)
               && !$guard_proved,
             "premise: $label, the product-generated certificate passes the profile and its mismatched key does not prove" );
+        _issue547_progress("$label: profile-passing mismatch start beginning");
         my $guard_pid = eval {
             $manager->start_web(
                 host => '127.0.0.1', port => $web_port,
                 workers => 1, ssl => 1 );
         };
         my $guard_death = $@ // '';
+        _issue547_progress("$label: profile-passing mismatch start returned");
         ok( !$guard_pid && $guard_death =~ /\Q$cert_file\E/,
             "issue 547 guard: $label, a profile-passing pair nobody regenerates still fails the background start naming the certificate - deferral is the legacy shape alone" )
           or diag "pid " . ( $guard_pid // 'none' ) . ", death [$guard_death]";
