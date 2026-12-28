@@ -194,6 +194,83 @@ is( $lib_status, 200, 'the bridge library serves for the behaviour run (J1 feed)
 
 my $server = $LOADED ? Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 2 ) : undef;
 my $startup_error = $LOADED ? '' : ( $@ || 'WebSocket module did not load' );
+my @bridge_server_trace;
+my %bridge_trace_client;
+{
+    no warnings 'redefine';
+    my $real_route_subscription = \&Developer::Dashboard::WebSocket::_route_subscription;
+    *Developer::Dashboard::WebSocket::_route_subscription = sub {
+        my ( $cfg, $state, $client, $raw, @rest ) = @_;
+        my $wanted = defined $raw
+          && ( $raw eq 'ws:collectors' || $raw eq 'ws:cmd@wsfixture.missing' );
+        if ($wanted) {
+            $bridge_trace_client{ $client->{fd} } = $raw;
+            push @bridge_server_trace,
+              {
+                event            => 'route-enter',
+                raw              => $raw,
+                peer             => $client->{peer},
+                peer_is_loopback => $client->{peer_is_loopback},
+                phase            => $client->{phase},
+                out_bytes        => length( $client->{out} // '' ),
+              };
+        }
+        my $result = $real_route_subscription->(@_);
+        if ($wanted) {
+            push @bridge_server_trace,
+              {
+                event     => 'route-return',
+                raw       => $raw,
+                connected => exists $state->{clients}{ $client->{fd} } ? 1 : 0,
+                out_bytes => length( $client->{out} // '' ),
+              };
+        }
+        return $result;
+    };
+
+    my $real_queue_refusal = \&Developer::Dashboard::WebSocket::_queue_subscription_refusal;
+    *Developer::Dashboard::WebSocket::_queue_subscription_refusal = sub {
+        my ( $client, $identity, $message, @extra ) = @_;
+        if ( exists $bridge_trace_client{ $client->{fd} } ) {
+            push @bridge_server_trace,
+              {
+                event      => 'refusal-queued',
+                identity   => $identity,
+                message    => $message,
+                out_before => length( $client->{out} // '' ),
+              };
+        }
+        my $result = $real_queue_refusal->(@_);
+        if ( exists $bridge_trace_client{ $client->{fd} } ) {
+            push @bridge_server_trace,
+              {
+                event     => 'refusal-buffered',
+                identity  => $identity,
+                out_bytes => length( $client->{out} // '' ),
+              };
+        }
+        return $result;
+    };
+
+    my $real_flush_client = \&Developer::Dashboard::WebSocket::_flush_client;
+    *Developer::Dashboard::WebSocket::_flush_client = sub {
+        my ( $state, $client ) = @_;
+        my $identity = $bridge_trace_client{ $client->{fd} };
+        my $before = length( $client->{out} // '' );
+        my $result = $real_flush_client->(@_);
+        if ( defined $identity && $before ) {
+            push @bridge_server_trace,
+              {
+                event     => 'flush-result',
+                identity  => $identity,
+                before    => $before,
+                after     => length( $client->{out} // '' ),
+                connected => exists $state->{clients}{ $client->{fd} } ? 1 : 0,
+              };
+        }
+        return $result;
+    };
+}
 my $started = 0;
 if ($server) {
     $started = eval { $server->start; 1 } ? 1 : 0;
@@ -337,16 +414,20 @@ NODE
     # The coverage scenarios (Ryan's ruling, 9 Dec 2026, on the
     # V8 measurement of the shipped library).
     my $st = $obs{status_routed_through_library} // {};
-    ok( ( $st->{summaries} // 0 ) >= 1 && ( $st->{rows} // 0 ) >= 1
+    my $status_route_ok = ( $st->{summaries} // 0 ) >= 1 && ( $st->{rows} // 0 ) >= 1
           && ( $st->{splitDeliveries} // 0 ) >= 2
           && ( $st->{collectorsSnapshots} // 0 ) >= 1
-          && !$st->{statusSawCollectorsSnapshot},
+          && !$st->{statusSawCollectorsSnapshot};
+    ok( $status_route_ok,
         'the status command routes through the library to its own handlers, snapshot split and identities apart' )
       or diag 'status phase: ' . $JSON->encode($st);
     my $rf = $obs{refusal_attributed} // {};
-    ok( !$rf->{a} && !$rf->{b} && !$rf->{s} && $rf->{cmd},
+    my $refusal_route_ok = !$rf->{a} && !$rf->{b} && !$rf->{s} && $rf->{cmd};
+    ok( $refusal_route_ok,
         'a refused subscription is delivered only to the handler of the identity it answers' )
       or diag 'refusal phase: ' . $JSON->encode($rf);
+    diag 'bridge server route/refusal/flush trace: ' . $JSON->encode(\@bridge_server_trace)
+      if !$status_route_ok || !$refusal_route_ok;
     my $uj = $obs{plain_json_routed_by_identity} // {};
     ok( !$uj->{statusGot} && !$uj->{collectorsGot} && $uj->{cmdGot},
         'a JSON frame is routed by its envelope identity alone, to the producing command and nowhere else' )
