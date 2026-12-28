@@ -58,6 +58,17 @@ Unreleased
     automatic idle collectors still enter restart selection, and a surviving
     supervisor plus any restarts it prevents remain explicit in the result.
 
+  - The Issue 547 native WSS workflow is documented as Linux AMD64, Linux
+    ARM64 and macOS ARM64 runtime proof plus Windows XS/native build-only
+    checks; Windows runtime and owner-watch proof are not claimed. Windows
+    ephemeral TCP range parsing now reads numeric fields without depending on
+    translated labels and rejects malformed output without conditionally
+    declaring parser variables. Test-port allocation searches both non-privileged
+    intervals outside the configured ephemeral range and retains occupancy,
+    reservation and exhaustion checks. The workflow contract test skips only
+    for distribution archives and fails in a checkout if the workflow is
+    missing.
+
   - The system menu monitor now increases its capped retry backoff when a
     replacement watcher cannot publish its identity note. Each failed child
     must be confirmed ended before another replacement starts, and the
