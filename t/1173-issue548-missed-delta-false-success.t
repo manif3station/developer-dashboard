@@ -1105,9 +1105,10 @@ SKIP: {
     unlink $near_status or die "cannot remove $near_status: $!";
     unlink $home_status or die "cannot remove $home_status: $!";
     $config->save_global( { %{ $config->load_global }, collectors => [$macmenu_job] } );
+    my $macmenu_record_name = $macmenu_job->{indicator}{name} // $macmenu_job->{name};
     my $isolated_macmenu_status = File::Spec->catfile(
-        $status_roots[0], 'macmenu-test', 'status.json' );
-    make_path( File::Spec->catdir( $status_roots[0], 'macmenu-test' ) );
+        $status_roots[0], $macmenu_record_name, 'status.json' );
+    make_path( File::Spec->catdir( $status_roots[0], $macmenu_record_name ) );
     write_file( $isolated_macmenu_status, "this is not json\n" );
     ok( -f $isolated_macmenu_status
           && !defined $root_store->_read_indicator_file_uncached($isolated_macmenu_status),
