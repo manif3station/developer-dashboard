@@ -342,7 +342,7 @@ NODE
           && ( $st->{collectorsSnapshots} // 0 ) >= 1
           && !$st->{statusSawCollectorsSnapshot},
         'the status command routes through the library to its own handlers, snapshot split and identities apart' )
-      or diag 'status phase: ' . join( ', ', map { "$_=$st->{$_}" } sort keys %$st );
+      or diag 'status phase: ' . $JSON->encode($st);
     my $rf = $obs{refusal_attributed} // {};
     ok( !$rf->{a} && !$rf->{b} && !$rf->{s} && $rf->{cmd},
         'a refused subscription is delivered only to the handler of the identity it answers' )

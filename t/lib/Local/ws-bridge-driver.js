@@ -4227,6 +4227,8 @@ async function runcmdMain() {
       splitDeliveries: st.length,
       collectorsSnapshots: col.filter((f) => f.raw.indexOf('"hash"') >= 0).length,
       statusSawCollectorsSnapshot: st.some((f) => f.raw.indexOf('"hash"') >= 0),
+      statusFrames: st.map((f) => f.raw),
+      collectorFrames: col.map((f) => f.raw),
     });
     // A command whose output is a JSON object: routing is on
     // the frame envelope's identity alone (item 87), so the
