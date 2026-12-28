@@ -848,6 +848,13 @@ SKIP: {
                 map { JSON::XS->new->encode($_) } @{ $early_empty_frames{ $early_a->{fd} } || [] } );
             is( scalar keys %{$early_baseline}, 0,
                 'premise: first subscriber receives the empty baseline while the builder is flagged empty' );
+            my $received_empty_snapshot = grep {
+                ref $_->{payload} eq 'HASH'
+                  && ref $_->{payload}{hash} eq 'HASH'
+                  && !keys %{ $_->{payload}{hash} }
+            } @{ $early_empty_frames{ $early_a->{fd} } || [] };
+            ok( $received_empty_snapshot,
+                'first subscriber receives an actual empty snapshot frame' );
 
             unlink $empty_flag;
             Developer::Dashboard::WebSocket::_route_subscription(
