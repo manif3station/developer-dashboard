@@ -741,7 +741,7 @@ sub _expand_env_value {
     my $value = defined $args{value} ? $args{value} : '';
     # Expand only the leading home marker, retaining the inserted home as a
     # literal value while ordinary variables in the original tail are expanded.
-    my ( $home_token, $literal_home );
+    my ( $home_token, $literal_home, $trailing_home_separator );
     if ( defined $ENV{HOME} && $ENV{HOME} ne '' ) {
         my $paths = Developer::Dashboard::PathRegistry->new( home => $ENV{HOME} );
         my $home = $paths->home;
@@ -761,6 +761,7 @@ sub _expand_env_value {
         }
         if ( defined $marker ) {
             my $tail = substr( $value, length($marker) );
+            my $suffix_ends_in_separator = $tail =~ /$separator_re\z/ ? 1 : 0;
             $tail =~ s/\A$separator_re//;
             my $parent_levels = 0;
             while ( $tail =~ s/\A(\.\.|\.)(?=$separator_re|\z)// ) {
@@ -772,6 +773,8 @@ sub _expand_env_value {
             my $literal_paths = Developer::Dashboard::PathRegistry->new( home => $home_token );
             $value = $literal_paths->home_path( { literal_suffix => $tail } );
             $literal_home = $paths->home_path( { parent_levels => $parent_levels } );
+            $trailing_home_separator = $windows_paths ? '\\' : '/'
+              if !length($tail) && $suffix_ends_in_separator;
             if ( length($tail) && $literal_home =~ /$separator_re\z/ ) {
                 $value =~ s/\Q$home_token\E$separator_re/$home_token/;
             }
@@ -784,8 +787,11 @@ sub _expand_env_value {
     )/ge;
     $value =~ s/\$([A-Za-z_][A-Za-z0-9_]*)/$class->_lookup_env_symbol($1)/ge;
     $value =~ s/\Q$home_token\E/$literal_home/ if defined $home_token;
+    $value .= $trailing_home_separator
+      if defined $trailing_home_separator && $value !~ /\Q$trailing_home_separator\E\z/;
     $value =~ s/\A([A-Za-z]:)\\/$1/
-      if defined $home_token && $literal_home =~ /\A[A-Za-z]:\z/ && File::Spec->catdir( 'probe', 'child' ) =~ /\\/;
+      if defined $home_token && !defined $trailing_home_separator && $literal_home =~ /\A[A-Za-z]:\z/
+      && File::Spec->catdir( 'probe', 'child' ) =~ /\\/;
     return $value;
 }
 

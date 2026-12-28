@@ -301,8 +301,16 @@ sub _existing_layer_dirs_for {
         return @{ $snapshots->{$key} } if exists $snapshots->{$key};
     }
 
+    my $windows_paths = File::Spec->catdir( 'probe', 'child' ) =~ /\\/;
+    my $bare_drive_parent = $windows_paths && $parent =~ /\A[A-Za-z]:\z/;
     my $join = $parent eq $self->home
       ? sub { $self->home_path(@_) }
+      : $bare_drive_parent
+      ? sub {
+        my $path = File::Spec->catdir( $parent, @_ );
+        $path =~ s/\A([A-Za-z]:)\\/$1/;
+        return $path;
+      }
       : sub { File::Spec->catdir( $parent, @_ ) };
     my $primary = $join->('.developer-dashboard');
     my $alias   = $join->('.d2');

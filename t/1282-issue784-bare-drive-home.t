@@ -143,8 +143,22 @@ is_deeply( $posix_config->_expand_path_aliases( { fixture => '$HOME/a\\b' } ),
     is( $@, '', 'EnvLoader accepts a literal assignment when HOME is the nonempty string zero' );
     is( $result && $result->{env}{ISSUE784_LITERAL}, 'value',
         'EnvLoader loads the literal assignment without treating HOME zero as missing' );
-    is( $result && $result->{env}{ISSUE784_HOME_PATH}, '0/cache',
+    is( $result && $result->{env}{ISSUE784_HOME_PATH}, File::Spec->catdir( '0', 'cache' ),
         'EnvLoader preserves HOME zero when expanding a leading home marker' );
+}
+{
+    my $env_file = File::Spec->catfile( $sandbox, 'home-prefix.env' );
+    open my $fh, '>', $env_file or die "Unable to write $env_file: $!";
+    print {$fh} "PREFIX=\$HOME/\nTARGET=\${PREFIX}cache\n";
+    close $fh or die "Unable to close $env_file: $!";
+    my $result = Developer::Dashboard::EnvLoader->load_files_into_hash(
+        files    => [$env_file],
+        base_env => { HOME => $sandbox },
+    );
+    is( $result->{env}{PREFIX}, $sandbox . File::Spec->catdir( '', '' ),
+        'EnvLoader preserves one trailing native separator after a HOME prefix' );
+    is( $result->{env}{TARGET}, File::Spec->catfile( $sandbox, 'cache' ),
+        'a later env value can append to the HOME prefix without changing its path' );
 }
 {
     local %ENV = %ENV;
@@ -374,6 +388,16 @@ my $home_path = $registry->can('home_path');
         'further lexical parents stay drive-relative instead of becoming a drive root' );
     is( $drive_relative_home->home_path( { parent_levels => 1, literal_suffix => 'cache' } ), 'C:cache',
         'a literal suffix stays drive-relative after the parent reaches the drive current directory' );
+    SKIP: {
+        skip 'lexical drive-relative filesystem names are unavailable on native Windows', 1 if $^O eq 'MSWin32';
+        my $old_cwd = getcwd();
+        chdir $sandbox or die "Unable to enter runtime-layer sandbox $sandbox: $!";
+        make_path('C:.developer-dashboard');
+        my $other_drive_paths = Developer::Dashboard::PathRegistry->new( home => 'D:Users\casey' );
+        is_deeply( [ $other_drive_paths->_existing_layer_dirs_for('C:') ], ['C:.developer-dashboard'],
+            'runtime-layer lookup keeps a bare-drive parent drive-relative when it differs from home' );
+        chdir $old_cwd or die "Unable to restore working directory $old_cwd: $!";
+    }
 }
 {
     local @File::Spec::ISA = ('File::Spec::Unix');
@@ -474,7 +498,7 @@ sub _behavioral_path_pins {
 sub _native_windows_scratch_drive_pins {
     my ($hook_key_sub) = @_;
     SKIP: {
-        skip 'native drive IO is only exercised on Windows; File::Spec lexical pins run on other hosts', 44
+        skip 'native drive IO is only exercised on Windows; File::Spec lexical pins run on other hosts', 45
           if $^O ne 'MSWin32';
 
         my $old_cwd = getcwd();
@@ -543,6 +567,11 @@ sub _native_windows_scratch_drive_pins {
                 'native d2 command-hook key uses normalized per-drive HOME' );
             $ENV{HOME} = "$drive:";
             my $paths = Developer::Dashboard::PathRegistry->new( home => $resolved );
+
+            my $home_layer = File::Spec->catdir( $current, '.developer-dashboard' );
+            make_path($home_layer);
+            is_deeply( [ $paths->_existing_layer_dirs_for("$drive:") ], ["$drive:.developer-dashboard"],
+                'runtime-layer lookup finds a bare-drive parent under its per-drive current directory' );
 
             my @helper_candidates = Developer::Dashboard::InternalCLI::_home_private_cli_root_candidates();
             is_deeply( \@helper_candidates,
