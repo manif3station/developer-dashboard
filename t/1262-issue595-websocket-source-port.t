@@ -5,7 +5,7 @@ use warnings;
 
 use FindBin qw($Bin);
 use File::Spec;
-use Test::More tests => 23;
+use Test::More tests => 24;
 
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
 use Developer::Dashboard::WebSocket;
@@ -155,6 +155,14 @@ my $wrong_host_port = _handshake_response(
 );
 like( $wrong_host_port, qr/\AHTTP\/1\.1 403\b.*Host port does not match/s,
     'an explicit Host port must name the actual WebSocket listener' );
+
+my $host_outer_whitespace = _handshake_response(
+    8080, 9100,
+    "Host: 127.0.0.1:9100 \t",
+    'Origin: http://127.0.0.1:8080',
+);
+like( $host_outer_whitespace, qr/\AHTTP\/1\.1 101\b/,
+    'optional whitespace at the outer edge of Host is accepted before listener-port validation' );
 
 my $malformed_host_port = _handshake_response(
     8080, 9100,

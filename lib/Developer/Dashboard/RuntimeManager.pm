@@ -20,6 +20,7 @@ use Developer::Dashboard::TimeUtils qw(_now_iso8601);
 use Developer::Dashboard::InternalCLI ();
 use Developer::Dashboard::JSON qw(json_decode json_decode_stored json_decode_stored_state json_encode_stored);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
+use Developer::Dashboard::Web::Source qw(valid_port);
 use Developer::Dashboard::ProcessSupervision qw(
     _current_perl_command
     _perl_library_args
@@ -236,7 +237,7 @@ sub start_web {
         # a later stop proves it instead of guessing from a
         # title. Best effort beside the serve itself.
         eval { $self->{files}->write( 'web_pid', "$$\n" ); 1; };
-        my $companion_started = eval { $self->_start_websocket_companion; 1 };
+        my $companion_started = eval { $self->_start_websocket_companion($port); 1 };
         if ( !$companion_started ) {
             my $companion_error = $@ || 'the websocket companion did not start';
             $self->_clear_own_web_starting_record;
@@ -343,7 +344,7 @@ sub start_web {
     );
 }
 
-# _start_websocket_companion()
+# _start_websocket_companion($serving_port)
 # Starts the item 80 WebSocket server (Developer::Dashboard::WebSocket)
 # alongside the foreground web service, so the websocket lifecycle
 # follows the web: it starts with the web, on the web settings'
@@ -354,10 +355,10 @@ sub start_web {
 # its required wss endpoint is unavailable. A retained companion
 # is asked to start again so its own lifecycle check can detect a
 # retired serving loop and restart that generation.
-# Input: none.
+# Input: actual public HTTP or HTTPS serving port.
 # Output: true when the companion is running, false when it is not.
 sub _start_websocket_companion {
-    my ($self) = @_;
+    my ( $self, $serving_port ) = @_;
     my $ssl = $ENV{DEVELOPER_DASHBOARD_WEB_SSL} ? 1 : 0;
     my $started = eval {
         my $server = $self->{websocket_server};
@@ -367,8 +368,9 @@ sub _start_websocket_companion {
                 paths => $self->{paths},
                 ssl   => $ssl,
             );
-            my $public_port = Developer::Dashboard::WebSocket::_valid_port(
-                $ENV{DEVELOPER_DASHBOARD_WEB_PORT} );
+            my $public_port = defined $serving_port
+              ? valid_port($serving_port)
+              : valid_port( $ENV{DEVELOPER_DASHBOARD_WEB_PORT} );
             $websocket_args{serving_port} = $public_port if defined $public_port;
             $server = Developer::Dashboard::WebSocket->new(%websocket_args);
             # Issue 343, arm one: register this process's

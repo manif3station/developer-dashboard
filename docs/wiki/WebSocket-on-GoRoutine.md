@@ -324,6 +324,19 @@ listener, then accepts the secure WebSocket connection requested by
 the page bridge. The native threadless HTTPS pin covers that service
 path as well as the ordinary web endpoint.
 
+Browser source checks judge the actual public web serving port. A
+trusted local Origin, or Referer when Origin is absent, must use that port;
+RuntimeManager passes it explicitly, including an overridden `--port` and
+the SSL front-proxy. The shared authority parser applies the HTTP/WebSocket
+default ports 80 and the HTTPS/WebSocket Secure default 443. An explicit
+Host port must equal the bound WebSocket listener port. Optional HTTP
+whitespace at the outer edges of a Host field is trimmed; whitespace inside
+the authority remains invalid, and explicit port spellings must use ASCII
+decimal digits. An absent or empty Host skips only that Host check; it does
+not make a cross-port browser source trusted. Duplicate Host, Origin or
+Referer headers are refused rather than letting a later value hide an earlier
+authority.
+
 ## Using it
 
 Pages do not hand-roll sockets. The web serves a small bridge at
