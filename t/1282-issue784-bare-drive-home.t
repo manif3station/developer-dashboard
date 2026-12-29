@@ -60,6 +60,11 @@ my $registry;
     local *Developer::Dashboard::PathRegistry::normalize_home = sub { return $_[-1] };
     $registry = Developer::Dashboard::PathRegistry->new( home => 'C:' );
 }
+is( Developer::Dashboard::PathRegistry->normalize_home(), undef,
+    'normalize_home returns undef when called as a class method without a home' );
+is( Developer::Dashboard::PathRegistry::normalize_home('C:', 'ignored'),
+    Developer::Dashboard::PathRegistry::normalize_home('C:'),
+    'function-style normalize_home uses its first argument even when an extra argument is supplied' );
 
 {
     local @File::Spec::ISA = ('File::Spec::Win32');
@@ -67,8 +72,8 @@ my $registry;
     local *Developer::Dashboard::PathRegistry::normalize_home = sub { return $_[-1] };
 
     my $registry = Developer::Dashboard::PathRegistry->new( home => 'C:' );
-    is( $registry->home_runtime_path, 'C:.developer-dashboard',
-        'home runtime layer joins drive-relative home without inserting a root separator' );
+    is( $registry->home_path('.developer-dashboard'), 'C:.developer-dashboard',
+        'home join keeps a bare drive-relative child from inserting a root separator' );
 
     my $doctor = Developer::Dashboard::Doctor->new( paths => $registry );
     my @roots = $doctor->_known_roots;
@@ -498,7 +503,7 @@ sub _behavioral_path_pins {
 sub _native_windows_scratch_drive_pins {
     my ($hook_key_sub) = @_;
     SKIP: {
-        skip 'native drive IO is only exercised on Windows; File::Spec lexical pins run on other hosts', 45
+        skip 'native drive IO is only exercised on Windows; File::Spec lexical pins run on other hosts', 47
           if $^O ne 'MSWin32';
 
         my $old_cwd = getcwd();
@@ -514,7 +519,7 @@ sub _native_windows_scratch_drive_pins {
         }
         if ( !$mapped ) {
             remove_tree($scratch);
-            skip 'no unused drive letter could be mapped with the native subst command', 44;
+            skip 'no unused drive letter could be mapped with the native subst command', 47;
         }
         ( $ISSUE784_SUBST_DRIVE, $ISSUE784_SUBST_SCRATCH, $ISSUE784_SUBST_ORIGINAL_CWD ) =
           ( $drive, $scratch, $old_cwd );
@@ -568,10 +573,24 @@ sub _native_windows_scratch_drive_pins {
             $ENV{HOME} = "$drive:";
             my $paths = Developer::Dashboard::PathRegistry->new( home => $resolved );
 
+            my $alias_layer = File::Spec->catdir( $current, '.d2' );
+            make_path($alias_layer);
+            my $alias_paths = Developer::Dashboard::PathRegistry->new( home => $resolved );
+            is( $alias_paths->home_runtime_path, $alias_layer,
+                'native scratch drive selects the existing alias runtime layer when canonical is absent' );
+
             my $home_layer = File::Spec->catdir( $current, '.developer-dashboard' );
             make_path($home_layer);
-            is_deeply( [ $paths->_existing_layer_dirs_for("$drive:") ], ["$drive:.developer-dashboard"],
-                'runtime-layer lookup finds a bare-drive parent under its per-drive current directory' );
+            my $canonical_paths = Developer::Dashboard::PathRegistry->new( home => $resolved );
+            is( $canonical_paths->home_runtime_path, $home_layer,
+                'native scratch drive selects the canonical runtime layer when both names exist' );
+            is_deeply( [ $canonical_paths->_existing_layer_dirs_for("$drive:") ],
+                [ "$drive:.developer-dashboard", "$drive:.d2" ],
+                'native runtime-layer discovery returns both names under the per-drive current directory' );
+
+            is_deeply( [ $paths->_existing_layer_dirs_for("$drive:") ],
+                [ "$drive:.developer-dashboard", "$drive:.d2" ],
+                'runtime-layer lookup finds a distinct bare-drive parent under its per-drive current directory' );
 
             my @helper_candidates = Developer::Dashboard::InternalCLI::_home_private_cli_root_candidates();
             is_deeply( \@helper_candidates,
@@ -901,7 +920,7 @@ From the repository root, run:
 
   prove -lv t/1282-issue784-bare-drive-home.t
 
-The lexical pins run on every host. The Windows-only IO section uses a temporary directory mapped through C<subst> to an unused drive letter, enters a per-drive current directory under that mapping, and then uses the bare drive as HOME. It verifies the mapping resolves the current directory inside the fixture before creating any canaries. It also checks HOMEDRIVE with dot and rooted HOMEPATH values, pins the d2 command-hook key against the raw and normalized HOME values, and rejects a helper planted only at the mapped drive root through both candidate enumeration and the asset resolver. If the test is not running on Windows, its 44 native assertions have a named skip. If no unused letter can be mapped with C<subst>, the same assertions are skipped with that explicit reason.
+The lexical pins run on every host. The Windows-only IO section uses a temporary directory mapped through C<subst> to an unused drive letter, enters a per-drive current directory under that mapping, and then uses the bare drive as HOME. It verifies the mapping resolves the current directory inside the fixture before creating any canaries. It also checks HOMEDRIVE with dot and rooted HOMEPATH values, pins the d2 command-hook key against the raw and normalized HOME values, and rejects a helper planted only at the mapped drive root through both candidate enumeration and the asset resolver. If the test is not running on Windows, its 47 native assertions have a named skip. If no unused letter can be mapped with C<subst>, the same assertions are skipped with that explicit reason.
 
 
 The Windows fixture also verifies Config aliases and EnvLoader expansion/runtime-layer behavior with C<HOME> set to the bare mapped drive. Web/App must include the normalized home static root and exclude the mapped drive-root candidate. The fixture gives config and cli canary trees a broad Everyone read ACL with list-form C<icacls> calls, verifies the DACL is readable and not owner-only, and snapshots parsed ACE arrays returned by C<Developer::Dashboard::Platform::_windows_icacls_aces>. It runs the narrow doctor audit and shell-bootstrap fix seams, then compares DACL entries and canary bytes. It does not call full C<Doctor::run(fix =E<gt> 1)>, which could stage other managed files. A cleanup guard restores the original working directory, removes the SUBST mapping, and deletes the temporary directory even if a fixture assertion or IO operation dies.
