@@ -742,9 +742,13 @@ eval { $server->stop }; $server = undef;
 eval { $server->stop } if $server;
 $server = undef;
 my $custom_port_blocked = $w;
+# On POSIX, address reuse lets this fixture rebind after earlier
+# connections enter TIME_WAIT. On Windows, the default exclusive bind
+# is required: SO_REUSEADDR permits two listeners to share the port.
+my %custom_blocker_options = $^O eq 'MSWin32' ? () : ( ReuseAddr => 1 );
 my $custom_port_blocker = IO::Socket::INET->new(
     LocalAddr => '127.0.0.1', LocalPort => $custom_port_blocked,
-    Listen => 4, Proto => 'tcp', ReuseAddr => 1,
+    Listen => 4, Proto => 'tcp', %custom_blocker_options,
 ) or die "custom-port bind-race blocker on $custom_port_blocked: $!";
 my $failed_start_stop_calls = 0;
 my $real_websocket_stop = \&Developer::Dashboard::WebSocket::stop;
@@ -846,6 +850,11 @@ headers are refused even if their last values look trusted. The SSL
 front-proxy serves HTTPS on its public port; a TLS handshake with the
 WebSocket companion carries that public HTTPS port in its Origin, and stale
 or alien HTTPS ports are refused.
+
+The bind-race blocker uses address reuse on POSIX to avoid a false collision
+from recent accepted sockets. Windows keeps the default exclusive bind so the
+fixture blocks the server reliably instead of allowing two listeners to share
+the port.
 
 =head2 Internal test helpers
 
