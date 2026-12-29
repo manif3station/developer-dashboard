@@ -49,24 +49,26 @@ my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
 delete $ENV{DEVELOPER_DASHBOARD_WEB_PORT};
 
 sub _collect_distinct_ports {
-    my ( $n, $limit, $next_port ) = @_;
+    my ( $n, $limit, $next_port, @reserved_ports ) = @_;
     my ( @p, %seen );
+    my %reserved = map { $_ => 1 } grep { defined $_ && !ref $_ } @reserved_ports;
     my $attempts = 0;
     while ( $attempts < $limit && @p < $n ) {
         $attempts++;
         my $p = $next_port->();
-        next if $seen{$p}++ || $p == 80 || $p == 443;
+        next if !defined $p || ref $p || $reserved{$p} || $seen{$p}++ || $p == 80 || $p == 443;
         push @p, $p;
     }
     return ( \@p, $attempts );
 }
 
 sub distinct_ports {
-    my ($n) = @_;
+    my ( $n, @reserved_ports ) = @_;
     my ( $p, $attempts ) = _collect_distinct_ports(
         $n,
         200,
         sub { Local::WebSocketProbe::free_port() },
+        @reserved_ports,
     );
     BAIL_OUT("could not find $n distinct free ports in 200 tries") if @$p < $n;
     return @$p;
@@ -97,35 +99,69 @@ if ($collect_distinct_ports) {
     is_deeply( $partial, [62003], 'exhausted allocation returns only the distinct ports obtained' );
     is( $failed_attempts, 4, 'exhausted allocation stops at its configured attempt limit' );
     is( $failed_calls, 4, 'exhausted allocation never calls its port source beyond the limit' );
+
+    my @reserved_candidates = ( 62001, 62002 );
+    my ( $reserved, $reserved_attempts ) = $collect_distinct_ports->(
+        1,
+        3,
+        sub { shift @reserved_candidates },
+        62001,
+    );
+    is_deeply( $reserved, [62002], 'port allocation excludes every previously published port' );
+    is( $reserved_attempts, 2, 'reserved-port candidates still count within the bounded retry budget' );
 }
 
-my ( $server, $ws );
+my ( $server, $ws, $w, $web, $other, $alien, $H );
 sub start_with {
     my (%web) = @_;
     eval { $server->stop } if $server;
-    $ws = $web{websocket_port};
-    Local::WebSocketProbe::set_web_config( $config,
-        { host => '127.0.0.1', ssl_subject_alt_names => ['dash729.local'], %web } );
-    my $st = $config->web_settings;
-    is( $st->{websocket_port}, $ws, "premise: config websocket_port $ws" );
-    is( $st->{port}, $web{port}, "premise: config serving port $web{port}" );
-    $server = Developer::Dashboard::WebSocket->new( paths => $paths );
-    my $started = eval { $server->start; 1 };
-    if ( !$started ) {
-        my $start_error = $@ || 'unknown startup error';
-        my @threads = eval { require threads; threads->list() };
-        my $thread_state = @threads
-          ? join ',', map {
-              join ':', $_->tid, ( $_->is_running ? 'running' : 'stopped' ),
-                ( $_->is_joinable ? 'joinable' : 'not-joinable' )
-          } @threads
-          : 'unavailable';
-        my $source = $INC{'Developer/Dashboard/WebSocket.pm'} || 'not-loaded';
-        BAIL_OUT(
-            "websocket listener on $ws did not start: $start_error"
-              . "; source=$source; generation=$server->{generation};"
-              . " run_context=$server->{ctx_run}; threads=$thread_state"
-        );
+    my $previous_ws = $web{websocket_port};
+    my $previous_web = $web{port};
+    my $previous_other = $other;
+    for my $attempt ( 1 .. 3 ) {
+        $ws = $web{websocket_port};
+        Local::WebSocketProbe::set_web_config( $config,
+            { host => '127.0.0.1', ssl_subject_alt_names => ['dash729.local'], %web } );
+        my $st = $config->web_settings;
+        is( $st->{websocket_port}, $ws, "premise: config websocket_port $ws" );
+        is( $st->{port}, $web{port}, "premise: config serving port $web{port}" );
+        $server = Developer::Dashboard::WebSocket->new( paths => $paths );
+        my $started = eval { $server->start; 1 };
+        if ( !$started ) {
+            my $start_error = $@ || 'unknown startup error';
+            if ( $start_error =~ /Unable to bind the websocket listener/ && $attempt < 3 ) {
+                $server = undef;
+                close $alien or BAIL_OUT("could not close old alien listener: $!") if $alien;
+                ( $w, $web, $other ) = distinct_ports( 3, $previous_ws, $previous_web, $previous_other );
+                $alien = IO::Socket::INET->new(
+                    LocalAddr => '127.0.0.1', LocalPort => $other,
+                    Listen => 4, Proto => 'tcp',
+                ) or BAIL_OUT("could not recreate alien listener on $other: $!");
+                $H = "Host: 127.0.0.1:$w";
+                $web{websocket_port} = $w
+                  if defined $web{websocket_port} && $web{websocket_port} == $previous_ws;
+                $web{port} = $web
+                  if defined $web{port} && defined $previous_web && $web{port} == $previous_web;
+                $previous_ws = $w;
+                $previous_web = $web;
+                $previous_other = $other;
+                next;
+            }
+            my @threads = eval { require threads; threads->list() };
+            my $thread_state = @threads
+              ? join ',', map {
+                  join ':', $_->tid, ( $_->is_running ? 'running' : 'stopped' ),
+                    ( $_->is_joinable ? 'joinable' : 'not-joinable' )
+              } @threads
+              : 'unavailable';
+            my $source = $INC{'Developer/Dashboard/WebSocket.pm'} || 'not-loaded';
+            BAIL_OUT(
+                "websocket listener on $ws did not start: $start_error"
+                  . "; source=$source; generation=$server->{generation};"
+                  . " run_context=$server->{ctx_run}; threads=$thread_state"
+            );
+        }
+        last;
     }
     my $probe = IO::Socket::INET->new( PeerAddr => '127.0.0.1', PeerPort => $ws, Proto => 'tcp', Timeout => 5 );
     ok( $probe, "premise: listener really bound 127.0.0.1:$ws" )
@@ -137,6 +173,20 @@ sub hs {
     my (@lines) = @_;
     my $s = IO::Socket::INET->new( PeerAddr => '127.0.0.1', PeerPort => $ws, Proto => 'tcp', Timeout => 5 )
       or return ( 0, "connect failed $!" );
+    return _hs_over_socket( $s, @lines );
+}
+sub hs_tls {
+    my (@lines) = @_;
+    my $s = IO::Socket::SSL->new(
+        PeerAddr        => '127.0.0.1',
+        PeerPort        => $ws,
+        SSL_verify_mode => 0,
+        Timeout         => 5,
+    ) or return ( 0, 'TLS connect failed: ' . IO::Socket::SSL::errstr() );
+    return _hs_over_socket( $s, @lines );
+}
+sub _hs_over_socket {
+    my ( $s, @lines ) = @_;
     my $key = encode_base64( '0123456789abcdef', '' );
     print {$s} join( "\r\n", 'GET / HTTP/1.1', @lines, 'Upgrade: websocket',
         'Connection: Upgrade', "Sec-WebSocket-Key: $key", 'Sec-WebSocket-Version: 13' ) . "\r\n\r\n";
@@ -153,6 +203,13 @@ sub hs {
 sub cell {
     my ( $want, $name, @lines ) = @_;
     my ( $code, $cause ) = hs(@lines);
+    is( $code, $want, $name ) or diag "cause: $cause";
+    like( $cause, qr/Handshake refused: \S/, "$name - refusal named" ) if $want == 403;
+    return $cause;
+}
+sub cell_tls {
+    my ( $want, $name, @lines ) = @_;
+    my ( $code, $cause ) = hs_tls(@lines);
     is( $code, $want, $name ) or diag "cause: $cause";
     like( $cause, qr/Handshake refused: \S/, "$name - refusal named" ) if $want == 403;
     return $cause;
@@ -182,7 +239,7 @@ sub _command_available {
 # Input: log path and positive maximum number of bytes to include.
 # Output: labelled log tail, or a labelled reason when the log cannot be read.
 sub _diagnostic_log_tail {
-    my ( $path, $limit ) = @_;
+    my ( $path, $limit, $after_seek ) = @_;
     return '[unavailable: invalid diagnostic path]' if !defined $path || ref $path || $path eq '';
     return '[unavailable: invalid diagnostic byte limit]' if !defined $limit || $limit !~ /\A[1-9]\d*\z/;
     open my $fh, '<:raw', $path
@@ -199,9 +256,10 @@ sub _diagnostic_log_tail {
         close $fh;
         return "[unavailable: cannot seek $path: $error]";
     }
-    local $/;
-    my $content = <$fh>;
-    if ( !defined $content ) {
+    $after_seek->($path) if ref $after_seek eq 'CODE';
+    my $content;
+    my $read = read $fh, $content, $limit;
+    if ( !defined $read ) {
         my $error = $!;
         close $fh;
         return "[unavailable: cannot read $path: $error]";
@@ -330,6 +388,23 @@ like( _diagnostic_log_tail( $diagnostic_path, 32 ), qr/latest startup failure\n\
     'startup diagnostic tail includes the final child error' );
 like( _diagnostic_log_tail( $diagnostic_path, 32 ), qr/\A\[last 32 bytes of /,
     'startup diagnostic tail states when older output was clipped' );
+my ( $growing_log_fh, $growing_log_path ) = tempfile();
+binmode $growing_log_fh;
+print {$growing_log_fh} 'abcdefgh';
+close $growing_log_fh or die "close growing diagnostic fixture: $!";
+my $growing_tail = _diagnostic_log_tail(
+    $growing_log_path,
+    4,
+    sub {
+        open my $append, '>>:raw', $growing_log_path
+          or die "append growing diagnostic fixture: $!";
+        print {$append} 'later bytes';
+        close $append or die "close appended diagnostic fixture: $!";
+    },
+);
+my ( undef, $growing_content ) = split /\n/, $growing_tail, 2;
+is( $growing_content, 'efgh',
+    'startup diagnostic reads no more than the byte limit after the log grows' );
 like( _diagnostic_log_tail( "$diagnostic_path.missing", 32 ), qr/\A\[unavailable: /,
     'missing startup log is reported explicitly' );
 my ( $stderr_fh, $stderr_path ) = tempfile();
@@ -344,12 +419,31 @@ unlink $stderr_path or die "remove stderr diagnostic fixture: $!";
 ok( !_command_available( 'openssl', $home ),
     'TLS prerequisite lookup detects a PATH directory without openssl' );
 
-my ( $w, $web, $other ) = distinct_ports(3);
-my $alien = IO::Socket::INET->new( LocalAddr => '127.0.0.1', LocalPort => $other, Listen => 4, Proto => 'tcp' )
+($w, $web, $other) = distinct_ports(3);
+$alien = IO::Socket::INET->new( LocalAddr => '127.0.0.1', LocalPort => $other, Listen => 4, Proto => 'tcp' )
   or die "alien service: $!";
 ok( $alien, "premise: alien localhost service really bound $other, distinct from web $web and ws $w" );
+$H = "Host: 127.0.0.1:$w";
+my $blocked_websocket_port = $w;
+my ( $previous_serving_port, $previous_alien_port ) = ( $web, $other );
+my $bind_race_listener = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1', LocalPort => $blocked_websocket_port,
+    Listen => 4, Proto => 'tcp',
+) or die "bind-race blocker on $blocked_websocket_port: $!";
 start_with( websocket_port => $w, port => $web );
-my $H = "Host: 127.0.0.1:$w";
+isnt( $w, $blocked_websocket_port,
+    'bind race refreshes the websocket listener port after the original port is occupied' );
+isnt( $web, $previous_serving_port,
+    'bind race refreshes the serving port with the complete port set' );
+isnt( $other, $previous_alien_port,
+    'bind race refreshes the alien service port with the complete port set' );
+is( scalar( keys %{ { map { $_ => 1 } ( $w, $web, $other ) } } ), 3,
+    'bind race leaves three distinct refreshed ports' );
+is( $alien->sockport, $other,
+    'bind race recreates the alien listener on the refreshed alien port' );
+is( $H, "Host: 127.0.0.1:$w",
+    'bind race refreshes the Host header for the new websocket listener' );
+close $bind_race_listener or die "close bind-race blocker: $!";
 
 # Own roads stand
 cell( 101, 'own Origin serving port', $H, "Origin: http://127.0.0.1:$web" );
@@ -538,9 +632,9 @@ eval { $server->stop }; $server = undef;
     ok( $tls, 'real SSL front-proxy accepts TLS on its public serving port' )
       or BAIL_OUT("HTTPS front-proxy TLS handshake failed: " . IO::Socket::SSL::errstr());
     close $tls;
-    cell( 101, 'real SSL --port: own https page connects', $RH, "Origin: https://127.0.0.1:$ssl_actual" );
-    cell( 403, 'real SSL --port: stale config port refused', $RH, "Origin: https://127.0.0.1:$web" );
-    cell( 403, 'real SSL --port: alien refused', $RH, "Origin: https://localhost:$other" );
+    cell_tls( 101, 'real SSL --port: own https page connects', $RH, "Origin: https://127.0.0.1:$ssl_actual" );
+    cell_tls( 403, 'real SSL --port: stale config port refused', $RH, "Origin: https://127.0.0.1:$web" );
+    cell_tls( 403, 'real SSL --port: alien refused', $RH, "Origin: https://localhost:$other" );
     eval { $runtime->stop_web };
     }
 }
@@ -664,13 +758,15 @@ optional list of PATH directories supports deterministic lookup tests. With
 no directory list, the helper uses the process PATH. The return value is true
 when an executable is found and false otherwise.
 
-=item C<_diagnostic_log_tail($path, $limit)>
+=item C<_diagnostic_log_tail($path, $limit, $after_seek)>
 
 Reads at most the final C<$limit> bytes from a startup log and labels the
-result with its path. The arguments are a log path and a positive byte limit.
-It returns the labelled tail or an explicit unavailable reason if the file
-cannot be opened, sized, sought, read, or closed. This keeps startup failure
-reports useful while bounding their size.
+result with its path. The arguments are a log path, a positive byte limit,
+and an optional callback that receives the path after the initial seek. The
+callback models a log that grows during the read. It returns the labelled
+tail or an explicit unavailable reason if the file cannot be opened, sized,
+sought, read, or closed. This keeps startup failure reports useful while
+bounding their size.
 
 =item C<_startup_failure_diagnostics($stdout_path, $stderr_path)>
 
