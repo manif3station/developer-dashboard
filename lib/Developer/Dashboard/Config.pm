@@ -318,6 +318,37 @@ sub indicator_collectors {
     return \@indicators;
 }
 
+# indicator_collector_config_valid(%args)
+# Reports whether raw collector declarations can safely authorise removal of
+# managed indicator records. Malformed declarations are otherwise filtered by
+# indicator_collectors(), making them indistinguishable from an explicit empty
+# set.
+# Input: optional merged_config and matching skill_config_entries snapshots.
+# Output: true when every collector declaration has a valid shape, otherwise 0.
+sub indicator_collector_config_valid {
+    my ( $self, @options ) = @_;
+    my ( $cfg, $skill_config_entries ) = $self->_collector_config_snapshot(@options);
+    my $valid_jobs = sub {
+        my ( $jobs, $declared ) = @_;
+        return 1 if !$declared;
+        return 0 if ref($jobs) ne 'ARRAY';
+        for my $job ( @{$jobs} ) {
+            return 0 if ref($job) ne 'HASH';
+            return 0 if !defined $job->{name} || $job->{name} eq '';
+            next if !exists $job->{indicator};
+            return 0 if ref( $job->{indicator} ) ne 'HASH';
+        }
+        return 1;
+    };
+    return 0 if !$valid_jobs->( $cfg->{collectors}, exists $cfg->{collectors} );
+    for my $entry ( @{$skill_config_entries} ) {
+        next if ref($entry) ne 'HASH' || ref( $entry->{config} ) ne 'HASH';
+        next if !exists $entry->{config}{collectors};
+        return 0 if !$valid_jobs->( $entry->{config}{collectors}, 1 );
+    }
+    return 1;
+}
+
 # _configured_collector_jobs(%args)
 # Merges built-in, layered, and skill collector declarations while preserving
 # identity precedence and the optional checker filter, before caller-specific
@@ -458,10 +489,15 @@ sub _builtin_collectors {
             name     => 'housekeeper',
             code     => <<'PERL',
 my $housekeeper = Developer::Dashboard::Housekeeper->new(
-    paths => Developer::Dashboard::PathRegistry->new(
-        workspace_roots => [ grep { defined && -d } map { "$ENV{HOME}/$_" } qw(projects src work) ],
-        project_roots   => [ grep { defined && -d } map { "$ENV{HOME}/$_" } qw(projects src work) ],
-    ),
+    paths => do {
+        my $paths = Developer::Dashboard::PathRegistry->new;
+        my @roots = grep { -d } map { $paths->home_path($_) } qw(projects src work);
+        Developer::Dashboard::PathRegistry->new(
+            home            => $paths->home,
+            workspace_roots => \@roots,
+            project_roots   => \@roots,
+        );
+    },
 );
 print Developer::Dashboard::JSON::json_encode( $housekeeper->run );
 0;
@@ -1335,8 +1371,18 @@ sub _expand_config_path {
 
     my $home = $self->{paths}->home;
     return $home if defined $home && $path eq '$HOME';
-    return File::Spec->canonpath( $home . substr( $path, 5 ) ) if defined $home && $path =~ /^\$HOME(?=\/)/;
-    return File::Spec->canonpath( $home . substr( $path, 1 ) ) if defined $home && $path =~ /^~/;
+    my $separator_re = $^O eq 'MSWin32' ? qr{[\\/]+} : qr{/+};
+    if ( defined $home && $path =~ /^\$HOME(?=$separator_re)/ ) {
+        my $tail = substr( $path, 5 );
+        $tail =~ s/\A$separator_re//;
+        return $tail eq '' ? $home : $self->{paths}->home_path( grep { length } split $separator_re, $tail );
+    }
+    return $home if defined $home && $path eq '~';
+    if ( defined $home && $path =~ m{^~(?=$separator_re)} ) {
+        my $tail = substr( $path, 2 );
+        $tail =~ s/\A$separator_re//;
+        return $tail eq '' ? $home : $self->{paths}->home_path( grep { length } split $separator_re, $tail );
+    }
 
     return $path;
 }
@@ -1663,9 +1709,21 @@ sub _skill_config_hash {
         next if !-f $config_file;
         open my $fh, '<:raw', $config_file or die "Unable to read $config_file: $!";
         local $/;
-        my $config = eval { json_decode_stored(<$fh>) } || {};
-        close $fh;
-        return {} if ref($config) ne 'HASH';
+        my $raw = <$fh>;
+        close $fh or die "Unable to close $config_file: $!";
+        my $config;
+        my $decoded = eval { $config = json_decode_stored($raw); 1 };
+        if ( !$decoded ) {
+            my $error = $@ || 'unknown JSON decoding error';
+            chomp $error;
+            if ( defined $args{only_key} ) {
+                warn "Unable to decode skill config $config_file during isolated $args{only_key} lookup: $error\n";
+                next;
+            }
+            die "Unable to decode skill config $config_file: $error\n";
+        }
+        die "Skill config $config_file must be a JSON object\n"
+          if ref($config) ne 'HASH';
         if ( defined $args{only_key} ) {
             $config = exists $config->{ $args{only_key} }
               ? { $args{only_key} => $config->{ $args{only_key} } }
@@ -2068,6 +2126,23 @@ collector C<code> and C<cwd>.
 =head1 WHAT USES IT
 
 It is used by init flows, path alias commands, auth/session bootstrap, collector refresh, web server settings, and release/integration tests that verify runtime config behavior.
+
+=head1 INDICATOR COLLECTOR VALIDATION
+
+=head2 indicator_collector_config_valid
+
+Returns a boolean indicating whether raw collector declarations have a shape
+that can safely authorise removal of collector-managed indicator records.
+The ordinary C<indicator_collectors> projection filters malformed entries, so
+an explicit malformed declaration could otherwise look like an empty list.
+This check examines merged repository and layer configuration before that
+filtering occurs.
+
+It accepts the same optional C<merged_config> and
+C<skill_config_entries> pair as C<indicator_collectors>. Both options must be
+provided together. It returns false for a non-array declared collector list,
+a non-hash collector entry, or a malformed indicator declaration. An omitted
+collector list is valid and means that source contributes no collectors.
 
 =head1 ALIAS AND SSL METHODS
 

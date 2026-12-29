@@ -334,6 +334,18 @@ that cannot be loaded means the command is not started. Read
 [Live Streams over WebSocket](WebSocket) before widening a bind; this
 paragraph is a summary, not the contract.
 
+Browser source checks also judge the actual public web serving port. A
+trusted local Origin, or Referer when Origin is absent, must use that port;
+RuntimeManager passes it explicitly, including an overridden `--port` and
+the SSL front-proxy. The shared authority parser applies the HTTP/WebSocket
+defaults 80 and the HTTPS/WebSocket Secure defaults 443. An explicit Host
+port must equal the bound WebSocket listener port. Optional HTTP whitespace
+at the outer edges of a Host field is trimmed; whitespace inside the authority
+remains invalid, and explicit port spellings must use ASCII decimal digits.
+An absent or empty Host skips only that Host check; it does not make a
+cross-port browser source trusted. Duplicate Host, Origin or Referer headers are refused rather than
+letting a later value hide an earlier authority.
+
 One gap belongs here plainly. The companion is plain sockets, with no
 TLS and no proxy in front of it, while the page bridge picks `wss:`
 whenever the page itself was served over HTTPS. So under

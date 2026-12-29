@@ -974,13 +974,16 @@ SKIP: {
 # Transient, unchanged whole: token doors as today, no Edit,
 # no token minted wider than the page itself.
 {
-    my $fixture = _instruction( undef, 'token' );
+    # A token-door control uses safe plain content. The current
+    # runtime refuses caller-supplied executable CODE/template
+    # tokens even when ordinary transient URLs are enabled.
+    my $fixture = join( "\n$sep\n", 'TITLE: Pin697 token', 'HTML: <p>body697-safe-token</p>' ) . "\n";
     my $page = Developer::Dashboard::PageDocument->from_instruction($fixture);
     my ($token) = $store->editable_url($page) =~ /token=(.+)\z/;
     ok( defined $token && length $token, '697 transient: premise, the store mints the fixture token' );
     my $r = _req( path => '/', method => 'GET', query => "mode=render&token=$token" );
     is( $r->[0], 200, '697 transient: render answers 200' );
-    ok( index( $r->[2], 'ran697-42-token' ) >= 0, '697 transient: the render really executed' );
+    like( $r->[2], qr/body697-safe-token/, '697 transient: safe token content renders without executable payload' );
     my @share  = _by_id( $r->[2], 'share-url' );
     my @source = _by_id( $r->[2], 'view-source-url' );
     is( scalar @share,  1, '697 transient: Share once' );
@@ -1100,6 +1103,8 @@ and follows the door to its shape and counter delta.
 One fresh home, the real application in process, counter
 fixtures whose CODE and template PERL both append a letter,
 so inert and executed are numbers rather than impressions.
+The transient-token control uses safe plain HTML because the
+runtime refuses executable caller-supplied token content.
 Anchors are read as a browser reads them, entity-decoded,
 and followed through a once-decoded path as production
 PATH_INFO hands it over.

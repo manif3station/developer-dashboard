@@ -605,8 +605,8 @@ is( $cmdp[1], 'text', '_cmdp returns the payload type as its trailing tuple valu
     like( $err, qr/file is required for saved bookmark Ajax/, 'Ajax rejects a fileless saved bookmark when transient tokens are disabled' );
 }
 
-# Saved-bookmark path, blank file, transient tokens allowed -> falls through to
-# the plain tokenised path with a dotted jvar.
+# Saved-bookmark path, blank file, transient tokens allowed -> still refuses
+# because saved bookmarks must name a handler file.
 {
     local $Developer::Dashboard::Zipper::AJAX_CONTEXT = {
         source              => 'saved',
@@ -614,8 +614,8 @@ is( $cmdp[1], 'text', '_cmdp returns the payload type as its trailing tuple valu
         allow_transient_urls => 1,
     };
     my ( $out, $err ) = ajax_run( jvar => 'root.path', code => 'x', type => 'text' );
-    is( $err, undef, 'Ajax falls through to the tokenised path for a fileless bookmark when transient tokens are allowed' );
-    like( $out, qr/set_chain_value/, 'Ajax emits the tokenised chain-value script on transient fall-through' );
+    like( $err, qr/file is required for saved bookmark Ajax/, 'Ajax refuses a fileless saved bookmark even when transient tokens are allowed' );
+    is( $out, '', 'Ajax emits no unusable token URL for a fileless saved bookmark' );
 }
 
 # Saved source but a blank page_id skips the saved block entirely.

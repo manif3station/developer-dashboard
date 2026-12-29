@@ -279,6 +279,7 @@ sub write_status {
 # update_status($name, $callback)
 # Updates one collector status file under an exclusive lock so concurrent
 # workers can safely merge active-run counters and lifecycle fields.
+# During a stop, lock acquisition is charged to the shared deadline.
 # Input: collector name string and callback that receives the current status
 # hash reference and returns a replacement hash reference.
 # Output: written status file path.
@@ -289,7 +290,16 @@ sub update_status {
     my $paths = $pinned_paths || $self->collector_paths($name);
     my $lock = File::Spec->catfile( $paths->{dir}, '.status.lock' );
     open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
-    flock( $lock_fh, LOCK_EX ) or die "Unable to lock $lock: $!";
+    if ( defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE ) {
+        require Developer::Dashboard::ProcessSupervision;
+        my $locked = Developer::Dashboard::ProcessSupervision::_lock_file_until_stop_deadline(
+            $lock_fh, $lock, 'collector status' );
+        die "Collector status lock was not acquired before the shared deadline: $lock\n"
+          if !$locked;
+    }
+    else {
+        flock( $lock_fh, LOCK_EX ) or die "Unable to lock $lock: $!";
+    }
     my $existing = $self->_read_status_file( $paths->{status} ) || {};
     my $next = $callback->($existing);
     die 'Collector status callback must return a hash reference' if ref($next) ne 'HASH';
@@ -362,6 +372,25 @@ sub mark_stopped {
     my $paths = $self->collector_paths($name);
     return if !-f $paths->{status};
     return $self->record_stopped($name);
+}
+
+# clear_running($name)
+# Clears stale running counters without setting a user-stop timestamp.
+# Input: collector name string.
+# Output: written status file path, or undef when no status file exists.
+sub clear_running {
+    my ( $self, $name ) = @_;
+    die 'Missing collector name' if !defined $name || $name eq '';
+    my $paths = $self->collector_paths($name);
+    return if !-f $paths->{status};
+    return $self->update_status(
+        $name,
+        sub {
+            my ($current) = @_;
+            return { %{$current}, running => 0, active_runs => 0 };
+        },
+        $paths,
+    );
 }
 
 # record_stopped($name)
@@ -509,6 +538,7 @@ sub rotate_log {
 # _with_log_lock($paths, $callback)
 # Serializes collector log mutation so append and read-modify-replace rotation
 # cannot overwrite each other across processes.
+# During a stop, lock acquisition is charged to the shared deadline.
 # Input: collector path hash reference and callback run inside the critical section.
 # Output: callback return value.
 sub _with_log_lock {
@@ -516,7 +546,16 @@ sub _with_log_lock {
     my $lock = File::Spec->catfile( $paths->{dir}, '.log.lock' );
     open my $lock_fh, '>>', $lock or die "Unable to open $lock: $!";
     $self->{paths}->secure_file_permissions($lock);
-    flock( $lock_fh, LOCK_EX ) or die "Unable to lock $lock: $!";
+    if ( defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE ) {
+        require Developer::Dashboard::ProcessSupervision;
+        my $locked = Developer::Dashboard::ProcessSupervision::_lock_file_until_stop_deadline(
+            $lock_fh, $lock, 'collector log' );
+        die "Collector log lock was not acquired before the shared deadline: $lock\n"
+          if !$locked;
+    }
+    else {
+        flock( $lock_fh, LOCK_EX ) or die "Unable to lock $lock: $!";
+    }
     return $callback->();
 }
 
@@ -950,7 +989,9 @@ and stays parsable by the next rotation pass.
 =head1 METHODS
 
 The following methods manage collector definitions, execution records, output,
-and retained log entries.
+and retained log entries. Status and log lock acquisition stays blocking during
+normal operation; when a shared stop deadline is active, lock waits are
+nonblocking and expire with an explicit error rather than extending the stop.
 
 =head2 new, collector_paths, write_job, read_job, write_result, write_status, read_status, read_output, collector_exists, append_log_entry, rotate_log, read_log, inspect_collector, list_collectors
 
@@ -978,6 +1019,9 @@ whole new status, not a patch: a callback that means to keep a field carries it
 forward itself, which is what the lifecycle methods below do, and the lock is
 what stops concurrent workers losing each other's active-run counters. A missing name, a callback
 that is not code, or a callback that does not return a hash reference dies.
+During a stop with a shared deadline, lock acquisition is nonblocking and dies
+with an explicit unconfirmed result if the deadline expires. Outside a stop,
+lock acquisition remains blocking.
 Returns the written status file path.
 
   $collector->update_status( 'build', sub {
@@ -1025,6 +1069,17 @@ so a user stop of a never-run collector is recorded exactly like any other.
 Returns the written status file path.
 
   $collector->record_stopped('build');
+
+=head2 clear_running
+
+Clears stale C<running> and C<active_runs> status fields without writing a
+user-stop timestamp. Internal stop and restart cleanup uses this method so a
+completed manual collector is not mistaken for a user-stopped job. A missing
+status file remains absent and returns undef; otherwise the written status
+file path is returned. Lock acquisition follows the shared deadline during a
+stop.
+
+  $collector->clear_running('build');
 
 =head2 new_from_all_folders
 

@@ -14,11 +14,9 @@ use warnings;
 # socket clears nothing and resurrects nothing; the only
 # recovery is the reconnect, subscriptions replayed. This
 # retargets the cell that once pinned the next frame
-# clearing the mark - that contract is gone. The
-# dashboard page originally reflected the state in its indicators area through a dedicated element;
-# issue 256 took that element and its wiring out of the
-# shared header, and the page assertions below are re-pinned
-# to the label's absence. The library half stands as pinned.
+# clearing the mark - that contract is gone. Issue 547 adds
+# a named disconnected surface to the dashboard page; its
+# recovery sequence includes disconnected before reconnecting.
 #
 # WHY IT EXISTS: The silent-indicators observation against
 # the 6.44 release: the collectors stream speaks only on
@@ -57,8 +55,8 @@ use warnings;
 # and page assertions fail while the open control passes. On
 # the implemented head every assertion passes. On a machine
 # with no node binary the driver block skips, naming node.
-# Under issue 256 the page assertions invert: they pass only
-# while the header carries no connection state element.
+# The page assertions pin the issue 547 status surface and its
+# open/reconnected clearing states.
 
 use Capture::Tiny qw(capture);
 use File::Spec;
@@ -135,20 +133,23 @@ my ( $rstatus, undef, $rbody ) = $response ? @$response : ();
 my $served = ( $rstatus // 0 ) == 200 && ( $rbody // '' ) =~ /D2WS/;
 ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
-# The dashboard reflection, as re-pinned under issue 256:
-# the shared header no longer carries a connection state
-# element and the page wires no bridge state into its
-# indicators area. The library's own state marking below is
-# unchanged; only the page's reflection of it was taken out.
+# The dashboard reflection under issue 547: the shared header
+# carries a named disconnected status and clears it on open
+# or reconnected. The old issue 256 status-ws-state element
+# remains absent.
 my $page_response = $app->handle(
     path => '/', query => '', remote_addr => '127.0.0.1',
     headers => { host => '127.0.0.1:7890' } );
 my ( $pstatus, undef, $pbody ) = $page_response ? @$page_response : ();
 my $page = ( $pstatus // 0 ) == 200 ? ( $pbody // '' ) : '';
-ok( $page !~ /id="status-ws-state"/, 'dashboard: the indicators area carries no connection state element (issue 256)' );
-ok( $page !~ /D2WS\.onstate/, 'dashboard: the page wires no bridge connection state into the indicators area (issue 256)' );
-ok( $page !~ /status-ws-state/,
-    'dashboard: no part of the page addresses a connection state element (issue 256)' );
+ok( $page =~ /id="bridge-disconnected" role="status" hidden/,
+    'issue 547: the dashboard exposes a named hidden bridge-disconnected status' );
+ok( $page =~ /D2WS\.onstate\(function\(state\)/
+      && $page =~ /state === 'disconnected'/
+      && $page =~ /state === 'open' \|\| state === 'reconnected'/,
+    'issue 547: the page shows disconnection and clears it on recovery' );
+ok( $page !~ /id="status-ws-state"/,
+    'issue 256: the obsolete status-ws-state element remains absent' );
 
 ok( $served && $rbody =~ /socketSession !== watchdogSession/,
     'setup: the served client fences close recovery by socket session (issue 549)' );
@@ -206,8 +207,8 @@ SKIP: {
         'stale: the socket a subscription stood on is closed, never left permanent (issue 549)' );
     ok( defined $pb->{openAfterLateFrame} && !$pb->{openAfterLateFrame},
         'stale: a frame arriving late on the stale socket publishes no open' );
-    is_deeply( $pb->{states}, [qw(open stale close reconnecting reconnected)],
-        'stale: recovery is the reconnect alone, in order' )
+    is_deeply( $pb->{states}, [qw(open stale close disconnected reconnecting reconnected)],
+        'issue 547: stale recovery publishes disconnected before reconnecting, in order' )
         or diag 'phase B states: ' . join( ',', @{ $pb->{states} || [] } );
     ok( $pb->{newSocket} && $pb->{replayed},
         'stale: the successor socket replays the standing subscription' );
@@ -355,12 +356,12 @@ websocket-js-liveness - item 87 acceptance pins, client half: the stale threshol
 Pin the library's stale marking (onstate after 45 seconds
 of silence, the stale socket closed in the same tick since
 issue 549, a late frame on it resurrecting nothing, recovery
-by reconnect alone with subscriptions replayed, and short-form
-declarations from stale and reconnected listeners sent once)
-and, since issue 256
-removed the dashboard page's reflection of it, the absence
-of any connection state element or state wiring from the
-shared header.
+by reconnect with subscriptions replayed, and short-form
+declarations from stale and reconnected listeners sent once).
+It also pins issue 547's bridge-disconnected status element,
+its clearing on open or reconnected, and the disconnected
+state published before reconnecting. The obsolete
+status-ws-state element remains absent.
 
 =head1 WHY IT EXISTS
 
@@ -390,8 +391,10 @@ application heartbeat envelope under the production default
 driver sees open and never stale over heartbeat-only
 traffic, stale land between 43 and 52 seconds over a silent
 transport, that socket closed, no open from a late frame
-on it, and stale, close, reconnecting, reconnected with
-the subscription replayed on the successor. It also proves
+on it, and stale, close, disconnected, reconnecting,
+reconnected with the subscription replayed on the successor.
+The dashboard status is shown on disconnected and cleared
+on open or reconnected. It also proves
 that subscribe and resubscribe from a stale listener survive
 on the successor. Input retained by a stale listener stays
 locally refused when retried from the reconnected listener,
@@ -448,10 +451,11 @@ their stack to stderr and exit unsuccessfully.
 Red at the item 85 head on the stale and page assertions,
 the open control passing; green whole on the implemented
 head. The driver block skips, naming node, on a machine
-with no node binary. The page assertions were re-pinned
-under issue 256: they now hold the label's absence. The
-stale cell was retargeted under issue 549: it once pinned
-the next frame clearing the mark, and now holds the close
-and the reconnect that replaced that contract.
+with no node binary. The page assertions pin the issue 547
+status surface and recovery wiring while retaining the
+absence of the obsolete issue 256 element. The stale cell
+was retargeted under issue 549 from next-frame clearing to
+the close and reconnect contract, then extended for issue
+547's disconnected state before reconnecting.
 
 =cut
