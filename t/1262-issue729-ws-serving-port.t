@@ -18,6 +18,47 @@ require IO::Socket::SSL;
 plan skip_all => 'this perl is built without interpreter threads'
   if !$Config::Config{useithreads};
 
+# _child_signal_capability()
+# Proves this runtime can terminate and reap one disposable child before the
+# file starts its real process lifecycle assertions.
+# Input: none.
+# Output: true and an empty reason when SIGKILL is available; false and an
+# explicit permission or process error when the runtime cannot prove it.
+sub _child_signal_capability {
+    my ( $reader, $writer );
+    return ( 0, "cannot create signal probe pipe: $!" ) if !pipe( $reader, $writer );
+    my $pid = fork();
+    return ( 0, "cannot fork signal probe child: $!" ) if !defined $pid;
+    if ( !$pid ) {
+        exit 97 if !close $writer;
+        my $release = '';
+        my $read = sysread $reader, $release, 1;
+        exit 98 if !close $reader;
+        exit 0 if defined $read;
+        exit 99;
+    }
+    close $reader or return ( 0, "cannot close signal probe reader: $!" );
+    my $sent = kill 9, $pid;
+    my $signal_error = "$!";
+    if ( !$sent ) {
+        print {$writer} 'x' or return ( 0, "cannot release signal probe child: $!" );
+    }
+    close $writer or return ( 0, "cannot close signal probe writer: $!" );
+    my $waited = waitpid( $pid, 0 );
+    return ( 0, "cannot reap signal probe child: $!" ) if $waited != $pid;
+    my $status = $?;
+    return ( 0, "kill 9 failed for owned child: $signal_error" ) if !$sent;
+    return ( 0, "owned child wait status did not report SIGKILL: $status" )
+      if ( $status & 0x7f ) != 9;
+    return ( 1, '' );
+}
+
+if ( $^O ne 'MSWin32' ) {
+    my ( $signal_available, $signal_reason ) = _child_signal_capability();
+    plan skip_all => "required child signal capability unavailable: $signal_reason"
+      if !$signal_available;
+}
+
 is( valid_port('7531'), 7531, 'ASCII port spelling is accepted' );
 is( valid_port("80\x{0661}"), undef, 'Unicode decimal digit is rejected in a port spelling' );
 use IO::Socket::INET;
@@ -115,8 +156,9 @@ my ( $server, $ws, $w, $web, $other, $alien, $H );
 sub start_with {
     my (%web) = @_;
     eval { $server->stop } if $server;
-    my $previous_ws = $web{websocket_port};
-    my $previous_web = $web{port};
+    my $rotate_serving_port = defined $web{port} && defined $web && $web{port} == $web;
+    my $previous_ws = $w;
+    my $previous_web = $web;
     my $previous_other = $other;
     for my $attempt ( 1 .. 3 ) {
         $ws = $web{websocket_port};
@@ -130,9 +172,20 @@ sub start_with {
         if ( !$started ) {
             my $start_error = $@ || 'unknown startup error';
             if ( $start_error =~ /Unable to bind the websocket listener/ && $attempt < 3 ) {
+                my $stop_result;
+                my $stop_completed = eval { $stop_result = $server->stop; 1 };
+                if ( !$stop_completed || !$stop_result ) {
+                    my $stop_error = $@ || 'stop returned false';
+                    BAIL_OUT("failed startup could not stop websocket object: $stop_error; startup error: $start_error");
+                }
                 $server = undef;
                 close $alien or BAIL_OUT("could not close old alien listener: $!") if $alien;
-                ( $w, $web, $other ) = distinct_ports( 3, $previous_ws, $previous_web, $previous_other );
+                my ( $replacement_ws, $replacement_web, $replacement_other ) = distinct_ports(
+                    3, $previous_ws, $previous_web, $previous_other,
+                    ( defined $web{port} ? $web{port} : () ),
+                );
+                $w = $replacement_ws;
+                $other = $replacement_other;
                 $alien = IO::Socket::INET->new(
                     LocalAddr => '127.0.0.1', LocalPort => $other,
                     Listen => 4, Proto => 'tcp',
@@ -140,8 +193,13 @@ sub start_with {
                 $H = "Host: 127.0.0.1:$w";
                 $web{websocket_port} = $w
                   if defined $web{websocket_port} && $web{websocket_port} == $previous_ws;
-                $web{port} = $web
-                  if defined $web{port} && defined $previous_web && $web{port} == $previous_web;
+                if ($rotate_serving_port) {
+                    $web = $replacement_web;
+                    $web{port} = $web;
+                }
+                else {
+                    $web = $web{port} if defined $web{port};
+                }
                 $previous_ws = $w;
                 $previous_web = $web;
                 $previous_other = $other;
@@ -176,10 +234,10 @@ sub hs {
     return _hs_over_socket( $s, @lines );
 }
 sub hs_tls {
-    my (@lines) = @_;
+    my ( $port, @lines ) = @_;
     my $s = IO::Socket::SSL->new(
         PeerAddr        => '127.0.0.1',
-        PeerPort        => $ws,
+        PeerPort        => $port,
         SSL_verify_mode => 0,
         Timeout         => 5,
     ) or return ( 0, 'TLS connect failed: ' . IO::Socket::SSL::errstr() );
@@ -193,7 +251,7 @@ sub _hs_over_socket {
     my ( $buf, $sel, $end ) = ( '', IO::Select->new($s), time + 5 );
     while ( time < $end ) {
         last if $buf =~ /\r\n\r\n/ && ( $buf =~ / 101 / || $buf =~ /Handshake refused: [^\n]*\n/ );
-        if ( $sel->can_read(0.2) ) { my $c = ''; my $n = sysread( $s, $c, 4096 ); last if !$n; $buf .= $c }
+        if ( $sel->can_read(0.2) ) { my $c = ''; my $n = $s->sysread( $c, 4096 ); last if !$n; $buf .= $c }
     }
     close $s;
     my ($code)  = $buf =~ m{\AHTTP/1\.1 (\d+)};
@@ -208,8 +266,8 @@ sub cell {
     return $cause;
 }
 sub cell_tls {
-    my ( $want, $name, @lines ) = @_;
-    my ( $code, $cause ) = hs_tls(@lines);
+    my ( $port, $want, $name, @lines ) = @_;
+    my ( $code, $cause ) = hs_tls( $port, @lines );
     is( $code, $want, $name ) or diag "cause: $cause";
     like( $cause, qr/Handshake refused: \S/, "$name - refusal named" ) if $want == 403;
     return $cause;
@@ -265,7 +323,9 @@ sub _diagnostic_log_tail {
         return "[unavailable: cannot read $path: $error]";
     }
     close $fh or return "[unavailable: cannot close $path: $!]";
-    my $label = $size > $limit ? "[last $limit bytes of $path]" : "[complete log $path]";
+    my $label = $offset > 0 || $read < $size
+      ? "[last $read bytes of $path]"
+      : "[complete log $path]";
     return "$label\n$content";
 }
 
@@ -405,6 +465,23 @@ my $growing_tail = _diagnostic_log_tail(
 my ( undef, $growing_content ) = split /\n/, $growing_tail, 2;
 is( $growing_content, 'efgh',
     'startup diagnostic reads no more than the byte limit after the log grows' );
+my ( $truncated_log_fh, $truncated_log_path ) = tempfile();
+binmode $truncated_log_fh;
+print {$truncated_log_fh} 'abcdefgh';
+close $truncated_log_fh or die "close truncated diagnostic fixture: $!";
+my $truncated_tail = _diagnostic_log_tail(
+    $truncated_log_path,
+    4,
+    sub {
+        open my $truncate, '>:raw', $truncated_log_path
+          or die "truncate diagnostic fixture: $!";
+        print {$truncate} 'xy';
+        close $truncate or die "close truncated diagnostic fixture: $!";
+    },
+);
+like( $truncated_tail, qr/\A\[last 0 bytes of /,
+    'startup diagnostic label reports the actual byte count after the log shrinks' );
+unlink $truncated_log_path or die "remove truncated diagnostic fixture: $!";
 like( _diagnostic_log_tail( "$diagnostic_path.missing", 32 ), qr/\A\[unavailable: /,
     'missing startup log is reported explicitly' );
 my ( $stderr_fh, $stderr_path ) = tempfile();
@@ -632,12 +709,38 @@ eval { $server->stop }; $server = undef;
     ok( $tls, 'real SSL front-proxy accepts TLS on its public serving port' )
       or BAIL_OUT("HTTPS front-proxy TLS handshake failed: " . IO::Socket::SSL::errstr());
     close $tls;
-    cell_tls( 101, 'real SSL --port: own https page connects', $RH, "Origin: https://127.0.0.1:$ssl_actual" );
-    cell_tls( 403, 'real SSL --port: stale config port refused', $RH, "Origin: https://127.0.0.1:$web" );
-    cell_tls( 403, 'real SSL --port: alien refused', $RH, "Origin: https://localhost:$other" );
+    cell_tls( $ssl_actual, 101, 'real SSL --port: own https page connects', $RH, "Origin: https://127.0.0.1:$ssl_actual" );
+    cell_tls( $ssl_actual, 403, 'real SSL --port: stale config port refused', $RH, "Origin: https://127.0.0.1:$web" );
+    cell_tls( $ssl_actual, 403, 'real SSL --port: alien refused', $RH, "Origin: https://localhost:$other" );
     eval { $runtime->stop_web };
     }
 }
+
+eval { $server->stop } if $server;
+$server = undef;
+my $custom_port_blocked = $w;
+my $custom_port_blocker = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1', LocalPort => $custom_port_blocked,
+    Listen => 4, Proto => 'tcp',
+) or die "custom-port bind-race blocker on $custom_port_blocked: $!";
+my $failed_start_stop_calls = 0;
+my $real_websocket_stop = \&Developer::Dashboard::WebSocket::stop;
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::WebSocket::stop = sub {
+        $failed_start_stop_calls++;
+        return $real_websocket_stop->(@_);
+    };
+    start_with( websocket_port => $w, port => 99999 );
+}
+is( $failed_start_stop_calls, 1,
+    'bind retry stops the failed server object before dropping it' );
+is( $web, 99999,
+    'bind retry preserves the caller supplied serving port in the shared test state' );
+is( $config->web_settings->{port}, $web,
+    'bind retry keeps the configured serving port aligned with the shared test state' );
+close $custom_port_blocker or die "close custom-port bind-race blocker: $!";
+close $alien or die "close final alien listener: $!" if $alien;
 
 eval { $server->stop } if $server;
 my $test_process_wait_status = $?;
@@ -712,6 +815,16 @@ Origin upgrades through the WebSocket companion.
 
 =over 4
 
+=item C<_child_signal_capability()>
+
+Checks whether this interpreter can terminate and reap one disposable child
+process. It takes no arguments and returns a success flag and an explicit
+reason. On non-Windows systems, the test uses this before its process lifecycle
+assertions and skips the file with that reason when the environment denies the
+signal. This is an environment capability check, not evidence that those
+assertions passed; the native ticket workflow must run the full test where the
+required signal operation is available.
+
 =item C<_collect_distinct_ports($count, $limit, $next_port)>
 
 Collects distinct candidates using at most C<$limit> calls to the supplied
@@ -744,11 +857,26 @@ Opens a real TCP connection and sends a WebSocket handshake with the supplied
 header lines. It returns the HTTP status and named refusal text, or a
 connection-failure status when the listener cannot be reached.
 
+=item C<hs_tls($port, @header_lines)>
+
+Opens a TLS connection to the supplied public serving port and sends a
+WebSocket handshake with the supplied header lines. It returns the HTTP status
+and named refusal text, or a connection-failure status when TLS or the listener
+cannot be reached. The socket read uses the TLS-aware socket method after an
+I/O readiness check so the handshake remains bounded without bypassing TLS.
+
 =item C<cell($status, $name, @header_lines)>
 
 Runs one handshake assertion. The arguments are the expected HTTP status, a
 descriptive test name, and request header lines. It returns the refusal cause
 and adds a named-refusal assertion for expected 403 responses.
+
+=item C<cell_tls($port, $status, $name, @header_lines)>
+
+Runs one handshake assertion over TLS on the supplied public serving port. The
+arguments are the port, expected HTTP status, descriptive test name, and
+request header lines. It returns the refusal cause and adds a named-refusal
+assertion for expected 403 responses.
 
 =item C<_command_available($name)>
 
@@ -805,9 +933,11 @@ that contain spaces.
 
 =head1 EXPECTED STATE
 
-The ticket-specific thread-capable Linux test run passes every named
-cell without skips. A threadless Perl skips this file by name because
-the real serving loop requires interpreter threads; that skip remains
-unjudged and is not a pass.
+The ticket-specific thread-capable native workflow must pass every named
+cell without skips, including the process lifecycle and TLS upgrade cells. A
+threadless Perl skips this file by name because the real serving loop requires
+interpreter threads. A non-Windows runtime that cannot signal its own
+disposable child skips with the exact capability error before assertions; this
+is not a pass and does not replace the native workflow proof.
 
 =cut
