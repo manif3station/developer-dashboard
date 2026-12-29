@@ -76,7 +76,7 @@ my $skill_index_indicator_count = () = $index->[2] =~ /id="status-on-top"/g;
 is( $skill_index_indicator_count, 1, 'skill index page renders top indicators once' );
 my $skill_index_nav_count = () = $index->[2] =~ /class="dashboard-nav-items"/g;
 is( $skill_index_nav_count, 1, 'skill index page renders one nav container for all skill links' );
-like( $index->[2], qr{href="/app/route-skill/edit" id="view-source-url"}, 'installed skill index render exposes the smart-routed edit link' );
+like( $index->[2], qr{href="/app/route-skill/source" id="view-source-url"}, 'installed skill index render exposes the smart-routed source link' );
 
 my $index_edit = $app->handle(
     path        => '/app/route-skill/edit',
@@ -373,7 +373,7 @@ my $nested_index = $app->handle(
 is( $nested_index->[0], 200, 'nested skill index route returns success' );
 like( $nested_index->[2], qr/Nested Skill Index/, 'nested skill index route renders the nested skill bookmark' );
 like( $nested_index->[2], qr/Nested Skill Nav/, 'nested skill index route renders nav fragments contributed by the nested skill' );
-like( $nested_index->[2], qr{href="/app/route-skill/def/edit" id="view-source-url"}, 'nested skill index render exposes the smart-routed edit link' );
+like( $nested_index->[2], qr{href="/app/route-skill/def/source" id="view-source-url"}, 'nested skill index render exposes the smart-routed source link' );
 
 my $nested_index_edit = $app->handle(
     path        => '/app/route-skill/def/edit',
