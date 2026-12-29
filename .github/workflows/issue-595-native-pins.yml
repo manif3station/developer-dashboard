@@ -109,12 +109,12 @@ jobs:
           }
           cpanm --verbose --installdeps --notest .
           if ($LASTEXITCODE -ne 0) { throw 'Unable to install declared dependencies' }
-          $sitePaths = perl -MConfig -e 'print join ";", $Config{sitearchexp}, $Config{sitelib}'
+          $sitePaths = perl -MConfig -e 'my %seen; print join ";", grep { defined && length && !$seen{lc $_}++ } ($Config{sitearchexp}, $Config{sitelib})'
           if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($sitePaths)) { throw 'Unable to resolve Strawberry Perl site library paths' }
           $env:PERL5LIB = "$sitePaths;$env:PERL5LIB"
           "PERL5LIB=$env:PERL5LIB" | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
-          perl -MSocket -e 'my $packed = Socket::inet_aton("127.0.0.1") or die "Socket::inet_aton failed\n"; print "Socket $Socket::VERSION loaded from $INC{q{Socket.pm}}; XS inet_aton passed\n"'
-          if ($LASTEXITCODE -ne 0) { throw 'Socket module and XS bootstrap do not load together' }
+          perl -MConfig -MDynaLoader -MIO::Socket::INET -MSocket -e 'my $pm = $INC{"Socket.pm"} // die "Socket.pm did not load\n"; my @xs = grep { /Socket\.\Q$Config{dlext}\E\z/i } @DynaLoader::dl_shared_objects; my $xs = $xs[-1] // die "Loaded Socket XS object not found in DynaLoader shared-object list; Socket.pm=$pm\n"; my $listener = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 1, Proto => "tcp") or die "Socket bind/listen failed: $!; Socket=$Socket::VERSION; Socket.pm=$pm; Socket XS=$xs\n"; my $port = $listener->sockport or die "Socket listener has no bound port; Socket=$Socket::VERSION; Socket.pm=$pm; Socket XS=$xs\n"; close $listener or die "Socket listener close failed: $!; Socket=$Socket::VERSION; Socket.pm=$pm; Socket XS=$xs\n"; print "Socket $Socket::VERSION; Socket.pm=$pm; Socket XS=$xs; loopback listen port=$port\n"'
+          if ($LASTEXITCODE -ne 0) { throw 'Socket XS path or loopback bind/listen preflight failed' }
 
       - name: Build native XS extension on Unix
         if: runner.os != 'Windows'
