@@ -124,7 +124,9 @@ sub free_port {
 # defaults to the connect authority), origin (an Origin header value),
 # referer (a Referer header value), and local_addr (an optional local source
 # address to bind before connecting).
-# Output: (socket, status line, headers hash reference, key used). The
+# Output: (socket, status line, headers hash reference, key used, response
+# bytes). The bytes contain a complete raw response head when its delimiter was
+# read, or the partial response bytes collected before a timeout or close. The
 # socket is undef when the connection itself fails.
 sub ws_handshake {
     my ( $port, %opts ) = @_;
@@ -137,7 +139,7 @@ sub ws_handshake {
     );
     $socket_options{LocalAddr} = $opts{local_addr} if defined $opts{local_addr};
     my $sock = IO::Socket::INET->new(%socket_options);
-    return ( undef, undef, {}, undef ) if !$sock;
+    return ( undef, undef, {}, undef, undef ) if !$sock;
     my $key = $opts{key} || encode_base64( join( '', map { chr( int( rand(256) ) ) } 1 .. 16 ), '' );
     my @lines = (
         'GET / HTTP/1.1',
@@ -153,10 +155,10 @@ sub ws_handshake {
     my $request = join( "\r\n", @lines ) . "\r\n\r\n";
     print {$sock} $request;
     my $raw = _read_until( $sock, "\r\n\r\n", 5 );
-    return ( $sock, undef, {}, $key )
+    return ( $sock, undef, {}, $key, $raw )
       if !defined $raw || index( $raw, "\r\n\r\n" ) < 0;
     my ( $head, undef ) = split /\r\n\r\n/, $raw, 2;
-    return ( $sock, undef, {}, $key ) if !defined $head || $head eq q{};
+    return ( $sock, undef, {}, $key, $raw ) if !defined $head || $head eq q{};
     my @head_lines = split /\r\n/, $head;
     my $status = shift @head_lines;
     my %headers;
@@ -164,7 +166,28 @@ sub ws_handshake {
         my ( $name, $value ) = split /:\s*/, $line, 2;
         $headers{ lc $name } = $value if defined $name && defined $value;
     }
-    return ( $sock, $status, \%headers, $key );
+    return ( $sock, $status, \%headers, $key, $head );
+}
+
+# _parse_listener_owner_output($stdout)
+# Parses PID output from the platform listener inspector. Blank lines are
+# ignored; every other line must contain one positive decimal PID.
+# Input: captured stdout text from lsof or Get-NetTCPConnection.
+# Output: numerically sorted unique listener PID array reference.
+sub _parse_listener_owner_output {
+    my ($stdout) = @_;
+    die "listener owner output is undefined\n" if !defined $stdout;
+    my %owners;
+    my $line_number = 0;
+    for my $line ( split /\n/, $stdout, -1 ) {
+        $line_number++;
+        $line =~ s/\r\z//;
+        next if $line =~ /\A[ \t]*\z/;
+        die "listener owner output contains invalid PID on line $line_number\n"
+          if $line !~ /\A[ \t]*([1-9][0-9]*)[ \t]*\z/;
+        $owners{$1} = 1;
+    }
+    return [ sort { $a <=> $b } keys %owners ];
 }
 
 # listener_owners($port)
@@ -176,7 +199,7 @@ sub listener_owners {
       if !defined $port || $port !~ /\A[1-9][0-9]*\z/;
     my ( $stdout, $stderr, $exit );
     if ( $^O eq 'MSWin32' ) {
-        my $command = "try { Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop | ForEach-Object { \$_.OwningProcess } } catch { if (\$_.CategoryInfo.Category -eq 'ObjectNotFound' -and \$_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound_*,Get-NetTCPConnection') { exit 0 }; [Console]::Error.WriteLine(\$_); exit 1 }";
+        my $command = "try { Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop | ForEach-Object { \$_.OwningProcess } } catch { if (\$_.CategoryInfo.Category -eq 'ObjectNotFound' -and (\$_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound_*,Get-NetTCPConnection' -or \$_.FullyQualifiedErrorId -eq 'CmdletizationQuery_NotFound,Get-NetTCPConnection')) { exit 0 }; [Console]::Error.WriteLine(\$_); exit 1 }";
         ( $stdout, $stderr, $exit ) = capture {
             system( 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', $command );
         };
@@ -189,8 +212,7 @@ sub listener_owners {
         die "cannot inspect listener port $port (exit $exit): $stderr\n"
           if $exit != 0 && ( $exit != 256 || length $stderr );
     }
-    my %owners = map { $_ => 1 } grep { /\A[1-9][0-9]*\z/ } split /\s+/, $stdout;
-    return [ sort { $a <=> $b } keys %owners ];
+    return _parse_listener_owner_output($stdout);
 }
 
 # _read_until($sock, $marker, $timeout)
@@ -456,7 +478,7 @@ existing helpers those suites already use.
   local $ENV{HOME} = $home;
   my ($paths, $config) = Local::WebSocketProbe::paths_and_config($home);
   Local::WebSocketProbe::set_web_config($config, { websocket_port => 0 });
-  my ($sock, $status, $headers, $key) = Local::WebSocketProbe::ws_handshake(
+  my ($sock, $status, $headers, $key, $response_head) = Local::WebSocketProbe::ws_handshake(
       $port, host => $server_ip, local_addr => $session_source_ip,
   );
   my $owners = Local::WebSocketProbe::listener_owners($port);
@@ -478,11 +500,14 @@ t/1242-issue595-websocket-launcher.t and
 t/1249-issue595-websocket-restart.t use C<listener_owners> to prove that the
 exact companion PID which owned a listener before shutdown no longer owns it
 after shutdown. The helper fails visibly if its operating-system inspection
-command fails. On Windows, only the provider's explicit C<ObjectNotFound>
-result means the queried port has no listener; access and provider errors
-remain failures. C<t/1252-issue595-public-session-revocation.t> uses the
+command fails. On Windows, only the provider's C<ObjectNotFound> category
+with one of two known C<Get-NetTCPConnection> no-match identifiers means the
+queried port has no listener; access and other provider errors remain
+failures. C<t/1252-issue595-public-session-revocation.t> uses the
 optional C<local_addr> handshake setting to bind its valid-session probe to the
-same source address recorded in the session.
+same source address recorded in the session. The handshake probe returns the
+response bytes as its fifth value: a complete raw response head after its
+delimiter arrives, or the partial bytes collected before timeout or close.
 
 =head1 EXAMPLES
 

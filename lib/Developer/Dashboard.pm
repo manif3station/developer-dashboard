@@ -423,7 +423,9 @@ C<perlbrew --notest install> of that Perl, with no threads flag. The product
 WebSocket service runs in a dedicated companion process and works without
 interpreter threads; plain GoRoutine C<go> callbacks still require an
 ithreads Perl. Check C<perl -V:useithreads> rather than assuming how a Perl
-was built. When the all-collectors stream is available, each tab gets
+was built. The WebSocket runtime calls GoRoutine's stdin-EOF helper by its
+fully qualified name, so loading either WebSocket module does not depend on
+that helper being exported. When the all-collectors stream is available, each tab gets
 its own status snapshot and later collector changes reach every open tab on
 the next tick. A temporary empty builder result does not wipe tabs; a valid
 empty projection from deleted collectors or collectors hidden with

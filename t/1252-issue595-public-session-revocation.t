@@ -26,7 +26,7 @@ my $bind_ip = _routed_non_loopback_ipv4();
 plan skip_all => 'no routed non-loopback IPv4 address is available for the public session-gate pin'
   if !defined $bind_ip;
 
-plan tests => 22;
+plan tests => 37;
 
 my $owner_diagnostic;
 {
@@ -51,6 +51,57 @@ ok( defined $effect_assertion_block,
     'the live-revocation assertion block is present for the unconditional-check pin' );
 unlike( $effect_assertion_block, qr/\bskip\b/i,
     'failed setup or revoke prerequisites cannot skip live-revocation effect assertions' );
+
+my ( @startup_attempts, @retired_startup_children );
+my $startup_retry = _retry_session_port_collision(
+    sub {
+        my ($attempt) = @_;
+        push @startup_attempts, $attempt;
+        return $attempt == 1
+          ? { bind_collision => 1, pid => 43001, token => 'first-session-attempt' }
+          : { bind_collision => 0, pid => 43002, token => 'ready-session-attempt' };
+    },
+    sub {
+        my ($failed) = @_;
+        push @retired_startup_children, $failed->{pid};
+        return 1;
+    },
+    3,
+);
+is_deeply( \@startup_attempts, [ 1, 2 ],
+    'only an explicit listener bind collision starts one fresh-port service attempt' );
+is_deeply( \@retired_startup_children, [43001],
+    'the exact failed service child is cleaned before a fresh-port attempt' );
+is( $startup_retry->{token}, 'ready-session-attempt',
+    'fresh-port retry returns the first service generation that became ready' );
+my @missing_listener_attempts;
+my $missing_listener = _retry_session_port_collision(
+    sub {
+        my ($attempt) = @_;
+        push @missing_listener_attempts, $attempt;
+        return { bind_collision => 0, pid => 43003, error => 'listener never became ready' };
+    },
+    sub { die "cleanup must not run for an unconfirmed collision\n" },
+    3,
+);
+is_deeply( \@missing_listener_attempts, [1],
+    'a missing listener without an explicit bind collision is not retried' );
+ok( _is_explicit_port_bind_collision("bind failed: Address already in use\n")
+      && _is_explicit_port_bind_collision(
+        'bind failed: Only one usage of each socket address (protocol/network address/port) is normally permitted.'
+      ),
+    'the startup retry marker accepts explicit Unix and Windows address-in-use errors' );
+ok( !_is_explicit_port_bind_collision("listener readiness expired without an error\n"),
+    'missing readiness without a bind-error marker remains a failure' );
+is( _classify_session_start_probe(
+        'HTTP/1.1 101 Switching Protocols',
+        "another listener answered while the serve child logged Address already in use\n",
+    ), 'collision',
+    'a late explicit bind-collision log takes precedence over a competing listener handshake' );
+is( _classify_session_start_probe( 'HTTP/1.1 101 Switching Protocols', q{} ), 'ready',
+    'a successful handshake without a bind-collision log proves service readiness' );
+is( _classify_session_start_probe( 'HTTP/1.1 403 Forbidden', q{} ), 'not-ready',
+    'a non-upgrade response without a bind-collision log is not treated as a retry signal' );
 
 my $repo_root = File::Spec->catdir( $Bin, '..' );
 my $dashboard = File::Spec->catfile( $repo_root, 'bin', 'd2' );
@@ -90,34 +141,66 @@ my $auth = Developer::Dashboard::Auth->new( paths => $paths, files => $files );
 $auth->add_user( username => 'issue595-revoke', password => 'issue595-revoke-pin-password' );
 
 my $log_file = File::Spec->catfile( $home, 'issue595-revoke-serve.log' );
-my $serve_pid = spawn(
-    [ $^X, "-I$repo_root/lib", "-I$repo_root/blib/lib", "-I$repo_root/blib/arch",
-      $dashboard, 'serve', '--foreground', '--host', $bind_ip, '--port', $web_port ],
-    { cwd => $home, env => { HOME => $home }, stdout => $log_file, stderr => $log_file,
-      process_group => 1 },
+my ( $initial_web_port, $initial_ws_port ) = ( $web_port, $ws_port );
+my $collision_holder = IO::Socket::INET->new(
+    LocalAddr => $bind_ip, LocalPort => $initial_ws_port, Proto => 'tcp', Listen => 1,
+) or die "cannot create the owned WebSocket collision fixture on $bind_ip:$initial_ws_port: $!";
+ok( $collision_holder, 'the test owns the initial WebSocket port to exercise explicit bind-collision retry' );
+my $service_start = _start_public_session_service_with_port_retry(
+    address   => $bind_ip,
+    config    => $config,
+    dashboard => $dashboard,
+    repo_root => $repo_root,
+    home      => $home,
+    web_port  => $web_port,
+    ws_port   => $ws_port,
+    log_file  => $log_file,
 );
+( $web_port, $ws_port, $log_file ) = @{$service_start}{qw(web_port ws_port log_file)};
+close $collision_holder or die "cannot close the owned WebSocket collision fixture: $!";
+is( $service_start->{attempt_number}, 2,
+    'the service starts only after the explicit first-port collision is retired' );
+ok( $web_port != $initial_web_port && $ws_port != $initial_ws_port && $web_port != $ws_port,
+    'the collision retry uses a fresh distinct web and WebSocket port pair' );
+my $serve_pid = $service_start->{pid};
 ok( $serve_pid, 'the public d2 serve process starts on the selected non-loopback address' );
 
-my ( $source_probe, $source_probe_status ) = _wait_for_handshake(
-    $ws_port, $bind_ip, undef, "127.0.0.1:$ws_port", 60
-);
+my ( $source_probe, $source_probe_status, $source_probe_response_head )
+  = @{$service_start}{qw(handshake status response_head)};
 my $session_remote_addr = $source_probe ? $source_probe->sockhost : undef;
 ok( $source_probe && ( $source_probe_status // q{} ) =~ /\AHTTP\/1\.1 101\b/
-      && defined $session_remote_addr && $session_remote_addr ne '',
-    'the valid-session fixture captures the actual non-loopback client source address' );
-die "cannot bind the session fixture to its WebSocket client source address\n"
-  if !defined $session_remote_addr || $session_remote_addr eq '';
+      && defined $session_remote_addr && $session_remote_addr eq $bind_ip,
+    'the valid-session fixture captures the exact non-loopback source address explicitly bound by the client' )
+  or diag "source probe diagnostics: target=$bind_ip local_addr=$bind_ip "
+    . 'web_port=' . $web_port . ' websocket_port=' . $ws_port
+    . ' status=' . ( $source_probe_status // 'no handshake response' )
+    . ' response_head=' . ( $source_probe_response_head // '(unavailable)' )
+    . ' observed_source=' . ( $session_remote_addr // 'unavailable' )
+    . ' child=' . _process_snapshot($serve_pid)
+    . ' ' . _listener_owners_diagnostic( $ws_port, 'websocket_owners' )
+    . "\nserve log: " . ( _read_file($log_file) || '(empty)' );
+if ( !$source_probe || ( $source_probe_status // q{} ) !~ /\AHTTP\/1\.1 101\b/
+    || !defined $session_remote_addr || $session_remote_addr ne $bind_ip ) {
+    close $source_probe if $source_probe;
+    die "cannot bind the session fixture to its required non-loopback WebSocket source address '$bind_ip'\n";
+}
 my $session_source_is_non_loopback = !$auth->ip_is_loopback($session_remote_addr);
 ok( $session_source_is_non_loopback,
     'the observed client source address is non-loopback, so the session gate is exercised' );
 die "cannot bind the session fixture to a loopback WebSocket client source address\n"
   if !$session_source_is_non_loopback;
 close $source_probe or die "cannot close the session source probe: $!";
-my $session = Developer::Dashboard::SessionStore->new(paths => $paths)->create(
-    username    => 'issue595-revoke',
-    remote_addr => $session_remote_addr,
+my ( $login_status, $cookie, $login_source, $login_response ) = _public_login_cookie(
+    $bind_ip, $web_port, $session_remote_addr,
+    'issue595-revoke', 'issue595-revoke-pin-password',
 );
-my $cookie = 'dashboard_session=' . $session->{session_id};
+is( $login_status, 302, 'the bound public login POST returns its redirect response' )
+  or diag 'public login response: ' . ( $login_response // '(no response)' );
+like( $cookie // q{}, qr/\Adashboard_session=[A-Fa-f0-9]{64}\z/,
+    'the public login response issues a dashboard session cookie' )
+  or diag 'public login response: ' . ( $login_response // '(no response)' );
+is( $login_source, $session_remote_addr,
+    'the public login POST uses the exact non-loopback source stored for WebSocket admission' );
 
 my ( $bound_host_client, $bound_host_status ) = _wait_for_handshake(
     $ws_port, $bind_ip, undef, "$bind_ip:$ws_port", 60
@@ -296,22 +379,188 @@ sub _routed_non_loopback_ipv4 {
     return $address;
 }
 
-# _reserve_distinct_ports($address)
-# Holds two ephemeral ports on one specific address before releasing them.
-# Input is a local IPv4 address; output is two distinct positive port numbers.
+# _reserve_distinct_ports($address, @excluded_ports)
+# Reserves two ephemeral ports on one local IPv4 address, excluding prior
+# startup candidates. Input is the address and optional old ports; output is
+# two distinct positive port numbers that do not reuse an excluded candidate.
 sub _reserve_distinct_ports {
-    my ($address) = @_;
-    my $web = IO::Socket::INET->new(
-        LocalAddr => $address, LocalPort => 0, Proto => 'tcp', Listen => 1,
-    ) or die "cannot reserve web port on $address: $!";
-    my $ws = IO::Socket::INET->new(
-        LocalAddr => $address, LocalPort => 0, Proto => 'tcp', Listen => 1,
-    ) or die "cannot reserve WebSocket port on $address: $!";
-    my ( $web_port, $ws_port ) = ( $web->sockport, $ws->sockport );
-    close $web or die "cannot close reserved web port: $!";
-    close $ws or die "cannot close reserved WebSocket port: $!";
-    die 'the operating system returned the same web and WebSocket port' if $web_port == $ws_port;
+    my ( $address, @excluded_ports ) = @_;
+    die "port reservation requires an IPv4 address\n"
+      if !defined $address || $address !~ /\A(?:\d{1,3}\.){3}\d{1,3}\z/;
+    my %excluded = map { $_ => 1 } grep { defined $_ && /\A[1-9][0-9]*\z/ } @excluded_ports;
+    my ( $web, $web_port, $ws, $ws_port );
+    for my $attempt ( 1 .. 100 ) {
+        $web = IO::Socket::INET->new(
+            LocalAddr => $address, LocalPort => 0, Proto => 'tcp', Listen => 1,
+        ) or die "cannot reserve web port on $address: $!";
+        $web_port = $web->sockport;
+        last if !$excluded{$web_port};
+        close $web or die "cannot close excluded web port $web_port: $!";
+        undef $web;
+    }
+    die "cannot reserve a fresh web port on $address after 100 attempts\n" if !$web;
+    $excluded{$web_port} = 1;
+    for my $attempt ( 1 .. 100 ) {
+        $ws = IO::Socket::INET->new(
+            LocalAddr => $address, LocalPort => 0, Proto => 'tcp', Listen => 1,
+        ) or do {
+            close $web or die "cannot close reserved web port $web_port: $!";
+            die "cannot reserve WebSocket port on $address: $!";
+        };
+        $ws_port = $ws->sockport;
+        last if !$excluded{$ws_port};
+        close $ws or die "cannot close excluded WebSocket port $ws_port: $!";
+        undef $ws;
+    }
+    if (!$ws) {
+        close $web or die "cannot close reserved web port $web_port: $!";
+        die "cannot reserve a fresh WebSocket port on $address after 100 attempts\n";
+    }
+    close $web or die "cannot close reserved web port $web_port: $!";
+    close $ws or die "cannot close reserved WebSocket port $ws_port: $!";
     return ( $web_port, $ws_port );
+}
+
+# _retry_session_port_collision($attempt, $cleanup, $maximum)
+# Repeats startup only when the attempt reports an explicit bind collision and
+# retires that exact failed child before the next attempt. Inputs are attempt
+# and cleanup callbacks plus a positive limit; output is the first non-collision
+# result or a fatal error if cleanup fails or all bounded attempts collide.
+sub _retry_session_port_collision {
+    my ( $attempt, $cleanup, $maximum ) = @_;
+    die "session service start callback is required\n" if ref($attempt) ne 'CODE';
+    die "session service cleanup callback is required\n" if ref($cleanup) ne 'CODE';
+    die "session service attempt limit must be a positive integer\n"
+      if !defined $maximum || $maximum !~ /\A[1-9][0-9]*\z/;
+    for my $number ( 1 .. $maximum ) {
+        my $result = $attempt->($number);
+        die "session service start attempt $number returned an invalid result\n"
+          if ref($result) ne 'HASH';
+        return $result if !$result->{bind_collision};
+        my $cleaned = $cleanup->($result);
+        die "session service attempt $number collision child cleanup failed\n" if !$cleaned;
+        die "session service kept colliding after $maximum bounded attempts\n"
+          if $number == $maximum;
+    }
+    die "session service retry loop ended without a result\n";
+}
+
+# _is_explicit_port_bind_collision($log)
+# Recognises only the operating-system address-in-use bind diagnostic.
+# Input is the service startup log; output is true only for a logged collision.
+sub _is_explicit_port_bind_collision {
+    my ($log) = @_;
+    return 0 if !defined $log || ref $log;
+    return $log =~ /(?:Address already in use|Only one usage of each socket address)/i ? 1 : 0;
+}
+
+# _classify_session_start_probe($status, $log)
+# Classifies one source-bound startup probe, giving explicit child bind errors
+# precedence over a response from a competing listener. Inputs are the HTTP
+# status line and current service log; output is collision, ready or not-ready.
+sub _classify_session_start_probe {
+    my ( $status, $log ) = @_;
+    return 'collision' if _is_explicit_port_bind_collision($log);
+    return 'ready' if defined $status && $status =~ /\AHTTP\/1\.1 101\b/;
+    return 'not-ready';
+}
+
+# _wait_for_session_start($port, $address, $host_header, $local_addr, $log, $seconds)
+# Waits for a successful WebSocket handshake or a logged port bind collision.
+# Inputs are destination port/address, Host header, source address, log path and
+# timeout; output is socket/status/raw response and an explicit collision flag.
+sub _wait_for_session_start {
+    my ( $port, $address, $host_header, $local_addr, $log_path, $seconds ) = @_;
+    die "session startup probe requires a positive timeout\n"
+      if !defined $seconds || $seconds <= 0;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
+    my ( $last_status, $last_response );
+    while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
+        return ( undef, $last_status, $last_response, 1 )
+          if _is_explicit_port_bind_collision( _read_file($log_path) );
+        my ( $socket, $status, undef, undef, $response_head ) = Local::WebSocketProbe::ws_handshake(
+            $port,
+            host        => $address,
+            host_header => $host_header,
+            local_addr  => $local_addr,
+        );
+        my $classification = _classify_session_start_probe( $status, _read_file($log_path) );
+        if ( $classification eq 'collision' ) {
+            close $socket if $socket;
+            return ( undef, $status, $response_head, 1 );
+        }
+        if ( $socket && $classification eq 'ready' ) {
+            return ( $socket, $status, $response_head, 0 );
+        }
+        close $socket if $socket;
+        ( $last_status, $last_response ) = ( $status, $response_head );
+        sleep 0.05;
+    }
+    return ( undef, $last_status, $last_response, 0 );
+}
+
+# _start_public_session_service_with_port_retry(%args)
+# Starts d2 serve and retries only an explicit companion bind collision, using
+# fresh web/WebSocket ports after exact child cleanup. Inputs include config,
+# executable paths, home, address, ports and log path; output includes the
+# final service process, ports, log and first successful source-bound handshake.
+sub _start_public_session_service_with_port_retry {
+    my (%args) = @_;
+    for my $required (qw(address config dashboard repo_root home web_port ws_port log_file)) {
+        die "public session startup requires $required\n" if !defined $args{$required};
+    }
+    my ( $web_port, $ws_port ) = @args{qw(web_port ws_port)};
+    my %seen_ports = map { $_ => 1 } ( $web_port, $ws_port );
+    return _retry_session_port_collision(
+        sub {
+            my ($attempt_number) = @_;
+            if ( $attempt_number > 1 ) {
+                ( $web_port, $ws_port ) = _reserve_distinct_ports(
+                    $args{address}, keys %seen_ports,
+                );
+                @seen_ports{ ( $web_port, $ws_port ) } = ( 1, 1 );
+            }
+            my $attempt_log = $attempt_number == 1
+              ? $args{log_file}
+              : File::Spec->catfile( $args{home}, "issue595-revoke-serve-attempt-$attempt_number.log" );
+            $args{config}->save_global(
+                { web => { host => $args{address}, port => $web_port, websocket_port => $ws_port } }
+            );
+            my $pid = spawn(
+                [ $^X, "-I$args{repo_root}/lib", "-I$args{repo_root}/blib/lib",
+                  "-I$args{repo_root}/blib/arch", $args{dashboard}, 'serve', '--foreground',
+                  '--host', $args{address}, '--port', $web_port ],
+                { cwd => $args{home}, env => { HOME => $args{home} },
+                  stdout => $attempt_log, stderr => $attempt_log, process_group => 1 },
+            );
+            return {
+                bind_collision => 0,
+                pid            => $pid,
+                web_port       => $web_port,
+                ws_port        => $ws_port,
+                log_file       => $attempt_log,
+            } if !$pid;
+            my ( $probe, $status, $response_head, $collision ) = _wait_for_session_start(
+                $ws_port, $args{address}, "127.0.0.1:$ws_port", $args{address}, $attempt_log, 60,
+            );
+            return {
+                bind_collision => $collision,
+                attempt_number => $attempt_number,
+                pid            => $pid,
+                web_port       => $web_port,
+                ws_port        => $ws_port,
+                log_file       => $attempt_log,
+                handshake      => $probe,
+                status         => $status,
+                response_head  => $response_head,
+            };
+        },
+        sub {
+            my ($failed_attempt) = @_;
+            return _stop_exact_child( $failed_attempt->{pid} );
+        },
+        3,
+    );
 }
 
 # _read_file($path)
@@ -375,25 +624,90 @@ sub _shell_quote {
 # _wait_for_handshake($port, $address, $cookie)
 # Retries a WebSocket handshake against one local address.
 # Inputs are port, connect address, optional cookie and Host header, timeout,
-# and optional local source address; output is socket and status.
+# and optional local source address; output is socket, status and response bytes
+# for exact failure diagnostics.
 sub _wait_for_handshake {
     my ( $port, $address, $cookie_value, $host_header, $seconds, $local_addr ) = @_;
     $seconds = 5 if !defined $seconds;
     my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
-    my ( $socket, $status );
+    my ( $socket, $status, $response_head );
     while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
-        ( $socket, $status ) = Local::WebSocketProbe::ws_handshake(
+        ( $socket, $status, undef, undef, $response_head ) = Local::WebSocketProbe::ws_handshake(
             $port,
             host        => $address,
             host_header => ( $host_header // "127.0.0.1:$port" ),
             ( defined $local_addr ? ( local_addr => $local_addr ) : () ),
             ( defined $cookie_value ? ( cookie => $cookie_value ) : () ),
         );
-        return ( $socket, $status ) if $socket && defined $status;
+        return ( $socket, $status, $response_head ) if $socket && defined $status;
         close $socket if $socket;
         sleep 0.05;
     }
-    return ( undef, $status );
+    return ( undef, $status, $response_head );
+}
+
+# _public_login_cookie($address, $port, $source, $username, $password)
+# Posts credentials to the public login route from one explicitly bound IPv4
+# address and extracts the session cookie returned by the running service.
+# Input: service address, HTTP port, local source address, username and password.
+# Output: HTTP status, dashboard cookie or undef, observed local source and raw
+#        response text.
+sub _public_login_cookie {
+    my ( $address, $port, $source, $username, $password ) = @_;
+    my $body = "username=$username&password=$password";
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 30;
+    my ( $socket, $connect_error );
+    while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
+        $socket = IO::Socket::INET->new(
+            LocalAddr => $source,
+            PeerAddr  => $address,
+            PeerPort  => $port,
+            Proto     => 'tcp',
+            Timeout   => 1,
+        );
+        last if $socket;
+        $connect_error = "$!";
+        sleep 0.05;
+    }
+    return ( undef, undef, undef, "cannot connect to public login route: "
+          . ( $connect_error || 'connection deadline elapsed' ) )
+      if !$socket;
+    my $observed_source = $socket->sockhost;
+    my $request = join "\r\n",
+      "POST /login HTTP/1.1",
+      "Host: $address:$port",
+      'Content-Type: application/x-www-form-urlencoded',
+      'Content-Length: ' . length($body),
+      'Connection: close',
+      '',
+      $body;
+    print {$socket} $request or do {
+        my $error = "cannot send public login POST: $!";
+        close $socket;
+        return ( undef, undef, $observed_source, $error );
+    };
+    shutdown $socket, 1 or do {
+        my $error = "cannot finish public login POST: $!";
+        close $socket;
+        return ( undef, undef, $observed_source, $error );
+    };
+    my $response = '';
+    while (1) {
+        my $chunk = '';
+        my $read = sysread( $socket, $chunk, 4096 );
+        if ( !defined $read ) {
+            my $error = "cannot read public login response: $!";
+            close $socket;
+            return ( undef, undef, $observed_source, "$error\n$response" );
+        }
+        last if $read == 0;
+        $response .= $chunk;
+    }
+    close $socket or die "cannot close public login socket: $!";
+    my ($status) = $response =~ /\AHTTP\/1\.[01]\s+(\d{3})\b/;
+    my ($cookie_id) = $response =~ /^Set-Cookie:\s*dashboard_session=([^;\r\n]+)/im;
+    my $cookie = defined $cookie_id ? "dashboard_session=$cookie_id" : undef;
+    return ( $status, $cookie, $observed_source, $response );
 }
 
 # _wait_for_listener_gone($address, $port, $seconds)
@@ -495,7 +809,7 @@ Run this pin when changing the public WebSocket session gate, session revocation
 
   d2 exec prove -blv t/1252-issue595-public-session-revocation.t
 
-The test selects the routed local IPv4 address without sending traffic to the route probe, creates a private temporary dashboard home, starts C<d2 serve>, and bounds handshake, payload and shutdown waits with monotonic deadlines. The connection target is the bound non-loopback address. For the session-gate steps it sends the service's currently trusted loopback Host alias because the current host policy rejects a non-loopback Host; a separate assertion pins that rejection. After revocation, the client reads the named C<session_revoked> refusal, reads the server close frame, and confirms the transport has closed. It skips the whole pin only when no routed non-loopback IPv4 source is available.
+The test selects the routed local IPv4 address without sending traffic to the route probe, creates a private temporary dashboard home, starts C<d2 serve>, and bounds handshake, payload and shutdown waits with monotonic deadlines. It holds the first WebSocket port to force a real startup collision, then accepts a retry only when the service log contains an explicit address-in-use diagnostic. The failed serve child is stopped and reaped before a fresh, non-reused port pair is configured. A missing listener or failed source bind is still a test failure. The source probe explicitly binds to the selected non-loopback address and records the kernel-reported local source. The test posts credentials to the public C</login> route through a separate HTTP socket explicitly bound to that same address, verifies the returned cookie and source, and uses that public cookie for the live WebSocket subscription. The later valid-session client also binds to the stored address and is checked against it. For the session-gate steps it sends the service's currently trusted loopback Host alias because the current host policy rejects a non-loopback Host; a separate assertion pins that rejection. After revocation, the client reads the named C<session_revoked> refusal, reads the server close frame, and confirms the transport has closed. It skips the whole pin only when no routed non-loopback IPv4 source is available.
 
 Failure diagnostics include service-process state and listener owners. Owner
 inspection errors remain fatal and visible. The post-shutdown checks distinguish
@@ -512,6 +826,14 @@ Run only the public session-gate and revocation pin:
   d2 exec prove -blv t/1252-issue595-public-session-revocation.t
 
 The live-revocation effect assertions are unconditional once a routed non-loopback source exists. If valid-session setup or the public revoke command fails, the refusal and close assertions fail; they are never converted to skips. The whole pin skips only when no routed non-loopback IPv4 source is available. Command output is diagnostic; a quiet successful command still has to close the socket. The final listener-refusal assertion judges the public port after service shutdown. This pin maps to Issue 595 AC4 and AC9.
+
+=head2 Public login fixture
+
+C<_public_login_cookie> sends the fixture's form-safe credential pair over HTTP
+from the same explicit IPv4 source used by the WebSocket client. The returned
+C<Set-Cookie> value becomes that client's cookie. This runs the service's real
+session-creation path while keeping the source-address binding assertion
+explicit.
 
 =head1 LIMITS
 

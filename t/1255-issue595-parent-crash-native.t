@@ -29,7 +29,7 @@ if ( @ARGV && $ARGV[0] eq '--issue595-parent-driver' ) {
 
 plan skip_all => 'lsof is required to inspect only this fixture listener port'
   if $^O ne 'MSWin32' && !grep { -x File::Spec->catfile( $_, 'lsof' ) } File::Spec->path;
-plan tests => 28;
+plan tests => 38;
 
 my $windows_owner_command = _windows_listener_owners_command(12345);
 like( $windows_owner_command, qr/-ErrorAction Stop/,
@@ -37,8 +37,108 @@ like( $windows_owner_command, qr/-ErrorAction Stop/,
 like( $windows_owner_command,
     qr/FullyQualifiedErrorId\s+-like\s+'CmdletizationQuery_NotFound_\*,Get-NetTCPConnection'/,
     'only the explicit no-listener query result is accepted as an empty owner set' );
+like( $windows_owner_command,
+    qr/CategoryInfo\.Category\s+-eq\s+'ObjectNotFound'\s+-and\s+\(.*FullyQualifiedErrorId\s+-eq\s+'CmdletizationQuery_NotFound,Get-NetTCPConnection'/,
+    'the generic no-listener query result is accepted only for ObjectNotFound' );
 unlike( $windows_owner_command, qr/SilentlyContinue/,
     'Windows listener inspection does not suppress command or provider errors' );
+
+my @cleanup_signals;
+my @cleanup_records = (
+    { generation => 'fixture-generation' },
+    { generation => 'fixture-generation' },
+    undef,
+);
+my $cleanup_record_index = 0;
+my $cleanup_clock = 0;
+my $cleanup_result = eval {
+    _terminate_generation_matched_process(
+        4242,
+        'fixture-generation',
+        'fixture companion',
+        {
+            record => sub { return $cleanup_records[ $cleanup_record_index++ ] },
+            terminate => sub { push @cleanup_signals, [@_]; return },
+            clock => sub { return $cleanup_clock },
+            sleep => sub { $cleanup_clock += $_[0]; return },
+            timeout => 0.2,
+            poll_interval => 0.05,
+        },
+    );
+};
+ok( $cleanup_result && !$@,
+    'fallback cleanup waits for the matching companion generation to disappear' );
+is_deeply( \@cleanup_signals, [],
+    'fallback cleanup does not signal a descendant by a racy PID check' );
+
+my @reused_pid_signals;
+my @reused_pid_records = (
+    { generation => 'old-generation' },
+    { generation => 'new-generation' },
+);
+my $reused_pid_record_index = 0;
+my $reused_pid_result = eval {
+    _terminate_generation_matched_process(
+        4243,
+        'old-generation',
+        'reused companion pid',
+        {
+            record => sub { return $reused_pid_records[ $reused_pid_record_index++ ] },
+            terminate => sub { push @reused_pid_signals, [@_]; return },
+            clock => sub { return 0 },
+            sleep => sub { return },
+            timeout => 0.2,
+            poll_interval => 0.05,
+        },
+    );
+};
+ok( $reused_pid_result && !$@ && !@reused_pid_signals,
+    'fallback cleanup accepts PID reuse after the recorded generation disappears without signalling' );
+
+my $stuck_clock = 0;
+my $stuck_error = eval {
+    _terminate_generation_matched_process(
+        4244,
+        'stuck-generation',
+        'stuck companion',
+        {
+            record => sub { return { generation => 'stuck-generation' } },
+            terminate => sub { return },
+            clock => sub { return $stuck_clock },
+            sleep => sub { $stuck_clock += $_[0]; return },
+            timeout => 0.1,
+            poll_interval => 0.05,
+        },
+    );
+    return;
+} // $@;
+like( $stuck_error, qr/stuck companion generation .* remained alive after 0\.1 seconds; no safe atomic signal is available/,
+    'fallback cleanup fails loudly when the exact generation survives its bounded wait' );
+
+my $confirmed_absent = _parse_process_record_output( 4245, 'ps', q{}, q{}, 0 );
+ok( !defined $confirmed_absent,
+    'a successful empty ps result confirms that the process is absent' );
+my $ps_error = eval {
+    _parse_process_record_output( 4245, 'ps', q{}, 'ps inspection failed', 256 );
+    return;
+} // $@;
+like( $ps_error, qr/cannot inspect process 4245 \(exit 256\): ps inspection failed/,
+    'a failed ps inspection is not reported as process absence' );
+my $malformed_process_record = eval {
+    _parse_process_record_output( 4245, 'ps', "not a process record\n", q{}, 0 );
+    return;
+} // $@;
+like( $malformed_process_record, qr/malformed process inspection output for pid 4245/,
+    'malformed process inspection output fails loudly instead of confirming cleanup' );
+my $windows_absent_record = _parse_process_record_output( 4246, 'windows', "ABSENT\r\n", q{}, 0 );
+ok( !defined $windows_absent_record,
+    'Windows process absence requires its explicit successful sentinel' );
+my $windows_empty_record = eval {
+    _parse_process_record_output( 4246, 'windows', q{}, q{}, 0 );
+    return;
+} // $@;
+like( $windows_empty_record, qr/malformed process inspection output for pid 4246/,
+    'an empty Windows process query is malformed rather than confirmed absence' );
 
 SKIP: {
     skip 'stdin descriptor polling is POSIX-specific', 5 if $^O eq 'MSWin32';
@@ -233,10 +333,9 @@ if ( defined $neighbour_pid && !process_exited($neighbour_pid) ) {
     wait_process($neighbour_pid) if process_exited($neighbour_pid);
 }
 if ( defined $owner_pid && defined $owner_generation ) {
-    my $leftover = _process_record($owner_pid);
-    if ( defined $leftover && $leftover->{generation} eq $owner_generation ) {
-        terminate_process( $owner_pid, 'KILL' );
-    }
+    _terminate_generation_matched_process(
+        $owner_pid, $owner_generation, 'parent-crash companion fallback cleanup'
+    );
 }
 remove_tree($home) if -d $home;
 remove_tree($neighbour_home) if defined $neighbour_home && -d $neighbour_home;
@@ -251,6 +350,8 @@ END {
             while ( !process_exited($pid) && clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
                 sleep 0.05;
             }
+            die "END cleanup could not confirm owned child pid $pid exited within five seconds\n"
+              if !process_exited($pid);
         }
         wait_process($pid) if process_exited($pid);
     }
@@ -260,9 +361,9 @@ END {
             $neighbour_owner_record ? $neighbour_owner_record->{generation} : undef ] ) {
         my ( $proven, $pid, $expected ) = @{$generation};
         next if !$proven || !defined $pid || !defined $expected;
-        my $current = _process_record($pid);
-        next if !defined $current || $current->{generation} ne $expected;
-        terminate_process( $pid, 'KILL' );
+        _terminate_generation_matched_process(
+            $pid, $expected, "END companion fallback cleanup for pid $pid"
+        );
     }
     remove_tree($home) if defined $home && -d $home;
     remove_tree($neighbour_home) if defined $neighbour_home && -d $neighbour_home;
@@ -400,7 +501,7 @@ sub _listener_owners {
 sub _windows_listener_owners_command {
     my ($port) = @_;
     die "invalid Windows listener port\n" if !defined $port || $port !~ /\A[1-9][0-9]*\z/;
-    return "try { Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop | ForEach-Object { \$_.OwningProcess } } catch { if (\$_.CategoryInfo.Category -eq 'ObjectNotFound' -and \$_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound_*,Get-NetTCPConnection') { exit 0 }; [Console]::Error.WriteLine(\$_); exit 1 }";
+    return "try { Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop | ForEach-Object { \$_.OwningProcess } } catch { if (\$_.CategoryInfo.Category -eq 'ObjectNotFound' -and (\$_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound_*,Get-NetTCPConnection' -or \$_.FullyQualifiedErrorId -eq 'CmdletizationQuery_NotFound,Get-NetTCPConnection')) { exit 0 }; [Console]::Error.WriteLine(\$_); exit 1 }";
 }
 
 # _process_record($pid)
@@ -419,24 +520,50 @@ sub _process_record {
         close $fh or die "cannot close /proc/$pid/stat: $!";
         my ($tail) = defined $stat ? $stat =~ /\A\d+ \(.*\) (.*)\z/s : ();
         my @field = split ' ', $tail // q{};
-        return undef if @field < 20 || $field[1] !~ /\A\d+\z/ || $field[19] !~ /\A\d+\z/;
+        if ( @field < 20 || $field[1] !~ /\A\d+\z/ || $field[19] !~ /\A\d+\z/ ) {
+            return undef if !-d "/proc/$pid";
+            die "malformed live process record /proc/$pid/stat for pid $pid\n";
+        }
         return { ppid => 0 + $field[1], generation => $field[19] };
     }
     if ( $^O eq 'MSWin32' ) {
-        my $command = "try { \$p = Get-CimInstance Win32_Process -Filter 'ProcessId = $pid' -ErrorAction Stop; if (\$null -ne \$p) { \$created = [datetime]\$p.CreationDate; [Console]::Out.WriteLine(([string][int]\$p.ParentProcessId) + '|' + \$created.ToUniversalTime().Ticks) } } catch { [Console]::Error.WriteLine(\$_); exit 1 }";
+        my $command = "try { \$p = Get-CimInstance Win32_Process -Filter 'ProcessId = $pid' -ErrorAction Stop; if (\$null -eq \$p) { [Console]::Out.WriteLine('ABSENT') } else { \$created = [datetime]\$p.CreationDate; [Console]::Out.WriteLine(([string][int]\$p.ParentProcessId) + '|' + \$created.ToUniversalTime().Ticks) } } catch { [Console]::Error.WriteLine(\$_); exit 1 }";
         my ( $stdout, $stderr, $exit ) = capture {
             system( 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', $command );
         };
-        die "cannot inspect Windows process $pid (exit $exit): $stderr" if $exit != 0;
-        my ( $ppid, $generation ) = $stdout =~ /\A\s*(\d+)\|([^\r\n]+)\s*\z/;
-        return undef if !defined $ppid || !defined $generation;
-        return { ppid => 0 + $ppid, generation => $generation };
+        return _parse_process_record_output( $pid, 'windows', $stdout, $stderr, $exit );
     }
     my ( $stdout, $stderr, $exit ) = capture {
         system( 'ps', '-p', $pid, '-o', 'ppid=', '-o', 'lstart=' );
     };
-    return undef if $exit != 0 || $stdout !~ /\A\s*(\d+)\s+(.+?)\s*\z/s;
-    return { ppid => 0 + $1, generation => $2 };
+    return _parse_process_record_output( $pid, 'ps', $stdout, $stderr, $exit );
+}
+
+# _parse_process_record_output($pid, $platform, $stdout, $stderr, $exit)
+# Parses the successful output of one platform's process query and distinguishes
+# an explicit/empty success with no process from command failure or malformed
+# output. Inputs are the queried PID, platform parser name and captured process
+# output; output is a process record or undef only for a confirmed absence.
+sub _parse_process_record_output {
+    my ( $pid, $platform, $stdout, $stderr, $exit ) = @_;
+    die "invalid process inspection pid\n" if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
+    die "unsupported process inspection platform\n"
+      if !defined $platform || ( $platform ne 'windows' && $platform ne 'ps' );
+    die "cannot inspect process $pid (exit $exit): $stderr"
+      if !defined $exit || $exit != 0 || defined($stderr) && length($stderr);
+    $stdout //= q{};
+    if ( $platform eq 'windows' ) {
+        return undef if $stdout =~ /\AABSENT\r?\n?\z/;
+        my ( $ppid, $generation ) = $stdout =~ /\A\s*(\d+)\|([^\r\n]+)\s*\z/;
+        die "malformed process inspection output for pid $pid\n"
+          if !defined $ppid || !defined $generation;
+        return { ppid => 0 + $ppid, generation => $generation };
+    }
+    return undef if !length $stdout && !length($stderr // q{});
+    my ( $ppid, $generation ) = $stdout =~ /\A\s*(\d+)\s+(.+?)\s*\z/s;
+    die "malformed process inspection output for pid $pid\n"
+      if !defined $ppid || !defined $generation;
+    return { ppid => 0 + $ppid, generation => $generation };
 }
 
 # _is_descendant($pid, $ancestor)
@@ -455,6 +582,55 @@ sub _is_descendant {
         $at = $record->{ppid};
     }
     return 0;
+}
+
+# _terminate_generation_matched_process($pid, $generation, $label, $operations)
+# Waits for one recorded companion generation to disappear without signalling a
+# descendant through a check-then-signal PID race. Inputs are a positive PID,
+# captured generation, diagnostic label and optional test callbacks; output is
+# true on confirmed absence/PID reuse, and a bounded cleanup failure is raised
+# while the exact generation remains alive.
+sub _terminate_generation_matched_process {
+    my ( $pid, $generation, $label, $operations ) = @_;
+    die "invalid process id for $label\n"
+      if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
+    die "missing process generation for $label\n"
+      if !defined $generation || !length $generation;
+    die "missing cleanup label\n" if !defined $label || !length $label;
+    $operations = {} if !defined $operations;
+    die "invalid cleanup operations for $label\n" if ref($operations) ne 'HASH';
+
+    my $record_cb = $operations->{record} // \&_process_record;
+    my $clock_cb = $operations->{clock} // sub { return clock_gettime(CLOCK_MONOTONIC) };
+    my $sleep_cb = $operations->{sleep} // \&sleep;
+    my $timeout = $operations->{timeout} // 5;
+    my $poll_interval = $operations->{poll_interval} // 0.05;
+    die "invalid cleanup timeout for $label\n"
+      if $timeout !~ /\A(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)\z/ || $timeout <= 0;
+    die "invalid cleanup poll interval for $label\n"
+      if $poll_interval !~ /\A(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)\z/ || $poll_interval <= 0;
+
+    my $initial = $record_cb->($pid);
+    return 1 if !defined $initial;
+    die "malformed process record for $label pid $pid\n"
+      if ref($initial) ne 'HASH' || !defined $initial->{generation}
+        || !length $initial->{generation};
+    return 1 if $initial->{generation} ne $generation;
+
+    my $deadline = $clock_cb->() + $timeout;
+    while (1) {
+        my $current = $record_cb->($pid);
+        return 1 if !defined $current;
+        die "malformed process record for $label pid $pid\n"
+          if ref($current) ne 'HASH' || !defined $current->{generation}
+            || !length $current->{generation};
+        return 1 if $current->{generation} ne $generation;
+        my $now = $clock_cb->();
+        die "$label generation $generation remained alive after $timeout seconds; no safe atomic signal is available, so it was left untouched\n"
+          if $now >= $deadline;
+        my $remaining = $deadline - $now;
+        $sleep_cb->( $remaining < $poll_interval ? $remaining : $poll_interval );
+    }
 }
 
 __END__
@@ -484,13 +660,21 @@ callback to append the newline only after the poller observes and closes that
 incomplete record. The helper polls again and returns only the complete line.
 It also starts its own service driver and one unrelated neighbour process. It
 inspects only the selected listener port and terminates only its exact fixture
-process IDs.
+process IDs. Companion fallback cleanup waits up to five seconds for the exact
+captured generation to disappear naturally after parent death; it does not
+signal a descendant by PID because the supported platforms do not provide an
+atomic cross-platform generation-bound signal. If that generation remains, the
+test fails loudly and leaves it untouched. A different generation at the same
+PID is treated as reuse only after a valid process record proves the change.
+Process-query errors and malformed output fail rather than masquerading as
+absence. Direct driver and neighbour processes are owned children, so END
+cleanup terminates and waits for those exact child processes before reaping.
 Its C<END> cleanup preserves the test runner exit status while it reaps any
 remaining fixture processes and removes temporary directories.
 
 =head1 WHAT USES IT
 
-The native Issue 595 workflow runs this pin on Linux, macOS, and Windows. Unix uses lsof plus process records; Windows uses Get-NetTCPConnection and CIM process records. On Windows, only the provider's exact no-listener query result means an empty owner list. Missing cmdlets and other PowerShell inspection failures are printed and fail the pin.
+The native Issue 595 workflow runs this pin on Linux, macOS, and Windows. Unix uses lsof plus process records; Windows uses Get-NetTCPConnection and CIM process records. On Windows, only an ObjectNotFound result with one of the two known no-listener Get-NetTCPConnection identifiers means an empty owner list. Missing cmdlets and other PowerShell inspection failures are printed and fail the pin.
 
 =head1 EXAMPLES
 

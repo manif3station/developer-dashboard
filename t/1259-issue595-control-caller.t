@@ -6,7 +6,7 @@ use warnings;
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 33;
+use Test::More tests => 70;
 use Errno qw(EACCES);
 use Time::HiRes qw(time sleep);
 
@@ -68,6 +68,115 @@ ok( !$unowned_sent, 'an unstarted controller cannot submit a control command' );
 like( $@, qr/is not running/i, 'an unowned command attempt fails with an explicit process-ownership error' );
 
 my $scratch = tempdir( CLEANUP => 1 );
+my $requested_acl_path = 'd:/a/runner_temp/challenge.tmp';
+my $rendered_acl_path = 'D:\\A\\RUNNER_TEMP\\CHALLENGE.TMP';
+my $rendered_acl_output = "$rendered_acl_path DOMAIN\\user:(F)\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n";
+my @acl_capture_argv;
+my $rendered_aces;
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::Platform::_bounded_acl_capture = sub {
+        @acl_capture_argv = @_;
+        return ( $rendered_acl_output, '', 0, 0, 3000 );
+    };
+    $rendered_aces = Developer::Dashboard::Platform::_windows_icacls_aces($requested_acl_path);
+}
+is_deeply( \@acl_capture_argv, [ 'icacls', $requested_acl_path ],
+    'the ACL parser reads the requested path through the bounded native capture' );
+is_deeply( $rendered_aces, [ [ 'DOMAIN\\user', '(F)' ] ],
+    'the ACL parser accepts a Windows-normalized path prefix and preserves the exact ACE' );
+
+my $acl_reason_cases = [
+    [ undef, [ [ 'DOMAIN\\user', '(F)' ] ], 'identity-unavailable', 'missing owner identity' ],
+    [ 'DOMAIN\\user', undef, 'acl-unavailable', 'unreadable ACL' ],
+    [ 'DOMAIN\\user', {}, 'invalid-acl-data', 'invalid ACL container' ],
+    [ 'DOMAIN\\user', [], 'empty-dacl', 'empty ACL' ],
+    [ 'DOMAIN\\user', [ ['DOMAIN\\user'] ], 'malformed-entry', 'malformed ACE' ],
+    [ 'DOMAIN\\user', [ [ 'DOMAIN\\other', '(F)' ] ], 'non-owner-entry', 'different principal' ],
+    [ 'DOMAIN\\user', [ [ 'DOMAIN\\user', '(I)(F)' ] ], 'inherited-entry', 'inherited access' ],
+    [ 'DOMAIN\\user', [ [ 'DOMAIN\\user', '(DENY)(F)' ] ], 'denied-entry', 'deny ACE' ],
+    [ 'DOMAIN\\user', [ [ 'DOMAIN\\user', '(IO)(F)' ] ], 'inherit-only-entry', 'inherit-only ACE' ],
+    [ 'DOMAIN\\user', [ [ 'DOMAIN\\user', '(N)' ] ], 'no-access-entry', 'no-access ACE' ],
+    [ 'DOMAIN\\user', [ [ 'DOMAIN\\user', '(R)' ] ], 'missing-full-control', 'insufficient rights' ],
+    [ 'DOMAIN\\user', [ [ 'DOMAIN\\user', '(F)' ] ], 'missing-directory-inheritance', 'directory without inherit flags' ],
+];
+my $acl_reason_file = File::Spec->catfile( $scratch, 'acl-reason-file' );
+open my $acl_reason_fh, '>', $acl_reason_file or die "cannot create ACL reason fixture: $!";
+close $acl_reason_fh or die "cannot close ACL reason fixture: $!";
+my $malformed_acl_output = "$acl_reason_file DOMAIN\\user:(F)\r\n"
+  . "DOMAIN\\other:(F) unparsed-entry\r\n"
+  . "Successfully processed 1 files; Failed processing 0 files\r\n";
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::Platform::is_real_windows = sub { 1 };
+    local *Developer::Dashboard::Platform::_windows_current_user = sub { 'DOMAIN\\user' };
+    local *Developer::Dashboard::Platform::_bounded_acl_capture = sub {
+        return ( $malformed_acl_output, '', 0, 0, 3000 );
+    };
+    my ( $malformed_verdict, $malformed_reason ) =
+      Developer::Dashboard::Platform::windows_acl_is_owner_only($acl_reason_file);
+    ok( !defined $malformed_verdict,
+        'a malformed ACE-like icacls line prevents an owner-only verdict' );
+    is( $malformed_reason, 'acl-unavailable',
+        'malformed raw ACL output is reported as unverifiable without exposing ACE details' );
+}
+for my $case ( @{$acl_reason_cases} ) {
+    my ( $user, $aces, $expected_reason, $label ) = @{$case};
+    my $reason = Developer::Dashboard::Platform::_windows_acl_owner_only_failure_reason(
+        $label eq 'directory without inherit flags' ? $scratch : $acl_reason_file,
+        $user,
+        $aces,
+    );
+    is( $reason, $expected_reason, "ACL failure reason classifies $label without ACE details" );
+    unlike( defined $reason ? $reason : '', qr/DOMAIN|user|other|\(F\)|\(R\)/,
+        "ACL failure reason for $label contains no identity or ACE text" );
+}
+my $valid_acl_reason = Developer::Dashboard::Platform::_windows_acl_owner_only_failure_reason(
+    $acl_reason_file, 'DOMAIN\\user', [ [ 'DOMAIN\\user', '(F)' ] ],
+);
+ok( !defined $valid_acl_reason, 'a verified owner-only ACL has no failure category' );
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::Platform::is_real_windows = sub { 1 };
+    local *Developer::Dashboard::Platform::_windows_current_user = sub { 'DOMAIN\\user' };
+    local *Developer::Dashboard::Platform::_windows_icacls_aces = sub {
+        return [ [ 'DOMAIN\\other', '(F)' ] ];
+    };
+    is( Developer::Dashboard::Platform::windows_acl_is_owner_only($acl_reason_file), 0,
+        'a readable policy violation remains a false verdict' );
+    my ( $verified, $reason ) =
+      Developer::Dashboard::Platform::windows_acl_is_owner_only($acl_reason_file);
+    is( $verified, 0, 'list context returns the readable policy violation verdict' );
+    is( $reason, 'non-owner-entry', 'list context explains the readable policy violation' );
+}
+{
+    no warnings 'redefine';
+    my $acl_reader_calls = 0;
+    local *Developer::Dashboard::Platform::is_real_windows = sub { 1 };
+    local *Developer::Dashboard::Platform::_windows_current_user = sub { undef };
+    local *Developer::Dashboard::Platform::_windows_icacls_aces = sub {
+        ++$acl_reader_calls;
+        return [];
+    };
+    my ( $verified, $reason ) =
+      Developer::Dashboard::Platform::windows_acl_is_owner_only($acl_reason_file);
+    ok( !defined $verified, 'an unavailable owner identity remains undef' );
+    is( $reason, 'identity-unavailable', 'list context explains why verification is unavailable' );
+    is( $acl_reader_calls, 0, 'the ACL reader is not invoked when identity lookup fails' );
+    ok( !defined Developer::Dashboard::Platform::windows_acl_is_owner_only($acl_reason_file),
+        'scalar context preserves the existing undef verdict' );
+}
+
+my $diagnostic_log = File::Spec->catfile( $scratch, 'unpublished-challenge.log' );
+open my $diagnostic_fh, '>', $diagnostic_log or die "cannot create diagnostic fixture: $!";
+print {$diagnostic_fh} "cannot protect WebSocket companion challenge file: ACL verification failed\n";
+close $diagnostic_fh or die "cannot close diagnostic fixture: $!";
+my $missing_challenge_diagnostic = _challenge_publication_diagnostic(
+    File::Spec->catfile( $scratch, 'not-published.challenge' ),
+    $diagnostic_log,
+);
+like( $missing_challenge_diagnostic, qr/ACL verification failed/,
+    'a missing challenge diagnostic includes the child startup log' );
 my $rejected_log = File::Spec->catfile( $scratch, 'rejected-first-frame.log' );
 my $library = File::Spec->catdir( $Bin, '..', 'lib' );
 my $rejected_challenge = File::Spec->catfile( $scratch, 'rejected-first-frame.challenge' );
@@ -78,11 +187,19 @@ my $rejecting_child = spawn(
 );
 ok( defined $rejecting_child && $rejecting_child =~ /\A[1-9][0-9]*\z/,
     'the isolated child is launched with a dedicated parent-to-child stdin pipe' );
+BAIL_OUT('could not launch the command-shaped frame child') if !defined $rejecting_child;
+$owned_test_children{$rejecting_child} = 1;
 my $challenge_deadline = time() + 5;
-while ( time() < $challenge_deadline && !-f $rejected_challenge ) {
+while ( time() < $challenge_deadline && !-f $rejected_challenge && !process_exited($rejecting_child) ) {
     sleep 0.01;
 }
 ok( -f $rejected_challenge, 'the child publishes its private startup challenge before reading the first frame' );
+if ( !-f $rejected_challenge ) {
+    my $diagnostic = _challenge_publication_diagnostic( $rejected_challenge, $rejected_log );
+    diag($diagnostic);
+    _cleanup_owned_test_child($rejecting_child);
+    BAIL_OUT($diagnostic);
+}
 my @challenge_stat = stat($rejected_challenge);
 if ( is_real_windows() ) {
     ok( windows_acl_is_owner_only($rejected_challenge),
@@ -99,6 +216,7 @@ my $written = write_stdin( $rejecting_child, $unowned_frame );
 is( $written, length($unowned_frame), 'the unowned command-shaped first frame reaches the child pipe' );
 close_stdin($rejecting_child);
 my $rejected_exit = wait_process($rejecting_child);
+delete $owned_test_children{$rejecting_child};
 ok( defined $rejected_exit && $rejected_exit != 0,
     'the companion refuses a command-shaped frame instead of accepting it as startup' );
 my $rejected_output = _read_file($rejected_log);
@@ -114,16 +232,25 @@ my $truncated_child = spawn(
 );
 ok( defined $truncated_child && $truncated_child =~ /\A[1-9][0-9]*\z/,
     'the truncated-frame child starts with its own inherited pipe' );
+BAIL_OUT('could not launch the truncated-frame child') if !defined $truncated_child;
+$owned_test_children{$truncated_child} = 1;
 my $truncated_deadline = time() + 5;
-while ( time() < $truncated_deadline && !-f $truncated_challenge ) {
+while ( time() < $truncated_deadline && !-f $truncated_challenge && !process_exited($truncated_child) ) {
     sleep 0.01;
 }
 ok( -f $truncated_challenge, 'the truncated-frame child publishes its challenge' );
+if ( !-f $truncated_challenge ) {
+    my $diagnostic = _challenge_publication_diagnostic( $truncated_challenge, $truncated_log );
+    diag($diagnostic);
+    _cleanup_owned_test_child($truncated_child);
+    BAIL_OUT($diagnostic);
+}
 my $partial_frame = pack( 'N', 32 ) . '{"type":"start"';
 my $partial_written = write_stdin( $truncated_child, $partial_frame );
 is( $partial_written, length($partial_frame), 'the test writes an incomplete first frame' );
 close_stdin($truncated_child);
 my $truncated_exit = wait_process($truncated_child);
+delete $owned_test_children{$truncated_child};
 ok( defined $truncated_exit && $truncated_exit != 0, 'the truncated first frame fails loudly' );
 like( _read_file($truncated_log), qr/control frame was truncated/,
     'the original framing error remains visible after challenge cleanup' );
@@ -186,10 +313,13 @@ my @challenge_files = grep { /\Add-ws-challenge-/ } readdir $scratch_dir;
 closedir $scratch_dir or die "cannot close control-probe directory: $!";
 is( scalar @challenge_files, 0, 'successful startup removes its private challenge file' );
 my $ready_deadline = time() + 5;
-while ( time() < $ready_deadline && !-e $ready_marker ) {
+my $ready_record;
+while ( time() < $ready_deadline ) {
+    $ready_record = _read_file($ready_marker);
+    last if defined $ready_record && $ready_record eq "READY\n";
+    last if process_exited($owned_pid);
     sleep 0.01;
 }
-my $ready_record = _read_file($ready_marker);
 ok( defined $ready_record && $ready_record eq "READY\n" && !process_exited($owned_pid),
     'the owned child consumes its first start frame and stays alive while the private pipe is open' );
 my $stopped = $owned->stop;
@@ -205,6 +335,18 @@ sub _read_file {
     my $content = <$fh>;
     close $fh or die "cannot close '$path': $!";
     return $content;
+}
+
+# _challenge_publication_diagnostic($challenge_path, $child_log)
+# Builds a failure report when a child exits without publishing its challenge.
+# Input: expected challenge path and the child's combined output file. Output:
+# a message that includes the path and exact child log, or an explicit empty-log
+# marker when the child produced no output.
+sub _challenge_publication_diagnostic {
+    my ( $challenge_path, $child_log ) = @_;
+    my $output = _read_file($child_log);
+    $output = '(child log is empty)' if !defined $output || $output eq '';
+    return "startup challenge was not published at '$challenge_path'; child log:\n$output";
 }
 
 sub _reject_startup_frame {
@@ -309,7 +451,10 @@ This test checks that Issue 595 companion control messages travel through the
 owner's inherited stdin pipe, that an unstarted controller cannot send a
 command, and that the child requires its one-time CSPRNG challenge in the
 first C<start> frame. It checks acceptance of the exact challenge and refusal
-of missing, malformed, and command-shaped frames.
+of missing, malformed, and command-shaped frames. It also pins the fixed,
+non-sensitive categories returned by the Windows owner-only ACL verifier,
+preserving quiet scalar verdicts and the list-context reason used in the
+companion startup error.
 
 =head1 WHY IT EXISTS
 
@@ -319,8 +464,12 @@ Unix and a verified current-user-only DACL on Windows. The parent returns it in
 the first framed startup message, and the child compares it with the value held
 in memory. The token is absent from arguments and environment variables and is
 not repeated in later frames. A loopback address or a command-shaped record is
-not proof that the caller owns the control channel. The process controller must
-retain the private parent-to-child pipe and first-frame startup protocol.
+not proof that the caller owns the control channel. On Windows, startup must
+stop when the challenge file's ACL cannot be verified. The verifier can report
+a fixed category such as C<identity-unavailable> or C<non-owner-entry> without
+disclosing account names or ACE contents. Its scalar check stays quiet for
+callers that use a false verdict to initiate repair. The process controller
+must retain the private parent-to-child pipe and first-frame startup protocol.
 
 =head1 WHEN TO USE
 
@@ -335,12 +484,25 @@ remains covered by C<t/1245-issue595-control-pipe.t>.
 The test launches isolated children with the native process API, checks
 missing and malformed token refusal, then uses the public companion controller
 in C<control-probe> mode to prove that a valid challenge travels in the
-startup frame and that closing the owned pipe delivers EOF. On Windows the
+startup frame and that closing the owned pipe delivers EOF. The readiness
+marker is polled until its complete C<READY> record is present, so observing
+the file between open and write cannot create a false failure. On Windows the
 pin inspects the challenge file's actual DACL rather than relying on POSIX
 stat mode bits. The refusal helper tracks every spawned child until it is
 reaped; early challenge read, validation, or frame failures close the private
 pipe and perform bounded termination/reap cleanup without hiding the original
-error. It does not open a TCP control port or contact an external service.
+error. If challenge publication fails, the test reports the child's captured
+startup log, avoids permissions checks on a missing file, and reaps the child
+before terminating the pin. It does not open a TCP control port or contact an
+external service.
+
+The ACL parser fixture uses the native C<icacls> output shape: the rendered
+path is followed by whitespace and then the first identity/ACE pair. The
+fixture also changes drive-letter case and slash spelling, while asserting
+that the parsed identity and flags remain unchanged. A second raw-output
+fixture places an unparsed ACE-like line after a valid owner entry and requires
+the verifier to report the ACL as unverifiable rather than accepting the
+partial parse.
 
 =head1 WHAT USES IT
 

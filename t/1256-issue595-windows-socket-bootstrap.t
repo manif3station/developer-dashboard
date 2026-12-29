@@ -5,9 +5,11 @@ use warnings;
 
 use File::Spec;
 use FindBin qw($Bin);
-use Test::More tests => 50;
+use Test::More tests => 55;
 
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
+use lib File::Spec->catdir( $Bin, 'lib' );
+use Local::WebSocketProbe;
 use Developer::Dashboard::WebSocket::Companion ();
 use Developer::Dashboard::WebSocket::Companion::Environment qw(windows_child_environment);
 
@@ -128,7 +130,7 @@ like( $workflow_text,
 my ($threadless_step) = $workflow_text =~
   /(      - name: Run the decisive threadless realtime pin on macOS only.*?)(?=\n      - name: Run portable Issue 595 pins on Windows)/s;
 like( $threadless_step // q{},
-    qr/perl\s+-MConfig\s+-e\s+'my \$threadless = !defined \$Config\{useithreads\} \|\| \$Config\{useithreads\} eq "undef"; die .*?unless \$\] >= 5\.040 && \$threadless;.*?'\s+perl -S prove -j 10 -blv t\/1247-issue595-threadless-realtime-roundtrip\.t t\/1253-issue595-threadless-https-serve\.t/s,
+    qr/perl\s+-MConfig\s+-e\s+'my \$threadless = !defined \$Config\{useithreads\} \|\| !\$Config\{useithreads\} \|\| \$Config\{useithreads\} eq "undef"; die .*?unless \$\] >= 5\.040 && \$threadless;.*?'\s+perl -S prove -j 10 -blv t\/1247-issue595-threadless-realtime-roundtrip\.t t\/1253-issue595-threadless-https-serve\.t/s,
     'the deciding macOS step runs prove through the checked 5.40+ threadless Perl before both pins' );
 
 my $probe = File::Spec->catfile( $Bin, 'lib', 'Local', 'WebSocketProbe.pm' );
@@ -142,13 +144,38 @@ like( $probe_text, qr/CategoryInfo\.Category\s*-eq\s*['"]ObjectNotFound['"]/,
 like( $probe_text, qr/FullyQualifiedErrorId\s*-like\s*['"]CmdletizationQuery_NotFound_[^'"]*,Get-NetTCPConnection['"]/,
     'Windows listener-owner lookup matches the missing-port error to Get-NetTCPConnection itself' );
 like( $probe_text,
-    qr/ObjectNotFound.*?FullyQualifiedErrorId.*?CmdletizationQuery_NotFound_.*?Get-NetTCPConnection'\) \{ exit 0 \}/,
-    'only the exact no-listener provider result is converted to an empty owner list' );
+    qr/FullyQualifiedErrorId\s*-eq\s*['"]CmdletizationQuery_NotFound,Get-NetTCPConnection['"]?/,
+    'the exact generic no-listener provider identifier is also recognised' );
 like( $probe_text, qr/\[Console\]::Error\.WriteLine\(\\\$_\); exit 1/,
     'other Windows listener inspection errors are written to stderr and return failure' );
 like( $probe_text,
     qr/die "cannot inspect listener port \$port \(exit \$exit\): \$stderr\\n" if \$exit != 0;/,
     'a failed Windows listener inspection is raised to its caller' );
+is_deeply(
+    Local::WebSocketProbe::_parse_listener_owner_output("\n123\r\n\n456\n123\n"),
+    [ 123, 456 ],
+    'blank lines and numeric listener owner lines produce a deduplicated PID list',
+);
+is_deeply( Local::WebSocketProbe::_parse_listener_owner_output("\n \t\n"), [],
+    'blank listener-owner output remains an empty snapshot' );
+my $undefined_owner_output = eval {
+    Local::WebSocketProbe::_parse_listener_owner_output(undef);
+    1;
+};
+ok( !$undefined_owner_output && $@ =~ /listener owner output is undefined/,
+    'undefined listener-owner output fails visibly' );
+my $invalid_owner_output = eval {
+    Local::WebSocketProbe::_parse_listener_owner_output("not-a-pid\n");
+    1;
+};
+ok( !$invalid_owner_output && $@ =~ /invalid PID on line 1/,
+    'non-numeric listener-owner output fails visibly instead of becoming empty' );
+my $mixed_owner_output = eval {
+    Local::WebSocketProbe::_parse_listener_owner_output("123\nprovider failure\n456\n");
+    1;
+};
+ok( !$mixed_owner_output && $@ =~ /invalid PID on line 2/,
+    'mixed valid and malformed owner output fails visibly' );
 
 my $identity_pin = File::Spec->catfile( $Bin, '1251-issue595-public-serve-identity.t' );
 open my $identity_fh, '<', $identity_pin or die "cannot read $identity_pin: $!";
@@ -328,7 +355,8 @@ pins, plus the user-facing threadless companion documentation. It does not
 execute PowerShell, install modules, or contact CPAN. The Windows workflow
 performs the runtime bind/listen preflight and includes its resolved module
 and loaded native extension paths in visible diagnostics. The probe
-distinguishes an empty listener query from a PowerShell provider error.
+distinguishes an empty listener query from a PowerShell provider error and
+rejects nonblank listener-owner output that is not a PID.
 
 =head1 USED BY
 

@@ -7,6 +7,7 @@ on:
       - '.github/workflows/issue-595-native-pins.yml'
       - 'bin/**'
       - 'lib/Developer/Dashboard/**'
+      - 'xlib/**'
       - 't/lib/**'
       - 'cpanfile'
       - 'dist.ini'
@@ -31,6 +32,9 @@ on:
       - 't/1258-issue595-companion-crash-interrupt.t'
       - 't/1259-issue595-control-caller.t'
       - 't/1262-issue595-websocket-source-port.t'
+      - 't/1270-issue595-companion-unicode-collector.t'
+      - 't/1271-issue595-goroutine-export-compat.t'
+      - 't/1272-issue595-companion-delta-backpressure.t'
   push:
     branches: [codex/issue-595]
   workflow_dispatch:
@@ -160,12 +164,15 @@ jobs:
           t/1258-issue595-companion-crash-interrupt.t
           t/1259-issue595-control-caller.t
           t/1262-issue595-websocket-source-port.t
+          t/1270-issue595-companion-unicode-collector.t
+          t/1271-issue595-goroutine-export-compat.t
+          t/1272-issue595-companion-delta-backpressure.t
 
       - name: Run the decisive threadless realtime pin on macOS only
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          perl -MConfig -e 'my $threadless = !defined $Config{useithreads} || $Config{useithreads} eq "undef"; die "deciding macOS lane requires Perl 5.40+ without ithreads\n" unless $] >= 5.040 && $threadless; printf "Deciding Perl %s, useithreads=%s\n", $], (defined $Config{useithreads} ? $Config{useithreads} : "undefined")'
+          perl -MConfig -e 'my $threadless = !defined $Config{useithreads} || !$Config{useithreads} || $Config{useithreads} eq "undef"; die "deciding macOS lane requires Perl 5.40+ without ithreads\n" unless $] >= 5.040 && $threadless; printf "Deciding Perl %s, useithreads=%s\n", $], (defined $Config{useithreads} ? $Config{useithreads} : "undefined")'
           perl -S prove -j 10 -blv t/1247-issue595-threadless-realtime-roundtrip.t t/1253-issue595-threadless-https-serve.t
 
       - name: Run portable Issue 595 pins on Windows
@@ -184,5 +191,8 @@ jobs:
             t/1257-issue595-proc-disappearance.t `
             t/1258-issue595-companion-crash-interrupt.t `
             t/1259-issue595-control-caller.t `
-            t/1262-issue595-websocket-source-port.t
+            t/1262-issue595-websocket-source-port.t `
+            t/1270-issue595-companion-unicode-collector.t `
+            t/1271-issue595-goroutine-export-compat.t `
+            t/1272-issue595-companion-delta-backpressure.t
           if ($LASTEXITCODE -ne 0) { throw 'Windows Issue 595 pin tests failed' }

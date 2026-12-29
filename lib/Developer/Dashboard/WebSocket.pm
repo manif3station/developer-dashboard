@@ -23,7 +23,7 @@ use Time::HiRes ();
 
 use Developer::Dashboard::Config;
 use Developer::Dashboard::EnvLoader;
-use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn process_exited terminate_process wait_process write_stdin close_stdin stdin_eof);
+use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn process_exited terminate_process wait_process write_stdin close_stdin);
 use Developer::Dashboard::JSON qw(json_encode json_encode_with_options);
 use Developer::Dashboard::Platform qw(is_windows);
 use Developer::Dashboard::Web::Source qw(source_authority authority_parts effective_authority_port valid_port);
@@ -1267,7 +1267,7 @@ sub _serve {
         }
         die "websocket companion teardown failed: $cfg->{stop_failure}\n"
           if defined $cfg->{stop_failure} && $cfg->{stop_failure} ne '';
-        last if $cfg->{control_pipe} && stdin_eof();
+        last if $cfg->{control_pipe} && Developer::Dashboard::GoRoutine::stdin_eof();
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         Time::HiRes::sleep(0.25);
     }
@@ -1464,7 +1464,7 @@ sub _serve_loop {
     my $listener   = $state->{listener};
 
     while (1) {
-        last if $cfg->{control_pipe} && stdin_eof();
+        last if $cfg->{control_pipe} && Developer::Dashboard::GoRoutine::stdin_eof();
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         last if -e $state->{force_exit};
 
@@ -5798,6 +5798,11 @@ per identity and stream its output to every subscriber of that
 identity; and the all-collectors status stream (ws:collectors),
 which carries every collector's status row, snapshot first and then
 a push as each row moves.
+
+The child checks stdin EOF through the fully qualified
+C<Developer::Dashboard::GoRoutine::stdin_eof> function. It does not import
+that optional helper, so loading the WebSocket runtime does not require the
+GoRoutine module to advertise it as an export.
 
 =head1 WHY IT EXISTS
 

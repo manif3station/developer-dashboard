@@ -38,6 +38,54 @@ my $neighbour_cleanup_error = $@;
 ok( !$neighbour_cleanup_ok && $neighbour_cleanup_error =~ /fixture neighbour stop failed/,
     'END cleanup surfaces a neighbour stop failure' );
 
+my @cleanup_attempts;
+my $cleanup_sequence_ok = eval {
+    _run_cleanup_steps(
+        [
+            [ 'primary service stop', sub {
+                push @cleanup_attempts, 'primary';
+                die "fixture primary stop failed\n";
+            } ],
+            [ 'neighbour stop', sub { push @cleanup_attempts, 'neighbour'; return 1 } ],
+            [ 'TERM driver cleanup', sub { push @cleanup_attempts, 'term'; return 1 } ],
+            [ 'INT driver cleanup', sub { push @cleanup_attempts, 'interrupt'; return 1 } ],
+        ]
+    );
+    1;
+};
+my $cleanup_sequence_error = $@;
+ok( !$cleanup_sequence_ok,
+    'cleanup reports a primary service stop failure after attempting every cleanup action' );
+is_deeply( \@cleanup_attempts, [qw(primary neighbour term interrupt)],
+    'a primary stop failure does not prevent neighbour or TERM/INT cleanup' );
+like( $cleanup_sequence_error, qr/primary service stop: fixture primary stop failed/,
+    'the aggregated cleanup error preserves the original primary stop failure' );
+
+my $requested_bind_error =
+  'Unable to bind the websocket listener on 127.0.0.1:54321: Address already in use';
+ok( _retry_is_exact_occupied_port_collision(
+        $requested_bind_error, '127.0.0.1', 54321, [ 41001 ], 41001,
+    ),
+    'an explicit bind error for the requested port and exact neighbour permits retry' );
+ok( !_retry_is_exact_occupied_port_collision(
+        'Unable to bind the websocket listener on 127.0.0.1:54322: Address already in use',
+        '127.0.0.1', 54321, [ 41001 ], 41001,
+    ),
+    'a bind error naming a different port does not permit retry' );
+ok( !_retry_is_exact_occupied_port_collision(
+        'Unable to bind the websocket listener on 127.0.0.2:54321: Address already in use',
+        '127.0.0.1', 54321, [ 41001 ], 41001,
+    ),
+    'a bind error naming a different host does not permit retry' );
+ok( !_retry_is_exact_occupied_port_collision(
+        $requested_bind_error, '127.0.0.1', 54321, [ 41002 ], 41001,
+    ),
+    'a bind error owned by a process other than the exact neighbour does not permit retry' );
+ok( !_retry_is_exact_occupied_port_collision(
+        $requested_bind_error, '127.0.0.1', 54321, [ 41001, 41002 ], 41001,
+    ),
+    'multiple listener owners do not permit retry' );
+
 my $repo_root = File::Spec->catdir( $Bin, '..' );
 my $home = tempdir( CLEANUP => 1 );
 my $neighbour_home = tempdir( CLEANUP => 1 );
@@ -50,51 +98,82 @@ my ( $interrupt_driver_pid, $interrupt_companion_pid );
 
 END {
     local $?;
-    if ( $server_started && $server && !$server_crash_reaped ) {
-        # Cleanup goes through the owning controller. The known crash path is
-        # the only case skipped above; every other stop failure must fail TAP.
-        $server->stop;
-    }
-    if ( $neighbour_started && $neighbour ) {
-        _stop_neighbour_for_end( $neighbour, $neighbour_port, $neighbour_pid );
-    }
-    if ( defined $term_driver_pid && $term_driver_pid > 0 && !process_exited($term_driver_pid) ) {
-        terminate_process( $term_driver_pid, 'KILL' );
-        my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
-        while ( !process_exited($term_driver_pid) && clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
-            sleep 0.05;
-        }
-    }
-    wait_process($term_driver_pid)
-      if defined $term_driver_pid && $term_driver_pid > 0 && process_exited($term_driver_pid);
-    if ( defined $term_companion_pid && $term_companion_pid > 0 ) {
-        my $companion_deadline = clock_gettime(CLOCK_MONOTONIC) + 10;
-        while ( !process_exited($term_companion_pid)
-            && clock_gettime(CLOCK_MONOTONIC) < $companion_deadline ) {
-            sleep 0.05;
-        }
-        die "fixture-owned companion $term_companion_pid survived parent-pipe cleanup\n"
-          if !process_exited($term_companion_pid);
-    }
-    if ( defined $interrupt_driver_pid && $interrupt_driver_pid > 0
-        && !process_exited($interrupt_driver_pid) )
-    {
-        terminate_process( $interrupt_driver_pid, 'KILL' );
-        my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
-        while ( !process_exited($interrupt_driver_pid) && clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
-            sleep 0.05;
-        }
-    }
-    wait_process($interrupt_driver_pid)
-      if defined $interrupt_driver_pid && $interrupt_driver_pid > 0 && process_exited($interrupt_driver_pid);
-    if ( defined $interrupt_companion_pid && $interrupt_companion_pid > 0 ) {
-        my $deadline = clock_gettime(CLOCK_MONOTONIC) + 10;
-        while ( !process_exited($interrupt_companion_pid) && clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
-            sleep 0.05;
-        }
-        die "fixture-owned SIGINT companion $interrupt_companion_pid survived parent-pipe cleanup\n"
-          if !process_exited($interrupt_companion_pid);
-    }
+    _run_cleanup_steps(
+        [
+            [ 'monitored service stop', sub {
+                if ( $server_started && $server && !$server_crash_reaped ) {
+                    # Cleanup goes through the owning controller. The known
+                    # crash path is the only case skipped above.
+                    $server->stop;
+                }
+                return 1;
+            } ],
+            [ 'neighbour stop', sub {
+                _stop_neighbour_for_end( $neighbour, $neighbour_port, $neighbour_pid )
+                  if $neighbour_started && $neighbour;
+                return 1;
+            } ],
+            [ 'TERM driver cleanup', sub {
+                if ( defined $term_driver_pid && $term_driver_pid > 0
+                    && !process_exited($term_driver_pid) )
+                {
+                    terminate_process( $term_driver_pid, 'KILL' );
+                    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+                    while ( !process_exited($term_driver_pid)
+                        && clock_gettime(CLOCK_MONOTONIC) < $deadline )
+                    {
+                        sleep 0.05;
+                    }
+                }
+                wait_process($term_driver_pid)
+                  if defined $term_driver_pid && $term_driver_pid > 0 && process_exited($term_driver_pid);
+                return 1;
+            } ],
+            [ 'TERM companion cleanup', sub {
+                if ( defined $term_companion_pid && $term_companion_pid > 0 ) {
+                    my $companion_deadline = clock_gettime(CLOCK_MONOTONIC) + 10;
+                    while ( !process_exited($term_companion_pid)
+                        && clock_gettime(CLOCK_MONOTONIC) < $companion_deadline )
+                    {
+                        sleep 0.05;
+                    }
+                    die "fixture-owned companion $term_companion_pid survived parent-pipe cleanup\n"
+                      if !process_exited($term_companion_pid);
+                }
+                return 1;
+            } ],
+            [ 'INT driver cleanup', sub {
+                if ( defined $interrupt_driver_pid && $interrupt_driver_pid > 0
+                    && !process_exited($interrupt_driver_pid) )
+                {
+                    terminate_process( $interrupt_driver_pid, 'KILL' );
+                    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+                    while ( !process_exited($interrupt_driver_pid)
+                        && clock_gettime(CLOCK_MONOTONIC) < $deadline )
+                    {
+                        sleep 0.05;
+                    }
+                }
+                wait_process($interrupt_driver_pid)
+                  if defined $interrupt_driver_pid && $interrupt_driver_pid > 0
+                  && process_exited($interrupt_driver_pid);
+                return 1;
+            } ],
+            [ 'INT companion cleanup', sub {
+                if ( defined $interrupt_companion_pid && $interrupt_companion_pid > 0 ) {
+                    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 10;
+                    while ( !process_exited($interrupt_companion_pid)
+                        && clock_gettime(CLOCK_MONOTONIC) < $deadline )
+                    {
+                        sleep 0.05;
+                    }
+                    die "fixture-owned SIGINT companion $interrupt_companion_pid survived parent-pipe cleanup\n"
+                      if !process_exited($interrupt_companion_pid);
+                }
+                return 1;
+            } ],
+        ]
+    );
 }
 
 my $paths = _paths_for($home);
@@ -204,29 +283,35 @@ close $neighbour_after_client if $neighbour_after_client;
 
 my $term_home = tempdir( CLEANUP => 1 );
 my $term_ready = File::Spec->catfile( $term_home, 'term-ready.txt' );
-my $term_port = _reserve_port();
+my $term_blocked_port = $neighbour_port;
+my $term_port;
 $term_driver_pid = spawn(
     [ $^X, "-I$repo_root/lib", "-I$repo_root/blib/lib", "-I$repo_root/blib/arch",
-      $0, '--issue595-term-driver', $term_home, $term_port, $term_ready ],
+      $0, '--issue595-term-driver', $term_home, $term_blocked_port, $term_ready, $neighbour_pid ],
     { cwd => $repo_root, env => { HOME => $term_home } },
 );
 ok( defined $term_driver_pid && $term_driver_pid > 0,
     'the signal-path service parent starts as a fixture-owned process' );
-my $ready_line = _wait_for_ready( $term_ready, 60 );
+my $ready_line = _wait_for_ready( $term_ready, 60, $term_driver_pid );
 my ( $ready_port, $ready_companion ) = defined $ready_line
   ? $ready_line =~ /\AREADY ([1-9][0-9]*) ([1-9][0-9]*)\z/
   : ();
+$term_port = $ready_port if defined $ready_port;
 $term_companion_pid = $ready_companion if defined $ready_companion;
-is( $ready_port, $term_port, 'the signal-path parent reports its configured ready port' );
+ok( defined $ready_port && $ready_port != $term_blocked_port,
+    'an occupied requested port is retried and the signal-path parent reports its new ready port' );
+is_deeply( Local::WebSocketProbe::listener_owners($term_blocked_port), [$neighbour_pid],
+    'the occupied-port retry preserves the exact pre-existing neighbour owner' );
 ok( defined $term_companion_pid && $term_companion_pid > 0,
     'the signal-path readiness report names its companion process' );
-my $term_owners_before = Local::WebSocketProbe::listener_owners($term_port);
+my $term_owners_before = defined $term_port ? Local::WebSocketProbe::listener_owners($term_port) : [];
 ok( @{$term_owners_before}, 'the signal-path port has an observed listener before termination' );
 is_deeply( $term_owners_before,
     [ defined $term_companion_pid ? $term_companion_pid : () ],
     'the signal-path companion alone owns the reported listener before termination' );
 
-my $term_sent = defined $term_driver_pid ? terminate_process( $term_driver_pid, 'TERM' ) : 0;
+my $term_sent = defined $term_driver_pid && !process_exited($term_driver_pid)
+  ? terminate_process( $term_driver_pid, 'TERM' ) : 0;
 ok( $term_sent, 'the fixture terminates the owning parent through the TERM path' );
 my $parent_exit_deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
 while ( defined $term_driver_pid && !process_exited($term_driver_pid)
@@ -238,12 +323,12 @@ wait_process($term_driver_pid) if $parent_exited;
 ok( $parent_exited, 'the exact signal-path parent exits and is reaped' );
 
 my $term_cleanup_deadline = clock_gettime(CLOCK_MONOTONIC) + 10;
-my $term_owners_after = Local::WebSocketProbe::listener_owners($term_port);
+my $term_owners_after = defined $term_port ? Local::WebSocketProbe::listener_owners($term_port) : [];
 my $term_companion_exited = defined $term_companion_pid ? process_exited($term_companion_pid) : 0;
 while ( clock_gettime(CLOCK_MONOTONIC) < $term_cleanup_deadline
     && ( @{$term_owners_after} || !$term_companion_exited ) ) {
     sleep 0.05;
-    $term_owners_after = Local::WebSocketProbe::listener_owners($term_port);
+    $term_owners_after = defined $term_port ? Local::WebSocketProbe::listener_owners($term_port) : [];
     $term_companion_exited = defined $term_companion_pid ? process_exited($term_companion_pid) : 0;
 }
 is_deeply( $term_owners_after, [],
@@ -262,27 +347,33 @@ ok( $term_neighbour_client && ( $term_neighbour_status // q{} ) =~ /\AHTTP\/1\.1
 close $term_neighbour_client if $term_neighbour_client;
 
 SKIP: {
-    skip 'POSIX SIGINT is not available on Windows', 12 if $^O eq 'MSWin32';
+    skip 'POSIX SIGINT is not available on Windows', 13 if $^O eq 'MSWin32';
     my $interrupt_home = tempdir( CLEANUP => 1 );
     my $interrupt_ready = File::Spec->catfile( $interrupt_home, 'interrupt-ready.txt' );
-    my $interrupt_port = _reserve_port();
+    my $interrupt_blocked_port = $neighbour_port;
+    my $interrupt_port;
     $interrupt_driver_pid = spawn(
         [ $^X, "-I$repo_root/lib", "-I$repo_root/blib/lib", "-I$repo_root/blib/arch",
-          $0, '--issue595-term-driver', $interrupt_home, $interrupt_port, $interrupt_ready ],
+          $0, '--issue595-term-driver', $interrupt_home, $interrupt_blocked_port, $interrupt_ready,
+          $neighbour_pid ],
         { cwd => $repo_root, env => { HOME => $interrupt_home } },
     );
     ok( defined $interrupt_driver_pid && $interrupt_driver_pid > 0,
         'the SIGINT-path service parent starts as a fixture-owned process' );
-    my $interrupt_ready_line = _wait_for_ready( $interrupt_ready, 60 );
+    my $interrupt_ready_line = _wait_for_ready( $interrupt_ready, 60, $interrupt_driver_pid );
     my ( $interrupt_ready_port, $interrupt_ready_companion ) = defined $interrupt_ready_line
       ? $interrupt_ready_line =~ /\AREADY ([1-9][0-9]*) ([1-9][0-9]*)\z/
       : ();
+    $interrupt_port = $interrupt_ready_port if defined $interrupt_ready_port;
     $interrupt_companion_pid = $interrupt_ready_companion if defined $interrupt_ready_companion;
-    is( $interrupt_ready_port, $interrupt_port,
-        'the SIGINT-path parent reports its configured ready port' );
+    ok( defined $interrupt_ready_port && $interrupt_ready_port != $interrupt_blocked_port,
+        'the SIGINT-path parent retries an occupied requested port and reports a different port' );
+    is_deeply( Local::WebSocketProbe::listener_owners($interrupt_blocked_port), [$neighbour_pid],
+        'the SIGINT-path retry preserves the exact pre-existing neighbour owner' );
     ok( defined $interrupt_companion_pid && $interrupt_companion_pid > 0,
         'the SIGINT-path readiness report names its companion process' );
-    my $interrupt_owners_before = Local::WebSocketProbe::listener_owners($interrupt_port);
+    my $interrupt_owners_before = defined $interrupt_port
+      ? Local::WebSocketProbe::listener_owners($interrupt_port) : [];
     ok( @{$interrupt_owners_before}, 'the SIGINT-path port has an observed listener before interruption' );
     is_deeply( $interrupt_owners_before,
         [ defined $interrupt_companion_pid ? $interrupt_companion_pid : () ],
@@ -302,14 +393,16 @@ SKIP: {
     ok( $interrupt_parent_exited, 'the exact SIGINT-path parent exits and is reaped' );
 
     my $interrupt_cleanup_deadline = clock_gettime(CLOCK_MONOTONIC) + 10;
-    my $interrupt_owners_after = Local::WebSocketProbe::listener_owners($interrupt_port);
+    my $interrupt_owners_after = defined $interrupt_port
+      ? Local::WebSocketProbe::listener_owners($interrupt_port) : [];
     my $interrupt_companion_exited = defined $interrupt_companion_pid
       ? process_exited($interrupt_companion_pid) : 0;
     while ( clock_gettime(CLOCK_MONOTONIC) < $interrupt_cleanup_deadline
         && ( @{$interrupt_owners_after} || !$interrupt_companion_exited ) )
     {
         sleep 0.05;
-        $interrupt_owners_after = Local::WebSocketProbe::listener_owners($interrupt_port);
+        $interrupt_owners_after = defined $interrupt_port
+          ? Local::WebSocketProbe::listener_owners($interrupt_port) : [];
         $interrupt_companion_exited = defined $interrupt_companion_pid
           ? process_exited($interrupt_companion_pid) : 0;
     }
@@ -407,6 +500,29 @@ sub _same_process_generation {
     return $expected->{generation} eq $current->{generation} ? 1 : 0;
 }
 
+sub _run_cleanup_steps {
+    # Attempts every cleanup callback and reports errors after the list ends.
+    # Input is an array reference of [label, callback] pairs; output is true if
+    # all callbacks return, otherwise labelled errors are thrown after all
+    # callbacks have been attempted.
+    my ($steps) = @_;
+    die "cleanup steps must be an array reference\n" if ref($steps) ne 'ARRAY';
+    my @errors;
+    for my $step ( @{$steps} ) {
+        die "cleanup step must contain a label and callback\n"
+          if ref($step) ne 'ARRAY' || @{$step} != 2
+          || !defined $step->[0] || ref( $step->[1] ) ne 'CODE';
+        my ( $label, $callback ) = @{$step};
+        my $ok = eval { $callback->(); 1 };
+        next if $ok;
+        my $error = $@ || 'cleanup callback failed without an exception';
+        $error =~ s/[\r\n]+\z//;
+        push @errors, "$label: $error";
+    }
+    die join( "\n", @errors ) . "\n" if @errors;
+    return 1;
+}
+
 sub _reserve_port {
     # Reserves then releases one loopback TCP port for a child fixture.
     # Input is none; output is the selected positive port number.
@@ -423,15 +539,48 @@ sub _reserve_port {
 }
 
 sub _run_term_driver {
-    # Starts a WebSocket owner and publishes its port and companion identity.
-    # Inputs are the home, configured port and readiness path; output is a flushed READY record before waiting.
-    my ( $home_path, $port, $ready_path ) = @_;
+    # Starts a WebSocket owner, retrying only when the requested port is held by
+    # the exact expected neighbour. Inputs are home, requested port, readiness
+    # path and expected owner PID; output is a flushed READY record before wait.
+    my ( $home_path, $port, $ready_path, $expected_owner ) = @_;
     local $ENV{HOME} = $home_path;
     my $paths = _paths_for( $home_path, $port );
     my $server = Developer::Dashboard::WebSocket->new( paths => $paths, setup_seconds => 30 );
-    $server->start;
+    my $started = eval { $server->start; 1 };
+    my $start_error = $@;
+    if ( !$started ) {
+        my $owners = Local::WebSocketProbe::listener_owners($port);
+        die $start_error
+          if !_retry_is_exact_occupied_port_collision(
+            $start_error, '127.0.0.1', $port, $owners, $expected_owner,
+          );
+        my $failed_companion = $server->{companion};
+        my $failed_pid = $failed_companion ? $failed_companion->pid : undef;
+        die "occupied-port startup left its failed companion alive\n"
+          if defined $failed_pid && !process_exited($failed_pid);
+        $paths = _paths_for( $home_path, 0 );
+        $server = Developer::Dashboard::WebSocket->new( paths => $paths, setup_seconds => 30 );
+        $server->start;
+    }
     _write_line( $ready_path, 'READY ' . $server->port . ' ' . $server->{companion}->pid . "\n" );
     while (1) { sleep 1 }
+}
+
+sub _retry_is_exact_occupied_port_collision {
+    # Authorizes a retry only when the bind diagnostic names the requested
+    # host/port and the sole listener owner is the expected neighbour PID.
+    # Inputs are error text, host, port, owner array, and expected PID; output
+    # is true only for that exact occupied-port case.
+    my ( $error, $host, $port, $owners, $expected_owner ) = @_;
+    return 0 if !defined $error || ref $error || !defined $host || ref $host;
+    return 0 if !defined $port || $port !~ /\A[1-9][0-9]*\z/;
+    return 0 if !defined $expected_owner || $expected_owner !~ /\A[1-9][0-9]*\z/;
+    return 0 if ref($owners) ne 'ARRAY' || @{$owners} != 1;
+    return 0 if !defined $owners->[0] || $owners->[0] != $expected_owner;
+    my $host_pattern = quotemeta $host;
+    my $port_pattern = quotemeta $port;
+    return $error =~ /Unable to bind the websocket listener on $host_pattern:$port_pattern:\s*(?:Address already in use|Only one usage of each socket address)\b/i
+      ? 1 : 0;
 }
 
 sub _write_line {
@@ -445,9 +594,9 @@ sub _write_line {
 }
 
 sub _wait_for_ready {
-    # Waits for one complete readiness line within a monotonic deadline.
-    # Inputs are the file path and timeout seconds; output is the line without newline or undef.
-    my ( $path, $seconds ) = @_;
+    # Waits for one complete readiness line, stopping early if its owned driver exits.
+    # Inputs are the file path, timeout seconds and optional driver PID; output is the line without newline or undef.
+    my ( $path, $seconds, $driver_pid ) = @_;
     my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
     while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
         if ( -f $path ) {
@@ -459,6 +608,7 @@ sub _wait_for_ready {
                 return $line;
             }
         }
+        return undef if defined $driver_pid && process_exited($driver_pid);
         sleep 0.05;
     }
     return undef;
@@ -515,7 +665,12 @@ Run this pin while changing companion supervision, process identity, control-pip
 
   d2 exec prove -blv t/1258-issue595-companion-crash-interrupt.t
 
-The test uses temporary dashboard homes, local loopback ports, one fixture-owned neighbour, and the platform's listener inspection helper. It does not contact external services or inspect unrelated listeners.
+The test uses temporary dashboard homes, local loopback ports, one fixture-owned neighbour, and the platform's listener inspection helper. It does not contact external services or inspect unrelated listeners. Both the TERM and POSIX SIGINT drivers first attempt the neighbour's known occupied port. A retry is allowed only when the bind diagnostic names that exact host and port and the sole listener owner is the recorded neighbour PID. Each readiness record must then name a different live listener owned only by the new companion; a failed or unrelated bind does not trigger the retry.
+
+Its END block runs cleanup through a labelled sequence. If stopping the primary
+service fails, cleanup still attempts the neighbour, TERM driver and companion,
+and SIGINT driver and companion. After all actions run, the test reports the
+collected cleanup errors together; it does not hide the original stop failure.
 
 =head1 WHAT USES IT
 

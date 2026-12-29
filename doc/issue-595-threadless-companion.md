@@ -21,6 +21,9 @@ and registry files. Parent and child therefore address the same files when
 the dashboard home contains non-ASCII characters.
 Closing the pipe requests shutdown. The child observes EOF, stops producers,
 closes the listener, and exits; restart creates a new process generation.
+Both WebSocket modules call GoRoutine's stdin-EOF helper by its fully
+qualified name, keeping module loading independent of whether that helper is
+listed as an export.
 The channel is private process control and adds no network command endpoint.
 
 ## Preserved service contracts
@@ -35,8 +38,12 @@ state while claiming the stream started.
 
 ## Ticket-specific verification
 
-The lifecycle and security pins are in `t/1242-issue595-websocket-launcher.t`
-through `t/1257-issue595-proc-disappearance.t`. The native platform workflow is
+The lifecycle and security pins include `t/1242-issue595-websocket-launcher.t`
+through `t/1259-issue595-control-caller.t`, plus the source-port pin
+`t/1262-issue595-websocket-source-port.t` and Unicode and export compatibility
+pins `t/1270-issue595-companion-unicode-collector.t` and
+`t/1271-issue595-goroutine-export-compat.t`, and production delta backpressure
+pin `t/1272-issue595-companion-delta-backpressure.t`. The native platform workflow is
 `.github/workflows/issue-595-native-pins.yml`. Run the ticket-owned pins with:
 
 ```sh
@@ -55,9 +62,15 @@ prove -j 10 -blv t/1242-issue595-websocket-launcher.t \
   t/1254-issue595-control-protocol.t \
   t/1255-issue595-parent-crash-native.t \
   t/1256-issue595-windows-socket-bootstrap.t \
-  t/1257-issue595-proc-disappearance.t
+  t/1257-issue595-proc-disappearance.t \
+  t/1258-issue595-companion-crash-interrupt.t \
+  t/1259-issue595-control-caller.t \
+  t/1262-issue595-websocket-source-port.t \
+  t/1270-issue595-companion-unicode-collector.t \
+  t/1271-issue595-goroutine-export-compat.t \
+  t/1272-issue595-companion-delta-backpressure.t
 ```
 
-The threadless HTTPS pin skips only when the local Perl has interpreter
-threads; the macOS native workflow uses a threadless Perl so the product
-service is exercised there.
+The threadless realtime and HTTPS pins (`t/1247` and `t/1253`) skip only when the local Perl has interpreter threads; the macOS native workflow uses a checked threadless Perl so the product service is exercised there. The public serve pin now also performs a TLS
+WebSocket upgrade, subscribes its local echo collector, checks the ready and
+echo deltas, and disconnects through the public `d2 serve --ssl` path.

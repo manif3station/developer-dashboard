@@ -1,5 +1,10 @@
 Unreleased
 
+  - The WebSocket runtime now checks the GoRoutine stdin-EOF helper by its
+    fully qualified name, so loading the runtime does not depend on that
+    helper appearing in the export list. The Issue 595 compatibility pin
+    covers both WebSocket modules.
+
   - Session revocation now updates the standing account records across runtime
     layers and refuses stale or unreadable state rather than certifying an
     incomplete cut. WebSocket sessions admitted through the helper gate are

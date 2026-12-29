@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Issue 595: WebSocket module loading could fail when the GoRoutine facade
+  exposed `stdin_eof` for qualified calls but did not list it as an export.
+  Both WebSocket modules now call the helper by its fully qualified name, and
+  t/1271 pins compatibility for both modules.
 - Issue 573: account rotation, removal, logout and explicit session revocation
   could leave issued sessions usable across runtime layers or after an
   unreadable record was skipped. Auth now binds sessions to account epochs,

@@ -15,7 +15,6 @@ use Developer::Dashboard::GoRoutine qw(
   close_stdin
   process_exited
   spawn
-  stdin_eof
   terminate_process
   wait_process
   write_stdin
@@ -294,7 +293,7 @@ sub run_child {
             close $marker_fh
               or die "cannot close WebSocket companion control readiness marker: $!\n";
         }
-        sleep(0.01) while !stdin_eof();
+        sleep(0.01) while !Developer::Dashboard::GoRoutine::stdin_eof();
         if ( defined $control_eof_file ) {
             open my $marker_fh, '>>', $control_eof_file
               or die "cannot append WebSocket companion control EOF marker: $!\n";
@@ -397,8 +396,11 @@ sub _publish_startup_challenge {
         my $protected = eval {
             require Developer::Dashboard::Platform;
             Developer::Dashboard::Platform::windows_acl_set_owner_only($temporary);
-            Developer::Dashboard::Platform::windows_acl_is_owner_only($temporary)
-              or die "Windows owner-only ACL verification failed\n";
+            my ( $acl_verified, $acl_reason ) =
+              Developer::Dashboard::Platform::windows_acl_is_owner_only($temporary);
+            $acl_verified
+              or die 'Windows owner-only ACL verification failed'
+              . ( defined $acl_reason ? " ($acl_reason)" : '' ) . "\n";
             1;
         };
         if ( !$protected ) {
@@ -685,7 +687,10 @@ threads. The controller centralises child identity and pipe lifetime, and the
 child clears inherited environment values before it reads control data. On
 Windows it retains only the controlled runtime C<PATH>, C<SystemRoot> and
 C<WINDIR> entries built for that child, matching those environment names
-without regard to letter case as Windows requires.
+without regard to letter case as Windows requires. The child uses a fully
+qualified C<Developer::Dashboard::GoRoutine::stdin_eof> call so loading the
+controller does not require every lightweight GoRoutine facade to advertise
+that child-only helper as an importable name.
 
 =head1 WHEN TO USE
 

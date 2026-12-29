@@ -509,8 +509,10 @@ sub _windows_current_user {
 # is not installed on Strawberry Perl and the raw advapi32 calls need
 # hand-packed SID/ACL structs; icacls ships with every Windows and its ACE
 # lines (identity and parenthesised flags) are not localised, so parsing
-# them is stable. Only lines that parse as an ACE are collected; the
-# "Successfully processed" trailer and any other text are ignored.
+# them is stable. Lines that parse as an ACE are collected. The known
+# successful-processing trailer and non-ACE informational lines are ignored,
+# while any other colon-bearing line fails closed because it may be a
+# malformed ACE that cannot safely be excluded from the DACL verdict.
 # Input: file or directory path string.
 # Output: array reference of [identity, flags] pairs, or undef when icacls
 # fails (including a missing path), meaning the ACL cannot be verified.
@@ -531,16 +533,39 @@ sub _windows_icacls_aces {
         $line =~ s/\s+\z//;
         next if $line eq '';
         # The first line carries the path ahead of its first ACE; strip the
-        # exact path passed in so a drive-letter colon can never be mistaken
-        # for the ACE delimiter. Later lines hold one ACE each.
-        if ( index( $line, $path ) == 0 ) {
+        # exact path passed in before parsing the ACE. icacls separates the
+        # displayed path from its first ACE with whitespace; later lines hold
+        # one ACE each.
+        if ( _windows_acl_path_prefix_matches( $line, $path ) ) {
             $line = substr( $line, length($path) );
             $line =~ s/^\s+//;
         }
-        next if $line !~ /\A(.+?):((?:\([^)]*\))+)\z/;
-        push @aces, [ $1, $2 ];
+        if ( $line =~ /\A(.+?):((?:\([^)]*\))+)\z/ ) {
+            push @aces, [ $1, $2 ];
+            next;
+        }
+        return if index( $line, ':' ) >= 0;
     }
     return \@aces;
+}
+
+# _windows_acl_path_prefix_matches($line, $path)
+# Compares the path prefix emitted by icacls with the requested Windows path.
+# Input: one raw icacls output line and the path passed to icacls. Output: 1
+# when the line begins with the same path after Windows case/separator
+# normalization and the whitespace delimiter icacls prints before its first
+# ACE; otherwise 0. This only recognizes the path prefix and does not change
+# the identity or ACE checks that follow.
+sub _windows_acl_path_prefix_matches {
+    my ( $line, $path ) = @_;
+    return 0 if !defined $line || ref $line || !defined $path || ref $path;
+    my $line_prefix = substr( $line, 0, length($path) );
+    for ( $line_prefix, $path ) {
+        $_ = lc $_;
+        tr{/}{\\};
+    }
+    return $line_prefix eq $path
+      && substr( $line, length($path) ) =~ /\A\s+/ ? 1 : 0;
 }
 
 # windows_acl_is_owner_only($path)
@@ -556,22 +581,48 @@ sub _windows_icacls_aces {
 # Non-Windows callers get undef: this is a Windows-only check.
 sub windows_acl_is_owner_only {
     my ($path) = @_;
-    return if !defined $path || $path eq '' || !-e $path;
-    return if !is_real_windows();
+    return wantarray ? ( undef, undef ) : undef
+      if !defined $path || ref $path || $path eq '' || !-e $path;
+    return wantarray ? ( undef, undef ) : undef if !is_real_windows();
     my $user = _windows_current_user($path);
-    return if !defined $user;
+    return wantarray ? ( undef, 'identity-unavailable' ) : undef if !defined $user;
     my $aces = _windows_icacls_aces($path);
-    return if !defined $aces;
-    return 0 if !@$aces;
-    my $is_dir = -d $path ? 1 : 0;
-    for my $ace (@$aces) {
-        my ( $identity, $flags ) = @$ace;
-        return 0 if lc($identity) ne lc($user);
-        return 0 if $flags =~ /\(I\)/ || $flags =~ /\(DENY\)/i || $flags =~ /\(IO\)/ || $flags =~ /\(N\)/;
-        return 0 if $flags !~ /\(F\)/;
-        return 0 if $is_dir && ( $flags !~ /\(OI\)/ || $flags !~ /\(CI\)/ );
+    my $reason = _windows_acl_owner_only_failure_reason( $path, $user, $aces );
+    if ( defined $reason ) {
+        return wantarray ? ( undef, $reason ) : undef
+          if $reason eq 'identity-unavailable' || $reason eq 'acl-unavailable';
+        return wantarray ? ( 0, $reason ) : 0;
     }
-    return 1;
+    return wantarray ? ( 1, undef ) : 1;
+}
+
+# _windows_acl_owner_only_failure_reason($path, $user, $aces)
+# Classifies why a candidate DACL is not proven owner-only without returning
+# account names or ACE text. Inputs are a path, resolved user or undef, and
+# parsed ACE array or undef. Output is a fixed category string on failure, or
+# undef when the ACL grants only the resolved user full control.
+sub _windows_acl_owner_only_failure_reason {
+    my ( $path, $user, $aces ) = @_;
+    return 'identity-unavailable' if !defined $user || ref $user || $user eq '';
+    return 'acl-unavailable' if !defined $aces;
+    return 'invalid-acl-data' if ref $aces ne 'ARRAY';
+    return 'empty-dacl' if !@{$aces};
+    my $is_dir = defined $path && !ref $path && -d $path ? 1 : 0;
+    for my $ace ( @{$aces} ) {
+        return 'malformed-entry' if ref $ace ne 'ARRAY' || @{$ace} != 2;
+        my ( $identity, $flags ) = @{$ace};
+        return 'malformed-entry'
+          if !defined $identity || ref $identity || !defined $flags || ref $flags;
+        return 'non-owner-entry' if lc($identity) ne lc($user);
+        return 'inherited-entry' if $flags =~ /\(I\)/;
+        return 'denied-entry' if $flags =~ /\(DENY\)/i;
+        return 'inherit-only-entry' if $flags =~ /\(IO\)/;
+        return 'no-access-entry' if $flags =~ /\(N\)/;
+        return 'missing-full-control' if $flags !~ /\(F\)/;
+        return 'missing-directory-inheritance'
+          if $is_dir && ( $flags !~ /\(OI\)/ || $flags !~ /\(CI\)/ );
+    }
+    return undef;
 }
 
 # _in_test_mode()
@@ -1459,6 +1510,27 @@ ACE for the current user and disables inheritance, the checker reads the DACL
 back through icacls, and the mode helper reports 0700/0600 from the DACL
 instead of the meaningless stat bits. On Unix the mode helper is the stat mode
 unchanged.
+
+C<windows_acl_is_owner_only> still returns true only when the DACL is proven
+owner-only, false when the DACL is readable but violates that policy, and
+undef when the path or ACL cannot be verified. Scalar context preserves that
+three-valued contract and stays quiet. List context returns the same verdict
+plus a fixed, non-sensitive failure category such as C<identity-unavailable>,
+C<acl-unavailable>, or C<non-owner-entry>; it never includes an account name
+or raw ACE. This lets a caller explain a failed startup while repair-oriented
+callers can continue to check quietly.
+The private C<_windows_acl_owner_only_failure_reason> classifier accepts a
+path, resolved user, and parsed ACE array, and returns one of those category
+strings or undef for a verified owner-only ACL. It does not relax the ACL
+policy or make an unverifiable ACL pass. C<_windows_icacls_aces> removes the
+reported path prefix before parsing ACE lines; that prefix comparison is
+case-insensitive and treats either slash as a Windows separator because
+C<icacls> may render a filesystem-equivalent spelling. Identity and ACE
+matching remain case-insensitive only for the account identity and strict for
+the access flags. The rendered path is separated from its first ACE by
+whitespace, as in native C<icacls> output. C<t/1259-issue595-control-caller.t>
+feeds an actual-shaped C<icacls> line with that delimiter, a differently cased
+drive, and alternate slash style through the parser to pin that boundary.
 
 =for comment FULL-POD-DOC START
 

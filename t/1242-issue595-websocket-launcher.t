@@ -8,7 +8,7 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use Encode qw(decode_utf8 encode_utf8);
 use FindBin qw($Bin);
-use Test::More tests => 45;
+use Test::More tests => 54;
 use Time::HiRes qw(time sleep);
 
 use lib File::Spec->catdir( $Bin, 'lib' );
@@ -350,6 +350,73 @@ ok( @{$active_owners} && !@stale_owners,
     'the stopped service releases an observed original listener owner' )
   or diag "original owners: @{$active_owners}; owners after stop: @{$owners_after_stop}";
 
+my $occupier = Developer::Dashboard::WebSocket->new(
+    paths         => $paths,
+    setup_seconds => 30,
+);
+my $occupier_started = 0;
+END {
+    _stop_server_for_end( $occupier, 'Issue 595 occupied-port cleanup' )
+      if $occupier_started;
+}
+my $occupier_start_error;
+$occupier_started = eval { $occupier->start; 1 };
+$occupier_start_error = $@;
+ok( $occupier_started,
+    'a first production companion starts and owns an ephemeral WebSocket port' )
+  or diag $occupier_start_error;
+my $occupied_port = $occupier_started ? $occupier->port : undef;
+my $occupier_pid = $occupier_started ? $occupier->{companion}->pid : undef;
+my $occupied_owners = defined $occupied_port
+  ? Local::WebSocketProbe::listener_owners($occupied_port)
+  : [];
+is_deeply( $occupied_owners, [ $occupier_pid ],
+    'the pre-existing WebSocket port has exactly its known companion owner' );
+
+my $contender = Developer::Dashboard::WebSocket->new(
+    paths         => $paths,
+    setup_seconds => 30,
+);
+my $contender_started = 0;
+END {
+    _stop_server_for_end( $contender, 'Issue 595 occupied-port contender cleanup' )
+      if $contender_started || ( $contender->{running} // 0 );
+}
+if ( defined $occupied_port ) {
+    $config->save_global( { web => { host => '127.0.0.1', websocket_port => $occupied_port } } );
+}
+my $contender_error = q{};
+if ( defined $occupied_port ) {
+    $contender_started = eval { $contender->start; 1 };
+    $contender_error = $@;
+}
+ok( !$contender_started
+      && defined $occupied_port
+      && $contender_error =~ /\QUnable to bind the websocket listener on 127.0.0.1:$occupied_port\E/,
+    'a second production companion refuses the already-held listener port' )
+  or diag $contender_error || 'the occupied port could not be tested';
+ok( !$contender->{running} && !defined $contender->port,
+    'the refused contender retains no running state or reported port' );
+ok( defined $occupier_pid && !process_exited($occupier_pid),
+    'the original listener owner remains alive after the bind refusal' );
+my $owners_after_refusal = defined $occupied_port
+  ? Local::WebSocketProbe::listener_owners($occupied_port)
+  : [];
+is_deeply( $owners_after_refusal, [ $occupier_pid ],
+    'the exact original process remains the sole owner after the refused start' );
+my $occupier_stopped = $occupier_started ? eval { $occupier->stop } : 0;
+my $occupier_stop_error = $@;
+ok( $occupier_stopped, 'the original listener owner can be stopped after the refusal' )
+  or diag $occupier_stop_error;
+$occupier_started = 0 if $occupier_stopped;
+ok( defined $occupier_pid && process_exited($occupier_pid),
+    'the original owner exits only after its own service is stopped' );
+my $owners_after_occupier_stop = defined $occupied_port
+  ? Local::WebSocketProbe::listener_owners($occupied_port)
+  : [];
+is_deeply( $owners_after_occupier_stop, [],
+    'stopping the original service releases its listener port' );
+
 my $failed_start_companion = bless {}, 'Local::FailedStartupCompanion';
 my $failed_start_server = Developer::Dashboard::WebSocket->new(
     paths         => $paths,
@@ -453,6 +520,15 @@ frame, then requires it to record parent-pipe EOF before exiting. The immediate
 case closes the pipe without waiting for readiness, then checks that the child
 recorded both startup consumption and EOF before exiting. Together they prove
 the launch primitive and the production listener ownership path.
+
+The occupied-port case starts one production companion on an ephemeral port,
+then configures a second service to bind that same port. It requires the second
+start to fail at the listener bind, checks that the first companion remains
+alive and is still the exact sole listener owner, and then stops that owner
+through its own service. If the contender unexpectedly starts, its own END
+guard uses the bounded stop path so a red assertion cannot leave it running.
+Listener inspection failures remain fatal rather than being interpreted as an
+empty owner set.
 
 The stop-state checks also inject companion-stop and registry-drain failures.
 They require WebSocket state to remain available for retry, then verify that a

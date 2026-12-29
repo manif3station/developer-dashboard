@@ -24,7 +24,7 @@ use Local::WebSocketProbe;
 
 plan skip_all => 'lsof is required to inspect only this fixture listener port'
   if $^O eq 'linux' && !grep { -x File::Spec->catfile( $_, 'lsof' ) } File::Spec->path;
-plan tests => 30;
+plan tests => 49;
 
 my @procfs_visibility_errors;
 my %reaped_child_pids;
@@ -50,6 +50,145 @@ my $owner_diagnostic;
 like( $owner_diagnostic,
     qr/websocket_owners inspection failed: issue 595 pin: owner inspection failed deliberately/,
     'listener-owner diagnostic reports inspection errors without replacing the shutdown assertion' );
+
+my $diagnostic_response = bless {
+    code            => 500,
+    message         => 'Internal Server Error',
+    decoded_content => 'HTTP response diagnostic body marker',
+}, 'Local::HTTPFailureResponseProbe';
+my $diagnostic_home = tempdir( CLEANUP => 1 );
+my $diagnostic_log_path = File::Spec->catfile( $diagnostic_home, 'serve-diagnostic.log' );
+open my $diagnostic_log_fh, '>', $diagnostic_log_path
+  or die "cannot create HTTP failure diagnostic log '$diagnostic_log_path': $!";
+print {$diagnostic_log_fh} "serve log diagnostic marker\n"
+  or die "cannot write HTTP failure diagnostic log '$diagnostic_log_path': $!";
+close $diagnostic_log_fh
+  or die "cannot close HTTP failure diagnostic log '$diagnostic_log_path': $!";
+my $http_failure_diagnostic;
+{
+    no warnings qw(redefine once);
+    local *Local::WebSocketProbe::listener_owners = sub {
+        my ($port) = @_;
+        die "issue 595 pin: websocket owner inspection failed\n" if $port == 54322;
+        return [ $$ ];
+    };
+    $http_failure_diagnostic = _http_failure_diagnostic(
+        $diagnostic_response, 7, $diagnostic_log_path, 54321, 54322,
+    );
+}
+like( $http_failure_diagnostic, qr/HTTP response body: HTTP response diagnostic body marker/,
+    'HTTP failure diagnostics include the response body before owner inspection' );
+like( $http_failure_diagnostic, qr/serve log: serve log diagnostic marker/,
+    'HTTP failure diagnostics include the serve log before owner inspection' );
+like( $http_failure_diagnostic,
+    qr/websocket listener owners inspection failed: issue 595 pin: websocket owner inspection failed/,
+    'HTTP failure diagnostics expose listener-inspection errors without throwing' );
+my $body_diagnostic_offset = index $http_failure_diagnostic, 'HTTP response body: HTTP response diagnostic body marker';
+my $log_diagnostic_offset = index $http_failure_diagnostic, 'serve log: serve log diagnostic marker';
+my $owner_error_offset = index $http_failure_diagnostic,
+  'websocket listener owners inspection failed: issue 595 pin: websocket owner inspection failed';
+ok( $body_diagnostic_offset >= 0 && $log_diagnostic_offset > $body_diagnostic_offset
+      && $owner_error_offset > $log_diagnostic_offset,
+    'HTTP body and serve log are retained before listener-inspection errors' );
+
+my @retry_numbers;
+my @retired_collision_children;
+my $retry_result = _retry_port_collision(
+    sub {
+        my ($attempt) = @_;
+        push @retry_numbers, $attempt;
+        return $attempt == 1
+          ? { bind_collision => 1, pid => 41001, generation => 'old-attempt' }
+          : { bind_collision => 0, pid => 41002, generation => 'ready-attempt' };
+    },
+    sub {
+        my ($failed_attempt) = @_;
+        push @retired_collision_children, $failed_attempt->{pid};
+        return 1;
+    },
+    3,
+);
+is_deeply( \@retry_numbers, [ 1, 2 ],
+    'a confirmed bind collision retries the public service with the next configured port' );
+is_deeply( \@retired_collision_children, [41001],
+    'the exact failed serve child is retired before retrying its companion port' );
+is( $retry_result->{generation}, 'ready-attempt',
+    'retry returns the service generation that completed both readiness probes' );
+my $non_collision_attempts = 0;
+my $non_collision_result = _retry_port_collision(
+    sub { ++$non_collision_attempts; return { bind_collision => 0, reason => 'ordinary failure' } },
+    sub { die "ordinary startup failure must not enter collision cleanup\n" },
+    3,
+);
+is( $non_collision_attempts, 1,
+    'ordinary startup failure is not retried as a port collision' );
+is( $non_collision_result->{reason}, 'ordinary failure',
+    'ordinary startup failure is returned unchanged for its original assertion' );
+my $collision_log_path = File::Spec->catfile( $diagnostic_home, 'bind-collision.log' );
+open my $collision_log_fh, '>', $collision_log_path
+  or die "cannot create bind-collision fixture '$collision_log_path': $!";
+print {$collision_log_fh}
+  "Dashboard websocket companion did not start: WebSocket companion bind failed: Address already in use\n"
+  or die "cannot write bind-collision fixture '$collision_log_path': $!";
+close $collision_log_fh
+  or die "cannot close bind-collision fixture '$collision_log_path': $!";
+my ( $collision_probe, $collision_status, $collision_seen ) =
+  _wait_for_handshake_or_bind_collision( 1, $collision_log_path, 1 );
+ok( $collision_seen && !defined $collision_probe,
+    'only an explicit Address already in use service-log record requests a port retry' );
+is( $collision_status, undef,
+    'bind-collision detection retains the last handshake result for diagnostics' );
+ok( _is_companion_bind_collision(
+        "Dashboard websocket companion did not start: bind failed: Address already in use\n" ),
+    'the retry classifier accepts the exact companion-start failure with a bind collision' );
+ok( !_is_companion_bind_collision("Dashboard web listener failed: Address already in use\n"),
+    'a web-listener bind error does not request a WebSocket-only retry' );
+ok( !_is_companion_bind_collision("Address already in use\n"),
+    'an unclassified address-in-use message does not request a retry' );
+my @exception_cleanup_generation;
+my $inspection_generation = 'generation-41003';
+my $inspection_exception;
+eval {
+    _with_started_child_cleanup(
+        41003,
+        sub { die "startup log inspection failed deliberately\n" },
+        sub {
+            my ($pid) = @_;
+            @exception_cleanup_generation = ( $pid, $inspection_generation );
+            return 1;
+        },
+    );
+    1;
+} or $inspection_exception = $@;
+like( $inspection_exception, qr/startup log inspection failed deliberately/,
+    'a post-spawn inspection exception remains the surfaced failure' );
+is_deeply( \@exception_cleanup_generation, [ 41003, 'generation-41003' ],
+    'a post-spawn inspection exception cleans up the exact child generation' );
+my $cleanup_failure_exception;
+eval {
+    _with_started_child_cleanup(
+        41004,
+        sub { die "startup readiness probe failed deliberately\n" },
+        sub { return 0 },
+    );
+    1;
+} or $cleanup_failure_exception = $@;
+like( $cleanup_failure_exception,
+    qr/startup readiness probe failed deliberately.*exact child cleanup also failed/s,
+    'a cleanup failure is reported alongside the original startup exception' );
+my $exception_child_pid = spawn(
+    [ $^X, '-e', 'sleep 120' ],
+    { cwd => $diagnostic_home, env => { HOME => $diagnostic_home }, process_group => 1 },
+);
+my $exception_child_cleaned = defined $exception_child_pid
+  ? _terminate_spawned_child_without_generation($exception_child_pid)
+  : 0;
+ok( $exception_child_cleaned && process_exited($exception_child_pid),
+    'a spawned child remains safely cleanable when process-generation inspection itself failed' );
+my $exception_child_reaped = defined $exception_child_pid
+  ? $reaped_child_pids{$exception_child_pid} : 0;
+ok( $exception_child_reaped,
+    'fallback cleanup reaps the exact direct child before its process ID can be reused' );
 
 my $repo_root = File::Spec->catdir( $Bin, '..' );
 my $dashboard = File::Spec->catfile( $repo_root, 'bin', 'd2' );
@@ -82,12 +221,20 @@ my $neighbour_pid = spawn(
     { cwd => $home, env => { HOME => $home } },
 );
 my $neighbour_ticks = defined $neighbour_pid ? _process_start_ticks($neighbour_pid) : undef;
-my $serve_pid = spawn(
-    [ $^X, "-I$repo_root/lib", "-I$repo_root/blib/lib", "-I$repo_root/blib/arch",
-      $dashboard, 'serve', '--foreground', '--host', '127.0.0.1', '--port', $web_port ],
-    { cwd => $home, env => { HOME => $home }, stdout => $log_file, stderr => $log_file, process_group => 1 },
+my $service_start = _start_public_service_with_port_retry(
+    config    => $config,
+    dashboard => $dashboard,
+    repo_root => $repo_root,
+    home      => $home,
+    web_port  => $web_port,
+    ws_port   => $ws_port,
+    log_file  => $log_file,
 );
-my $serve_ticks = defined $serve_pid ? _process_start_ticks($serve_pid) : undef;
+$web_port = $service_start->{web_port};
+$ws_port = $service_start->{ws_port};
+$log_file = $service_start->{log_file};
+my $serve_pid = $service_start->{pid};
+my $serve_ticks = $service_start->{ticks};
 ok( $serve_pid, 'the public d2 serve command starts in its own child process' );
 my $owns_process_group = $^O eq 'linux' && defined $serve_pid
   && _process_group_id($serve_pid) == $serve_pid ? 1 : 0;
@@ -110,12 +257,10 @@ my ( $http_response, $http_attempts ) = _wait_for_http_dashboard(
 );
 is( $http_response->code, 200,
     'the public CLI serves the authenticated HTTP dashboard route after app readiness' )
-  or diag "HTTP readiness attempts: $http_attempts; last response: "
-      . $http_response->code . ' ' . $http_response->message,
-      'web listener owners: ' . join( q{,}, @{ Local::WebSocketProbe::listener_owners($web_port) } ),
-      'WebSocket listener owners: ' . join( q{,}, @{ Local::WebSocketProbe::listener_owners($ws_port) } ),
-      'serve child: ' . _process_snapshot($serve_pid),
-      'serve log: ' . ( _read_file($log_file) || '(empty)' );
+  or diag _http_failure_diagnostic(
+      $http_response, $http_attempts, $log_file, $web_port, $ws_port,
+      serve_pid => $serve_pid,
+  );
 like( $http_response->decoded_content, qr/<!doctype\s+html/i,
     'the HTTP response contains the rendered dashboard document' );
 
@@ -269,6 +414,209 @@ sub _original_listener_owners_gone {
     return !grep { $original{$_} } grep { defined $_ && /\A[1-9][0-9]*\z/ } @{$after};
 }
 
+# _retry_port_collision($attempt, $cleanup, $maximum)
+# Retries only a startup attempt explicitly marked as a bind collision and
+# cleans its exact child before another attempt. Inputs are attempt and
+# cleanup callbacks plus a positive attempt limit; output is the first
+# non-collision result or a fatal error after bounded cleanup.
+sub _retry_port_collision {
+    my ( $attempt, $cleanup, $maximum ) = @_;
+    die "service start attempt callback is required\n" if ref($attempt) ne 'CODE';
+    die "service start cleanup callback is required\n" if ref($cleanup) ne 'CODE';
+    die "service start attempt limit must be a positive integer\n"
+      if !defined $maximum || $maximum !~ /\A[1-9][0-9]*\z/;
+    for my $number ( 1 .. $maximum ) {
+        my $result = $attempt->($number);
+        die "service start attempt $number returned an invalid result\n"
+          if ref($result) ne 'HASH';
+        return $result if !$result->{bind_collision};
+        my $cleaned = $cleanup->($result);
+        die "service start attempt $number collision child cleanup failed\n" if !$cleaned;
+        die "service startup kept colliding after $maximum bounded attempts\n"
+          if $number == $maximum;
+    }
+    die "service startup retry loop ended without a result\n";
+}
+
+# _start_public_service_with_port_retry(%args)
+# Starts the public CLI service and retries only a logged bind collision from
+# its WebSocket companion. Inputs include the config, executable paths, home,
+# web/WebSocket ports, and log path; output is the successful child generation,
+# final distinct ports, and final serve-log path.
+sub _start_public_service_with_port_retry {
+    my (%args) = @_;
+    for my $required (qw(config dashboard repo_root home web_port ws_port log_file)) {
+        die "public service startup requires $required\n" if !defined $args{$required};
+    }
+    my $current_ws_port = $args{ws_port};
+    return _retry_port_collision(
+        sub {
+            my ($attempt_number) = @_;
+            my $attempt_log = $attempt_number == 1
+              ? $args{log_file}
+              : File::Spec->catfile( $args{home}, "issue595-public-serve-attempt-$attempt_number.log" );
+            $args{config}->save_global(
+                { web => { host => '127.0.0.1', port => $args{web_port}, websocket_port => $current_ws_port } }
+            );
+            my $pid = spawn(
+                [ $^X, "-I$args{repo_root}/lib", "-I$args{repo_root}/blib/lib",
+                  "-I$args{repo_root}/blib/arch", $args{dashboard}, 'serve', '--foreground',
+                  '--host', '127.0.0.1', '--port', $args{web_port} ],
+                { cwd => $args{home}, env => { HOME => $args{home} },
+                  stdout => $attempt_log, stderr => $attempt_log, process_group => 1 },
+            );
+            return {
+                bind_collision => 0,
+                pid            => undef,
+                ticks          => undef,
+                web_port       => $args{web_port},
+                ws_port        => $current_ws_port,
+                log_file       => $attempt_log,
+            } if !defined $pid;
+            my $ticks;
+            my ( $status, $bind_collision ) = _with_started_child_cleanup(
+                $pid,
+                sub {
+                    $ticks = _process_start_ticks($pid);
+                    my ( $probe, $handshake_status, $collision ) =
+                      _wait_for_handshake_or_bind_collision( $current_ws_port, $attempt_log, 35 );
+                    if ($probe) {
+                        close $probe
+                          or die "cannot close startup WebSocket probe for port $current_ws_port: $!\n";
+                    }
+                    return ( $handshake_status, $collision );
+                },
+                sub {
+                    my ($failed_pid) = @_;
+                    return _terminate_spawned_child_without_generation($failed_pid)
+                      if !defined $ticks;
+                    my ( $exited, $reaped ) = _terminate_and_reap_exact( $failed_pid, $ticks );
+                    return $exited && $reaped ? 1 : 0;
+                },
+            );
+            return {
+                bind_collision => $bind_collision,
+                pid            => $pid,
+                ticks          => $ticks,
+                web_port       => $args{web_port},
+                ws_port        => $current_ws_port,
+                log_file       => $attempt_log,
+                handshake      => $status,
+            };
+        },
+        sub {
+            my ($failed_attempt) = @_;
+            my ( $exited, $reaped ) = _terminate_and_reap_exact(
+                $failed_attempt->{pid}, $failed_attempt->{ticks},
+            );
+            die "cannot safely retry companion bind collision: exact serve child did not stop\n"
+              if !$exited || !$reaped;
+            $current_ws_port = _reserve_websocket_port( $args{web_port}, $current_ws_port );
+            return 1;
+        },
+        3,
+    );
+}
+
+# _wait_for_handshake_or_bind_collision($port, $log_path, $seconds)
+# Waits for the companion's valid WebSocket response or an explicit bind
+# collision in its serve log. Inputs are listener port, log path, and a
+# positive timeout; output is socket, status, and a collision flag.
+sub _wait_for_handshake_or_bind_collision {
+    my ( $port, $log_path, $seconds ) = @_;
+    die "WebSocket bind-collision wait requires a valid port and timeout\n"
+      if !defined $port || $port !~ /\A[1-9][0-9]*\z/ || !defined $seconds || $seconds <= 0;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
+    my $last_status;
+    while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
+        my $log = _read_startup_log($log_path);
+        if ( _is_companion_bind_collision($log) ) {
+            return ( undef, $last_status, 1 );
+        }
+        my ( $socket, $status ) = Local::WebSocketProbe::ws_handshake($port);
+        if ( $socket && defined $status && $status =~ /\AHTTP\/1\.1 101\b/ ) {
+            return ( $socket, $status, 0 );
+        }
+        close $socket if $socket;
+        $last_status = $status;
+        sleep 0.1;
+    }
+    return ( undef, $last_status, 0 );
+}
+
+# _is_companion_bind_collision($log)
+# Recognizes only the runtime's named companion-start failure with an address
+# collision. Input is complete startup-log text; output is a boolean, so an
+# unrelated web-listener bind error cannot trigger a WebSocket-only retry.
+sub _is_companion_bind_collision {
+    my ($log) = @_;
+    return 0 if !defined $log || ref $log;
+    return $log =~ /Dashboard websocket companion did not start:.*Address already in use/is ? 1 : 0;
+}
+
+# _with_started_child_cleanup($pid, $inspect, $cleanup)
+# Runs post-spawn startup inspection and cleans the exact child if inspection
+# throws. Inputs are its spawn PID, an inspection callback, and a cleanup
+# callback; output is the inspection callback's list or the original error
+# augmented when exact-child cleanup also fails.
+sub _with_started_child_cleanup {
+    my ( $pid, $inspect, $cleanup ) = @_;
+    die "started-child PID is required\n" if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
+    die "started-child inspection callback is required\n" if ref($inspect) ne 'CODE';
+    die "started-child cleanup callback is required\n" if ref($cleanup) ne 'CODE';
+    my @result;
+    my $inspection_ok = eval { @result = $inspect->(); 1 };
+    return @result if $inspection_ok;
+    my $inspection_error = $@ || "post-spawn startup inspection failed without an exception\n";
+    my $cleanup_result;
+    my $cleanup_ok = eval { $cleanup_result = $cleanup->($pid); 1 };
+    if ( !$cleanup_ok ) {
+        my $cleanup_error = $@ || 'unknown exact-child cleanup failure';
+        $cleanup_error =~ s/\s+\z//;
+        die $inspection_error . "exact child cleanup also failed: $cleanup_error\n";
+    }
+    die $inspection_error . "exact child cleanup also failed\n" if !$cleanup_result;
+    die $inspection_error;
+}
+
+# _read_startup_log($path)
+# Reads a service startup log while allowing only its expected not-yet-created
+# state. Input is a path; output is the complete log text or an empty string
+# when the process has not created the log yet, and read errors are fatal.
+sub _read_startup_log {
+    my ($path) = @_;
+    return q{} if !-e $path;
+    open my $fh, '<', $path or die "cannot inspect service startup log '$path': $!";
+    my $text = do { local $/; <$fh> };
+    die "cannot read service startup log '$path': $!" if !defined $text && !eof $fh;
+    close $fh or die "cannot close service startup log '$path': $!";
+    return defined $text ? $text : q{};
+}
+
+# _reserve_websocket_port($web_port, @excluded)
+# Finds and releases an available loopback port distinct from the active web
+# port and all prior collision candidates. Inputs are TCP port numbers; output
+# is a distinct positive WebSocket port or a fatal reservation error.
+sub _reserve_websocket_port {
+    my ( $web_port, @excluded ) = @_;
+    die "web port must be a valid TCP port before WebSocket port reservation\n"
+      if !defined $web_port || $web_port !~ /\A[1-9][0-9]*\z/;
+    my %excluded = map { $_ => 1 } grep { defined $_ } ( $web_port, @excluded );
+    my $range = 30_000;
+    my $first_candidate = 20_000 + ( $$ % $range );
+    for my $offset ( 0 .. $range - 1 ) {
+        my $candidate = 20_000 + ( ( $first_candidate - 20_000 + $offset ) % $range );
+        next if $excluded{$candidate};
+        my $socket = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => $candidate, Proto => 'tcp', Listen => 1,
+        );
+        next if !$socket;
+        close $socket or die "cannot close reserved retry WebSocket port $candidate: $!";
+        return $candidate;
+    }
+    die "cannot reserve a retry WebSocket loopback port distinct from web port $web_port\n";
+}
+
 # _cleanup_test_children($generation ...)
 # Stops and reaps each test-owned child generation while preserving the caller's
 # exit status. Inputs are [pid, generation-token] array references; output is
@@ -358,6 +706,82 @@ sub _listener_owners_diagnostic {
     return "$label=[" . join( q{,}, @{$owners} ) . ']';
 }
 
+package Local::HTTPFailureResponseProbe;
+
+# code()
+# Returns the mocked HTTP status code used by the failure-diagnostic pin.
+# Input: probe object; output: integer status code.
+sub code {
+    return $_[0]->{code};
+}
+
+# message()
+# Returns the mocked HTTP reason phrase used by the failure-diagnostic pin.
+# Input: probe object; output: reason phrase string.
+sub message {
+    return $_[0]->{message};
+}
+
+# decoded_content()
+# Returns the mocked response body used by the failure-diagnostic pin.
+# Input: probe object; output: response body string.
+sub decoded_content {
+    return $_[0]->{decoded_content};
+}
+
+package main;
+
+# _http_failure_diagnostic($response, $attempts, $serve_log_path, $web_port, $ws_port, %args)
+# Builds the HTTP readiness failure report before consulting listener ownership.
+# Inputs are the last HTTP response, attempt count, serve-log path, both ports,
+# and an optional serve PID; output is a multiline diagnostic string retaining
+# response, log, process, and listener-inspection errors.
+sub _http_failure_diagnostic {
+    my ( $response, $attempts, $serve_log_path, $web_port, $ws_port, %args ) = @_;
+    my @lines;
+    my ( $status, $message ) = eval { ( $response->code, $response->message ) };
+    if ($@) {
+        my $error = $@ || 'unknown response inspection failure';
+        $error =~ s/\s+\z//;
+        push @lines, "HTTP response inspection failed: $error";
+    }
+    else {
+        push @lines, "HTTP readiness attempts: $attempts; last response: $status $message";
+    }
+    my $body = eval { $response->decoded_content };
+    if ($@) {
+        my $error = $@ || 'unknown response-body inspection failure';
+        $error =~ s/\s+\z//;
+        push @lines, "HTTP response body inspection failed: $error";
+    }
+    else {
+        push @lines, 'HTTP response body: ' . ( defined $body ? $body : '<undef>' );
+    }
+    my $serve_log = eval { _read_file($serve_log_path) };
+    if ($@) {
+        my $error = $@ || 'unknown serve-log read failure';
+        $error =~ s/\s+\z//;
+        push @lines, "serve log read failed: $error";
+    }
+    else {
+        push @lines, 'serve log: ' . ( defined $serve_log && length $serve_log ? $serve_log : '(empty)' );
+    }
+    push @lines, _listener_owners_diagnostic( $web_port, 'web listener owners' );
+    push @lines, _listener_owners_diagnostic( $ws_port, 'websocket listener owners' );
+    if ( defined $args{serve_pid} ) {
+        my $snapshot = eval { _process_snapshot( $args{serve_pid} ) };
+        if ($@) {
+            my $error = $@ || 'unknown serve-process inspection failure';
+            $error =~ s/\s+\z//;
+            push @lines, "serve child inspection failed: $error";
+        }
+        else {
+            push @lines, "serve child: $snapshot";
+        }
+    }
+    return join "\n", @lines;
+}
+
 # _process_snapshot($pid)
 # Captures the exact child state and command line for failed startup
 # diagnostics. Input is a process ID; output is readable procfs state or an
@@ -443,6 +867,56 @@ sub _terminate_and_reap_exact {
     }
     my $group_clean = $^O eq 'linux' ? !_process_group_has_members( $pid, $pid ) : 0;
     return ( $normal_exit, $reaped, $group_clean );
+}
+
+# _terminate_spawned_child_without_generation($pid)
+# Stops and reaps a child returned directly by IPC::Run when reading its
+# generation token failed. Inputs are the still-unreaped spawn PID; output is
+# true only when that child exited and was reaped within bounded waits.
+sub _terminate_spawned_child_without_generation {
+    my ($pid) = @_;
+    die "spawned-child PID is required for fallback cleanup\n"
+      if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
+    die "cannot fallback-clean an already reaped child PID $pid\n"
+      if $reaped_child_pids{$pid};
+    local $?;
+    my $exited = process_exited($pid) ? 1 : 0;
+    my $owns_group = $^O eq 'linux' && ( _process_group_id($pid) // 0 ) == $pid ? 1 : 0;
+    if ( !$exited ) {
+        if ($owns_group) {
+            kill 'TERM', -$pid;
+        }
+        else {
+            terminate_process( $pid, 'TERM' );
+        }
+        my $term_deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+        while ( ( !process_exited($pid)
+                || ( $owns_group && _process_group_has_members( $pid, $pid ) ) )
+            && clock_gettime(CLOCK_MONOTONIC) < $term_deadline ) {
+            sleep 0.05;
+        }
+        $exited = process_exited($pid) ? 1 : 0;
+    }
+    if ( !$exited || ( $owns_group && _process_group_has_members( $pid, $pid ) ) ) {
+        if ( $owns_group && ( _process_group_id($pid) // 0 ) == $pid ) {
+            kill 'KILL', -$pid;
+        }
+        elsif ( !$exited ) {
+            terminate_process( $pid, 'KILL' );
+        }
+        my $kill_deadline = clock_gettime(CLOCK_MONOTONIC) + 3;
+        while ( ( !process_exited($pid)
+                || ( $owns_group && _process_group_has_members( $pid, $pid ) ) )
+            && clock_gettime(CLOCK_MONOTONIC) < $kill_deadline ) {
+            sleep 0.05;
+        }
+        $exited = process_exited($pid) ? 1 : 0;
+    }
+    die "spawned child PID $pid or its owned process group did not exit during fallback cleanup\n"
+      if !$exited || ( $owns_group && _process_group_has_members( $pid, $pid ) );
+    wait_process($pid);
+    $reaped_child_pids{$pid} = 1;
+    return 1;
 }
 
 # _process_start_ticks($pid)
@@ -618,12 +1092,17 @@ Run this pin when changing the dashboard service launcher, companion process own
 
   d2 exec prove -blv t/1251-issue595-public-serve-identity.t
 
-It creates two free loopback ports, writes only a temporary config and session under a private temporary home, launches the repository's C<bin/d2>, and bounds handshake and shutdown waits with monotonic deadlines.
+It creates two free loopback ports, writes only a temporary config and session under a private temporary home, and launches the repository's C<bin/d2>. If the companion log proves its listener bind collided, the pin terminates and reaps that exact serve child, changes only the configured WebSocket port, and retries within a fixed three-attempt limit. HTTP-only startup is not accepted: each retained service generation must also complete a WebSocket handshake. Handshake and shutdown waits use monotonic deadlines.
 
 If the shutdown probe still connects, the failure output includes a
 cross-platform listener-owner inspection and the final serve-child snapshot.
 Inspection errors are reported as diagnostics and do not replace the failed
-shutdown assertion. A small contract assertion verifies that behaviour.
+shutdown assertion. A failed HTTP readiness probe prints its last response
+body and serve log before collecting listener-owner details; listener and
+process inspection errors are recorded explicitly and cannot mask the HTTP
+failure. Contract assertions verify that both response body and serve log
+appear before listener-inspection errors, so diagnostics preserve the original
+failure context when platform inspection itself fails.
 
 =head1 WHAT USES IT
 
