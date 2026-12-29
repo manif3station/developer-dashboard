@@ -1,4 +1,4 @@
-<!-- verified-at: cdf579729e1ebc447b4efce60ac4f194222feaa3 -->
+<!-- verified-at: 666a4106cdb4e55277795d80fa06969b1f790adf -->
 # WebSocket on GoRoutine
 
 > Authored in the repository under docs/wiki. Verified from the code
