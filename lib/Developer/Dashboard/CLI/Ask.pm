@@ -1583,9 +1583,11 @@ after 12 hours
 
 =item *
 
-helper page views show a Logout link in the top chrome, display the helper
-username in the top-right user marker, and logging out removes both the
-helper session and that helper account
+helper page views show a Logout link in the top chrome and display the helper
+username in the top-right user marker. Logging out ends only the presented
+session and keeps the helper account. Other sessions for the same account
+remain valid after one session logs out. Rotating the helper password or
+removing the account invalidates its issued sessions.
 
 =item *
 
@@ -1650,9 +1652,9 @@ C</apps> redirects to C</app/index>
 
 =item *
 
-transient browser execution from C</?token=...>, C</action?atoken=...>,
-and older C</ajax?token=...> is disabled by default and only re-enabled
-when C<DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS> is truthy
+caller-supplied page and legacy Ajax C<token=> CODE URLs are refused even
+when C<DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS> is truthy. The flag still
+controls encoded transient C</action> requests.
 
 =item *
 
@@ -1820,8 +1822,8 @@ Config root.
 
 =item C<DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS>
 
-Opt-in flag for browser execution of transient C<token=> and C<atoken=>
-payloads.
+Opt-in flag for encoded transient C</action> requests. Caller-supplied page
+and legacy Ajax C<token=> CODE URLs remain refused regardless of this value.
 
 =back
 

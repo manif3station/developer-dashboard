@@ -32,8 +32,22 @@ use Developer::Dashboard::IndicatorStore;
 
 my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
 
-use JSON::PP ();
-my $JSON = JSON::PP->new->allow_nonref;
+use JSON::XS ();
+my $JSON = JSON::XS->new->allow_nonref;
+
+{
+    my $probe_source = do {
+        my $path = File::Spec->catfile( $Bin, 'lib', 'Local', 'WebSocketProbe.pm' );
+        open my $fh, '<', $path or die "cannot read WebSocketProbe.pm: $!";
+        local $/;
+        <$fh>;
+    };
+    my ($frame_reader) = $probe_source =~ /sub ws_recv_frame \{(.*?)\n\}/s;
+    like( $frame_reader // '', qr/my \$end\s*=\s*Time::HiRes::time\(\)\s*\+\s*\$timeout/,
+        'fixture: one frame read starts one high-resolution absolute deadline' );
+    like( $frame_reader // '', qr/_read_exact_until\(\s*\$sock,\s*\$len,\s*\$end\s*\)/,
+        'fixture: the payload uses the same absolute frame deadline' );
+}
 
 # Item 87 re-pin helper: the payloads of the envelopes for one
 # identity, in arrival order. A frame that is not an envelope for
@@ -51,6 +65,32 @@ sub payloads_of {
           : '__NOT_AN_ENVELOPE__';
     }
     return @out;
+}
+
+# collect_newer_tick($baseline, $rounds, $collect)
+# Collects bounded fixture frames until a tick newer than the
+# baseline arrives. An absent baseline ends immediately because
+# the caller's premise has already failed.
+# Input: optional tick baseline, round limit and frame collector callback.
+# Output: collected frame payloads in arrival order.
+sub collect_newer_tick {
+    my ( $baseline, $rounds, $collect ) = @_;
+    my @frames;
+    return @frames if !defined $baseline;
+    for ( 1 .. $rounds ) {
+        push @frames, $collect->();
+        last if grep { /\Atick (\d+)\z/ && $1 > $baseline } @frames;
+    }
+    return @frames;
+}
+
+{
+    my $calls = 0;
+    my @frames = collect_newer_tick( undef, 15, sub { $calls++; return 'tick 9' } );
+    is( $calls, 0,
+        'finding 1 review pin: missing before-tick premise does not run timed collections' );
+    is( scalar @frames, 0,
+        'finding 1 review pin: missing before-tick premise returns no frames' );
 }
 
 # Finding 4, as a source pin (the serving loop runs on the engine
@@ -218,6 +258,11 @@ SKIP: {
         return $n ? $buf : undef;
     };
     my $demo_before = $demo_head->();
+    my ($demo_before_tick) = defined $demo_before
+      ? $demo_before =~ /\Atick (\d+)\n\z/
+      : ();
+    ok( defined $demo_before_tick,
+        'premise: the combined file carries the tick value before the pause' );
     Time::HiRes::sleep(3);
     my $demo_moved = 0;
     for ( 1 .. 60 ) {
@@ -228,16 +273,17 @@ SKIP: {
         }
         Time::HiRes::sleep(0.5);
     }
-    my @later;
-    for ( 1 .. 15 ) {
-        push @later, payloads_of( 'ws:collector:ws.demo',
+    my @later = collect_newer_tick( $demo_before_tick, 15, sub {
+        return payloads_of( 'ws:collector:ws.demo',
             Local::WebSocketProbe::ws_collect_text( $slow, 1 ) );
-        last if grep { /^tick \d+$/ } @later;
-    }
-    ok( ( grep { /^tick \d+$/ } @later ),
+    } );
+    ok( $demo_moved && defined $demo_before_tick
+          && ( grep { /\Atick (\d+)\z/ && $1 > $demo_before_tick } @later ),
         'finding 1: a live but slow client is untouched - still subscribed after a pause' )
       or diag "slow client: combined moved=$demo_moved frames="
-      . scalar(@later) . ' payloads=' . join( ' | ', @later );
+      . scalar(@later) . " before_tick="
+      . ( defined $demo_before_tick ? $demo_before_tick : 'missing' )
+      . ' payloads=' . join( ' | ', @later );
     is( $server->producer_count('ws:collector:ws.demo'), 1,
         'finding 1: the slow client producer is still registered' );
     close $slow;

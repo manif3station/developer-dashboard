@@ -2,6 +2,143 @@
 
 ## Unreleased
 
+- Issue 573: account rotation, removal, logout and explicit session revocation
+  could leave issued sessions usable across runtime layers or after an
+  unreadable record was skipped. Auth now binds sessions to account epochs,
+  judges every standing copy before maintenance, fails closed on stale and
+  indeterminate state, and reports incomplete bulk revocation. Session-list
+  and sweep diagnostics redact full session identifiers. Session-bound
+  WebSockets recheck the login before sends, detach on revocation, and drain
+  the refusal within a bounded close. A connection already draining keeps its
+  queued close and priority while its deadline is shortened to the revocation
+  bound. `d2 auth` exposes safe account/session inspection and
+  session revocation without printing salts, hashes or full session ids. The
+  HTTP API and functionality Wiki now match the account-preserving logout and
+  rotation/removal behavior. Issue 573 runtime proof runs the focused regression
+  on Linux AMD64, Linux ARM64 and macOS ARM64; Windows AMD64 performs build
+  checks only and skips runtime tests. Hosted Unix runs fail when required
+  non-loopback WebSocket cells would otherwise be skipped. The classifier-stat
+  child probe now runs from a temporary Perl file and matches
+  the target through its resolved parent identity, so Windows command-line
+  handling and symlinked temporary roots cannot skip the injected permission
+  failure. The loop-classifier pin also restores its working directory after
+  a failed tolerant scan.
+- The malformed-collector fallback concatenated retained managed indicators
+  before current unmanaged indicators, changing display order when priority
+  put an unmanaged row first. It now uses the indicator store's canonical
+  ordering. On Windows, a child could exit before the Perl wrapper opened its
+  process handle, losing a still-readable command exit code. Native spawn now
+  retains the process handle before resume and releases it with the child. A
+  native exit-status read exception now produces an explicit warning and an
+  unknown status instead of escaping command-status capture.
+
+- Issue 618's saved-Ajax record sweep could race a publisher and remove a
+  record carrying an unjudged census. It now locks each record and retains
+  the uncertainty latch. No-listing cash-out judges retained pairs under the
+  record lock before cleanup, Windows bounded termination reserves the
+  command PID until its taskkill helper exits, and test fixtures avoid
+  signalling reaped or identity-unverified processes. Ordinary branch runs
+  of the native workflow also execute both focused suites.
+
+- Windows shutdown polling bypassed the runtime sleep callback while using
+  the shared stop deadline. It now passes that callback to the charged wait,
+  preserving the test seam and fractional deadline-aware sleep. The Windows
+  taskkill helper now receives a bounded chance to finish its process tree
+  before fallback cleanup. The focused regression also makes the POSIX
+  TERM-to-KILL premise deterministic and cleans up its native Windows fake
+  process tree.
+
+- Issue 618's native Windows test leg ran POSIX `ps` and process-group fixtures
+  whose fake executables cannot represent the Windows process APIs. Those
+  fixtures now run on Unix, while native Windows `taskkill`, CIM identity,
+  failed-KILL and shutdown checks remain active. The failed-KILL fixture also
+  supplies an answered Windows process listing so it tests the signal verdict
+  rather than failing at an unrelated missing listing.
+
+- A hung stop command could consume the entire shared deadline and then spend
+  extra time terminating and reaping its child. Commands now reserve that
+  cleanup window inside the shared ceiling and refuse to start when it cannot
+  be preserved.
+
+- A stop could wait beyond its shared deadline on a contended Ajax spawn-record
+  lock. Stop-time lock acquisition now polls nonblocking and returns failure at
+  the deadline. Windows taskkill output redirection also opens stdout and
+  stderr independently, avoiding a stray file in the working directory.
+
+- A stale Ajax cash-out snapshot could unlink a record after another process
+  published a sticky unjudged census or retained child pair. Record consumption
+  now reloads and judges the current generation under the sibling publisher
+  lock, persists newly merged pairs when the record stays, and treats empty
+  process-tree results as uncertain on both census paths. It takes a fresh
+  listing to judge reloaded pairs, and a signal escape does not reacquire a
+  lock held by interrupted cleanup.
+- Per-pid `ps` title and creation-time reads treated procps-ng's silent
+  missing-pid result as an unknown failure during stop. They now return the
+  normal absent-process result while retaining refusal for timeouts and real
+  scan failures. A creation-time read also refuses when `ps` cannot start,
+  rather than accepting an unavailable identity query as an absent process.
+- Web-state and collector publication lock acquisition could block beyond the
+  shared stop deadline. Both now use deadline-bounded nonblocking waits and
+  retain state on expiry, with unconfirmed collector cleanup kept in the unclean
+  stop verdict; post-KILL confirmation also respects the shared deadline.
+  Collector status and log locks now use the same deadline during stop work,
+  and user-stop status is written before loop-file removal while the collector
+  publication lock is held. Internal cleanup clears stale running counters
+  without recording a user-stop timestamp. Graceful TERM cleanup still
+  reconciles status after both loop files disappear, and internal rollback,
+  watchdog, and update stops explicitly avoid user-stop records.
+  Internal restart no longer records idle collectors as user stops, still
+  selects configured automatic idle collectors for restart, and reports
+  supervisor survivors and withheld restarts explicitly.
+- An all-scope restart could pass a stopped manual collector as an explicit
+  start, bypassing the on-demand schedule filter. Automatic restart selection
+  now keeps manual jobs out and preserves the existing standing-collector
+  result.
+
+
+- The Issue 547 native WSS notes overstated Windows runtime proof and Socket
+  staging. They now state that Windows runs dependency installation and XS /
+  native build checks only, while Linux AMD64, Linux ARM64 and macOS ARM64 run
+  the focused runtime tests. No Windows runtime or owner-watch result is
+  claimed. The workflow contract test still skips only outside Git checkouts
+  with no workflow file and fails in a checkout if the workflow file is
+  missing.
+- The Issue 547 background TLS failure proof could select ports already owned
+  by another local process, making its initial-free premise and later
+  listener-cleanup assertions unreliable. The test now retries occupied
+  candidates with a bounded attempt count and reports exhaustion visibly.
+- The Issue 547 test port allocator ignored free ports above a low-start
+  ephemeral range, and Windows range parsing relied on English `netsh` labels.
+  The parser now validates the two numeric range fields independent of their
+  translated labels, declares parse variables unconditionally, and rejects
+  malformed output without relying on undefined conditional declaration
+  semantics. Allocation searches both unprivileged intervals outside the
+  ephemeral range while retaining occupancy checks.
+- The Issue 547 Windows test steward treated an exited owner as alive while a
+  spawned-process handle remained open, leaving the steward and harness in a
+  circular wait. The helper now judges the exact process handle with a bounded
+  wait, refuses when it cannot make a sound liveness decision, and prunes only
+  records that need no owner verdict. The focused owner-watch proof runs in
+  Unix native platform CI; the Windows job is build-only and does not run this
+  runtime test.
+
+- The optional macOS System Menu could stop foreground service startup or
+  disappear permanently after a worker failure. The service now continues
+  with visible errors, a dedicated watcher restarts workers with capped
+  backoff, and shutdown retains ownership state when it cannot confirm cleanup.
+  Repeated failures to publish a replacement watcher's identity now increase
+  the capped retry delay after each failed child is confirmed ended.
+  POSIX watcher notes require a readable start token. A failed identity lookup
+  now ends and reaps the just-spawned child using its direct-child completion
+  state, and an exited child with an older bare pid note no longer blocks
+  monitor recovery. The monitor collects exited bare-note children before
+  replacement, retries unreadable replacement cleanup until confirmed, and
+  does not signal a pid after reaping it. Live processes whose identity remains
+  unproven are left
+  untouched, and duplicate watchers are not started while they may still run.
+  Menu payloads are bounded at UTF-8-safe byte limits, and the menu root uses
+  a collision-free identity when a collector is named `D2`.
+
 - Printing a rendered page included the dashboard chrome, screen gradient,
   and product card shadow. A print-only rule now hides the product chrome,
   makes the product background white, and removes only the product main-card
@@ -195,20 +332,27 @@
 
 ## 6.59
 
-- A WebSocket browser source on a trusted local
-  name but another port could pass the handshake
-  trust check. The handshake now checks the
-  effective source port against the actual
-  dashboard serving port, including SSL
-  front-proxy and overridden serve-port runs.
-  Explicit Host ports must match the WebSocket
-  listener, and a missing Host skips only Host
-  validation. Duplicate Host, Origin and Referer
-  headers are refused so last-value-wins parsing
-  cannot hide an earlier hostile authority.
-  The Host parser accepts legal trailing optional
-  whitespace, and explicit port spellings reject
+- A bare Windows home such as `D:` could be treated as the drive root by
+  runtime and feature-specific joins. PathRegistry now resolves bare drives
+  through their per-drive current directory and provides a shared child-path
+  join used by doctor, skills, configuration, helpers, static assets, source
+  listings, Java lookup, environment expansion and workspace discovery.
+- Environment home expansion could rewrite text such as URL arguments and
+  resolve a Windows parent component against a placeholder instead of the
+  real home. It now preserves the suffix and resolves leading parent levels
+  against the configured home. Static-file fallback also uses the registry's
+  HOMEDRIVE/HOMEPATH resolution when HOME and USERPROFILE are unset.
+
+- A WebSocket browser source on a trusted local name but another port could
+  pass the handshake trust check. The handshake now checks the effective
+  source port against the actual dashboard serving port, including SSL
+  front-proxy and overridden serve-port runs. Explicit Host ports must match
+  the WebSocket listener, and a missing Host skips only Host validation.
+  Duplicate Host, Origin and Referer headers are refused so last-value-wins
+  parsing cannot hide an earlier hostile authority. The Host parser accepts
+  legal trailing optional whitespace, and explicit port spellings reject
   Unicode decimal digits before conversion.
+
 - A truncated or malformed UTF-8 collector label could make the compiled
   prompt engine read past the string terminator while deciding tmux status
   width. The length helper now validates each byte before advancing, counts
@@ -232,6 +376,51 @@
 - CPAN audit guards treated POD prose, comments, and JavaScript as Perl
   activation. The gate now filters those regions before scanning and retains
   real Dancer2, XSendfile, and File::Temp activation forms.
+- WebSocket collector snapshots could strand open tabs, empty
+  builder results could wipe their rows, and failed commands
+  could resolve as successful. Tabs now converge on the next
+  truthful tick, valid empty and hidden projections propagate,
+  malformed config or missing managed inventory cannot authorise
+  deletion, configured indicator names are used consistently by
+  status validation and visibility checks, malformed indicator
+  records remain visible payload
+  failures, macOS menu visibility follows the payload builder, and
+  closing frames carry the actual exit code or signal.
+- Restoring a collector after deleting all collectors could
+  reuse the cached empty status response and prompt summary.
+  Both caches now track collector projection changes.
+
+
+- Stop commands could exceed their shared deadline or
+  report a clean result after an unreadable process-tree
+  census. Stop commands and scans now share one 180-second
+  deadline, and an unjudged live saved-Ajax census remains
+  latched when later listings become available.
+- Bounded POSIX command cleanup could reap its process-group leader before
+  signalling surviving descendants, allowing the numeric group id to be
+  reused. The leader now remains unreaped through the final group signal.
+  All-scope restart results also retain collectors that were left standing.
+
+- Housekeeper could remove an aged state root
+  while a live loop or supervisor was still
+  named by a pidfile or state record. It now
+  checks the complete root and keeps live,
+  unreadable or unknown state unchanged, while
+  still removing old torn records when no holder
+  can be found. The census also preserves worker
+  PIDs, treats EPERM and incomplete reads as
+  uncertain, and traverses collector directories
+  whose names contain record-like suffixes. Active
+  or unknown loop state without a valid numeric PID
+  now keeps the root; live or unproven collector PIDs
+  added after the census are checked again before
+  removal. Final rechecks now probe every distinct
+  positive numeric token in unchanged collector and
+  supervisor PID files, including tokens after a
+  non-bare first line. New or changed invalid entries
+  remain refusals. Complete worker PID arrays and token maps are recovered from
+  torn loop records only at object-member keys; null collections mean no
+  workers. Incomplete collections and partial-read errors retain the root.
 
 - The editor-script VM harness always accepted
   confirmation and left blur() empty, while its
