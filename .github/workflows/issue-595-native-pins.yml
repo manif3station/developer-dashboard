@@ -109,8 +109,12 @@ jobs:
           }
           cpanm --verbose --installdeps --notest .
           if ($LASTEXITCODE -ne 0) { throw 'Unable to install declared dependencies' }
-          perl -MSocket -e 'print "Socket $Socket::VERSION loaded from $INC{q{Socket.pm}}\n"'
-          if ($LASTEXITCODE -ne 0) { throw 'Strawberry Perl bundled Socket module and native extension do not load together' }
+          $sitePaths = perl -MConfig -e 'print join ";", $Config{sitearchexp}, $Config{sitelib}'
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($sitePaths)) { throw 'Unable to resolve Strawberry Perl site library paths' }
+          $env:PERL5LIB = "$sitePaths;$env:PERL5LIB"
+          "PERL5LIB=$env:PERL5LIB" | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
+          perl -MSocket -e 'my $packed = Socket::inet_aton("127.0.0.1") or die "Socket::inet_aton failed\n"; print "Socket $Socket::VERSION loaded from $INC{q{Socket.pm}}; XS inet_aton passed\n"'
+          if ($LASTEXITCODE -ne 0) { throw 'Socket module and XS bootstrap do not load together' }
 
       - name: Build native XS extension on Unix
         if: runner.os != 'Windows'

@@ -5,6 +5,7 @@ use warnings;
 
 use File::Spec;
 use File::Temp qw(tempdir);
+use Capture::Tiny qw(capture);
 use IO::Select;
 use IO::Socket::INET;
 use MIME::Base64 qw(encode_base64);
@@ -149,8 +150,10 @@ sub ws_handshake {
     my $request = join( "\r\n", @lines ) . "\r\n\r\n";
     print {$sock} $request;
     my $raw = _read_until( $sock, "\r\n\r\n", 5 );
-    return ( $sock, undef, {}, $key ) if !defined $raw;
+    return ( $sock, undef, {}, $key )
+      if !defined $raw || index( $raw, "\r\n\r\n" ) < 0;
     my ( $head, undef ) = split /\r\n\r\n/, $raw, 2;
+    return ( $sock, undef, {}, $key ) if !defined $head || $head eq q{};
     my @head_lines = split /\r\n/, $head;
     my $status = shift @head_lines;
     my %headers;
@@ -159,6 +162,32 @@ sub ws_handshake {
         $headers{ lc $name } = $value if defined $name && defined $value;
     }
     return ( $sock, $status, \%headers, $key );
+}
+
+# listener_owners($port)
+# Input: one positive TCP port selected by a ticket-owned fixture.
+# Output: sorted listener PID list, empty when the port has no listener.
+sub listener_owners {
+    my ($port) = @_;
+    die "listener_owners requires a positive decimal TCP port\n"
+      if !defined $port || $port !~ /\A[1-9][0-9]*\z/;
+    my ( $stdout, $stderr, $exit );
+    if ( $^O eq 'MSWin32' ) {
+        my $command = "Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | ForEach-Object { \$_.OwningProcess }";
+        ( $stdout, $stderr, $exit ) = capture {
+            system( 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', $command );
+        };
+        die "cannot inspect listener port $port (exit $exit): $stderr\n" if $exit != 0;
+    }
+    else {
+        ( $stdout, $stderr, $exit ) = capture {
+            system( 'lsof', '-nP', '-t', "-iTCP:$port", '-sTCP:LISTEN' );
+        };
+        die "cannot inspect listener port $port (exit $exit): $stderr\n"
+          if $exit != 0 && ( $exit != 256 || length $stderr );
+    }
+    my %owners = map { $_ => 1 } grep { /\A[1-9][0-9]*\z/ } split /\s+/, $stdout;
+    return [ sort { $a <=> $b } keys %owners ];
 }
 
 # _read_until($sock, $marker, $timeout)
@@ -399,8 +428,10 @@ The item 80 WebSocket pins (t/1043 to t/1047) all need the same two things: a
 fixture dashboard home built the product's own way, and a small RFC 6455
 client that can handshake, send masked text frames and read server frames
 under deadlines so no pin can hang. This module is those two things, kept in
-one place so the five files assert behaviour instead of re-implementing the
-wire protocol five times.
+one place so the files assert behaviour instead of re-implementing the wire
+protocol. Issue 595 lifecycle pins also use its bounded handshake client and
+listener-owner query to distinguish a stopped companion from an unrelated
+process that reuses an ephemeral port.
 
 =head1 WHY IT EXISTS
 
@@ -423,12 +454,13 @@ existing helpers those suites already use.
   my ($paths, $config) = Local::WebSocketProbe::paths_and_config($home);
   Local::WebSocketProbe::set_web_config($config, { websocket_port => 0 });
   my ($sock, $status, $headers, $key) = Local::WebSocketProbe::ws_handshake($port);
+  my $owners = Local::WebSocketProbe::listener_owners($port);
   Local::WebSocketProbe::ws_send_text($sock, 'ws:collector:demo');
   my @lines = Local::WebSocketProbe::ws_collect_text($sock, 3);
 
 =head1 WHAT USES IT
 
-The item 80 TDD pins: t/1043-websocket-handshake-frames.t,
+The WebSocket TDD pins: t/1043-websocket-handshake-frames.t,
 t/1044-websocket-config-security.t, t/1045-websocket-collector-stream.t,
 t/1046-websocket-command-sharing-idle.t and
 t/1047-websocket-following-webcontrol.t, and the Hugo scan loop pins
@@ -436,7 +468,12 @@ t/1048-websocket-handshake-trust.t, t/1049-websocket-resource-bounds.t
 and t/1050-websocket-frame-strictness.t, which use the raw frame and
 header shapes (ws_send_frame, ws_write_all, ws_socket_closed and the
 handshake header options) to exercise the parser's strictness, the
-resource bounds and the handshake trust checks.
+resource bounds and the handshake trust checks. Issue 595 lifecycle pins
+t/1242-issue595-websocket-launcher.t and
+t/1249-issue595-websocket-restart.t use C<listener_owners> to prove that the
+exact companion PID which owned a listener before shutdown no longer owns it
+after shutdown. The helper fails visibly if its operating-system inspection
+command fails; an empty owner list means the queried port has no listener.
 
 =head1 EXAMPLES
 

@@ -92,7 +92,11 @@ my ( $http_response, $http_attempts ) = _wait_for_http_dashboard(
 is( $http_response->code, 200,
     'the public CLI serves the authenticated HTTP dashboard route after app readiness' )
   or diag "HTTP readiness attempts: $http_attempts; last response: "
-      . $http_response->code . ' ' . $http_response->message;
+      . $http_response->code . ' ' . $http_response->message,
+      'web listener owners: ' . join( q{,}, @{ Local::WebSocketProbe::listener_owners($web_port) } ),
+      'WebSocket listener owners: ' . join( q{,}, @{ Local::WebSocketProbe::listener_owners($ws_port) } ),
+      'serve child: ' . _process_snapshot($serve_pid),
+      'serve log: ' . ( _read_file($log_file) || '(empty)' );
 like( $http_response->decoded_content, qr/<!doctype\s+html/i,
     'the HTTP response contains the rendered dashboard document' );
 

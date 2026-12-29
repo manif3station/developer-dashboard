@@ -16,10 +16,11 @@ close $workflow_fh or die "cannot close $workflow: $!";
 
 unlike( $workflow_text, qr/\bcpanm\s+--reinstall\b[^\r\n]*\bSocket\b/i,
     'the Windows pin does not reinstall Strawberry Perl Socket independently' );
-unlike( $workflow_text, qr/\$Socket::VERSION\s*<\s*2\.041/,
-    'the Windows pin accepts Strawberry Perl bundled Socket 2.040' );
-like( $workflow_text, qr/perl\s+-MSocket\s+-e\s+['"]print\s+"Socket\s+\$Socket::VERSION\s+loaded/i,
-    'the Windows pin still verifies that the bundled Socket module loads' );
+like( $workflow_text, qr/\$Config\{sitearchexp\}.*\$Config\{sitelib\}/s,
+    'the Windows setup prepends both configured site architecture and site library paths' );
+like( $workflow_text,
+    qr/perl\s+-MSocket\s+-e\s+['"][^\r\n]*Socket::inet_aton\s*\(/,
+    'the Windows preflight calls an XS-backed Socket operation before running pins' );
 like( $workflow_text,
     qr/name: Run portable Issue 595 pins on Windows\s+if: runner\.os == 'Windows'\s+shell: pwsh\s+run:\s+\|\s+prove -j 10 -blv/s,
     'the Windows job runs portable Issue 595 pin tests after the native build' );
@@ -35,18 +36,17 @@ __END__
 =head1 PURPOSE
 
 This test protects the Windows dependency setup used by the Issue 595 native
-platform pins. It prevents the workflow from replacing Strawberry Perl's
-bundled Socket module with a separately installed Perl module and checks that
-the workflow verifies the bundled module can load.
+platform pins. It requires both Perl's configured site architecture and site
+library locations to lead module resolution, then checks that the workflow
+executes an XS-backed Socket operation before the application pins run.
 
 =head1 WHY THIS TEST EXISTS
 
-Strawberry Perl ships Socket with a native extension built for its own Perl
-bootstrap. Reinstalling only the Perl module can pair Socket 2.043 with a
-bootstrap expecting 2.040, which prevents application modules that use
-C<Socket> from loading. The dashboard only uses Socket APIs available in the
-bundled version, so installation must preserve the matching module and native
-extension.
+The Windows dependency installer can put a newer Socket.pm in the site
+library while DynaLoader finds Strawberry Perl's older core native extension.
+Checking only that Socket.pm loads misses this mismatch because the native
+extension may be loaded lazily. A real C<Socket::inet_aton> call verifies the
+module and XS bootstrap work together before application tests use sockets.
 
 =head1 WHEN TO USE IT
 
@@ -60,11 +60,10 @@ From the repository root, run:
 
   prove -lv t/1256-issue595-windows-socket-bootstrap.t
 
-The test reads C<.github/workflows/issue-595-native-pins.yml> and fails if the
-Windows setup reinstalls Socket or requires a version newer than Strawberry
-Perl's bundled 2.040. It also requires a load check for the bundled module and
-checks that the Windows job runs portable Issue 595 pins with a failing exit
-status propagated to Actions.
+The test reads C<.github/workflows/issue-595-native-pins.yml> and checks that
+the Windows setup exposes site architecture and site library paths together,
+executes an XS-backed Socket operation, runs portable Issue 595 pins, and
+propagates a failing test exit status to Actions.
 
 =head1 EXAMPLES
 
@@ -78,8 +77,8 @@ Run it with the related public service test when changing Windows startup:
 
 =head1 IMPLEMENTATION
 
-The test reads the workflow as text and checks only the Socket bootstrap
-contract. It does not execute PowerShell, install modules, or contact CPAN.
+The test reads the workflow as text and checks the Socket bootstrap contract.
+It does not execute PowerShell, install modules, or contact CPAN.
 
 =head1 USED BY
 

@@ -93,6 +93,8 @@ if ( !$bound_host_client || ( $bound_host_status // q{} ) !~ /\AHTTP\/1\.1 403\b
     diag "bound-host diagnostics: address=$bind_ip web_port=$web_port ws_port=$ws_port "
       . 'bound_response=' . ( $bound_host_status // 'no response' )
       . " loopback_tcp_accepts=$loopback_accepts child=" . _process_snapshot($serve_pid)
+      . ' web_owners=[' . join( q{,}, @{ Local::WebSocketProbe::listener_owners($web_port) } ) . ']'
+      . ' websocket_owners=[' . join( q{,}, @{ Local::WebSocketProbe::listener_owners($ws_port) } ) . ']'
       . "\nserve log: " . ( _read_file($log_file) || '(empty)' );
 }
 close $bound_host_client if $bound_host_client;

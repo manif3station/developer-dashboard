@@ -7,8 +7,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use IO::Socket::INET;
-use Test::More tests => 13;
+use Test::More tests => 14;
 
 use lib File::Spec->catdir( $Bin, 'lib' );
 use Developer::Dashboard::Config;
@@ -77,6 +76,11 @@ my $port = $server->port;
 my $service_pid = $started ? $server->{companion}->pid : undef;
 ok( defined $port && $port =~ /\A\d+\z/ && $port > 0,
     'successful startup reports the listener port assigned by the operating system' );
+my $active_owners = defined $port && $port > 0
+  ? Local::WebSocketProbe::listener_owners($port)
+  : [];
+is_deeply( $active_owners, [ $service_pid ],
+    'the reported listener belongs to the production companion process' );
 
 my ( $probe, $status ) = defined $port && $port > 0
   ? Local::WebSocketProbe::ws_handshake($port)
@@ -93,16 +97,13 @@ $started = 0 if $started && $stop_result;
 ok( $stop_result && defined $service_pid && process_exited($service_pid),
     'the production companion exits after its parent closes the control pipe' );
 
-my $after_stop = defined $port && $port > 0
-  ? IO::Socket::INET->new(
-      PeerAddr => '127.0.0.1',
-      PeerPort => $port,
-      Proto    => 'tcp',
-      Timeout  => 1,
-    )
-  : undef;
-ok( !$after_stop, 'the stopped service no longer accepts connections on its listener port' );
-close $after_stop if $after_stop;
+my $owners_after_stop = defined $port && $port > 0
+  ? Local::WebSocketProbe::listener_owners($port)
+  : [];
+my %active_owner = map { $_ => 1 } @{$active_owners};
+my @stale_owners = grep { $active_owner{$_} } @{$owners_after_stop};
+ok( !@stale_owners, 'the stopped service releases its original listener owner' )
+  or diag "original owners: @{$active_owners}; owners after stop: @{$owners_after_stop}";
 
 __END__
 
@@ -114,7 +115,7 @@ __END__
 
 =head1 PURPOSE
 
-This focused Issue 595 test guards the first product seam in moving the WebSocket loop to a companion process. It intercepts the module's imported C<go> function while starting the service, then requires a positive operating-system-assigned port and a real C<101 Switching Protocols> response on that port. It also stops a successfully started service and probes that the listener is closed.
+This focused Issue 595 test guards the first product seam in moving the WebSocket loop to a companion process. It intercepts the module's imported C<go> function while starting the service, then requires a positive operating-system-assigned port, proves the port belongs to the companion process, and requires a real C<101 Switching Protocols> response. It stops a successfully started service and verifies that the exact original listener owner is gone, so a concurrent test that reuses the ephemeral port cannot masquerade as a leaked listener.
 
 The opening assertions separately exercise the companion controller's process
 identity and parent-pipe EOF lifecycle. They prove the launch primitive, not
