@@ -2,6 +2,10 @@ package Developer::Dashboard::WebSocket;
 
 use strict;
 use warnings;
+{
+    package IO::Socket::SSL;
+    our $SSL_ERROR;
+}
 our $VERSION = '6.59';
 
 use Digest::SHA qw(sha1);
@@ -46,9 +50,39 @@ use constant MAX_FRAME_PAYLOAD => 4_194_304;
 use constant MAX_HANDSHAKE_BYTES => 16_384;
 use constant MAX_CLIENTS => 64;
 use constant SELECT_SET_BOUND => 60;
+# Issue 547: connections still in a handshake - the TLS phase
+# and the websocket upgrade together - are capped apart from
+# the open clients, at the same 64: each costs a slice of the
+# serving loop for up to the handshake window, so an unbounded
+# run of them is work no open client asked for. A connection
+# past the cap is closed at accept, counted and logged, and
+# the client's own backed-off retry is its road back.
+use constant MAX_HANDSHAKE_CLIENTS => 64;
 use constant MAX_OUT_BUFFER    => 1_048_576;
+# Issue 547, Q review: every certificate death carries this
+# sentinel as its first bytes, so the one caller that must tell
+# a certificate death from any other start failure
+# (RuntimeManager's companion) discriminates on the sentinel
+# alone, never on user-visible wording an OS message could
+# share or a wording change could demote. A string, not a
+# blessed error, on purpose: the serving setup's death crosses
+# a channel from the cloned interpreter as a string, and the
+# sentinel must survive that road. The caller strips it before
+# anything is shown; the message behind it still names the
+# certificate.
+use constant CERTIFICATE_DEATH => 'DD-WS-CERTIFICATE-DEATH: ';
 
 my $NEXT_SERVER_ID = 0;
+my $NEXT_PRODUCER_RUN_ID = 0;
+my $WEBSOCKET_PROCESS_NONCE = join '-', $$, sprintf( '%.9f', Time::HiRes::time() );
+
+# _monotonic_now()
+# Reads the monotonic clock used for WebSocket elapsed-time bounds.
+# Input: none.
+# Output: seconds from an unspecified monotonic epoch.
+sub _monotonic_now {
+    return Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() );
+}
 
 # new(%args)
 # Builds a WebSocket server object. The server does not listen until
@@ -67,7 +101,14 @@ my $NEXT_SERVER_ID = 0;
 #        liveness_seconds (issue 549: how long an open connection
 #        may receive nothing before it is dropped and its slot
 #        and producers reclaimed; 45 when omitted, the production
-#        bound, with the ping and heartbeat beat at a third).
+#        bound, with both ping and heartbeat at
+#        min(liveness_seconds / 3, 15 seconds)).
+#        as failed; 5 when omitted) and, for issue 547, optional
+#        ssl (terminate TLS on the websocket port instead of
+#        serving plain) with optional ssl_cert_file and
+#        ssl_key_file naming another certificate pair; absent,
+#        the dashboard pair (Web::Server's self-signed pair)
+#        stands.
 # Output: server object.
 sub new {
     my ( $class, %args ) = @_;
@@ -92,6 +133,9 @@ sub new {
         handshake_seconds => $handshake + 0,
         setup_seconds => $setup + 0,
         liveness_seconds => $liveness + 0,
+        ssl          => $args{ssl} ? 1 : 0,
+        ssl_cert_file => $args{ssl_cert_file},
+        ssl_key_file  => $args{ssl_key_file},
         running      => 0,
         listener     => undef,
         port         => undef,
@@ -105,6 +149,209 @@ sub new {
     }, $class;
     channel( slot => $self->{chan_registry}, 64 );
     return $self;
+}
+
+# _ssl_pair_or_die($host, $hosts, $validity_days)
+# Issue 547: resolves and proves the certificate pair an ssl
+# construction will serve, before anything binds. The explicit
+# pair when the constructor named one, the dashboard pair
+# otherwise. The certificate must parse, stand inside its
+# validity window now (an expired certificate is a named
+# death here, never a bridge browsers refuse in silence), and
+# the pair must load together as one server context, so a
+# mismatched or unusable key fails the same way. Certificate
+# validity failures name the certificate; other generation
+# failures keep their original error. Because this runs before
+# the bind, nothing ever serves plain behind it.
+# Input: bind host, optional configured host names and certificate lifetime
+#        in days.
+# Output: (certificate file, key file, certificate digest); dies
+#         with a certificate sentinel for invalid pairs or the
+#         original generation error.
+sub _ssl_pair_or_die {
+    my ( $self, $host, $hosts, $validity_days ) = @_;
+    require IO::Socket::SSL;
+    require IO::Socket::SSL::Utils;
+    my ( $cert_file, $key_file ) =
+      ( $self->{ssl_cert_file}, $self->{ssl_key_file} );
+    die CERTIFICATE_DEATH
+      . "websocket certificate override is incomplete: ssl_cert_file and ssl_key_file must be given together, neither half is borrowed from the dashboard pair\n"
+      if defined $cert_file xor defined $key_file;
+    if ( !defined $cert_file ) {
+        require Developer::Dashboard::Web::Server;
+
+        # Background start must prepare the same dashboard pair
+        # as the foreground server. Legacy pairs inside their
+        # validity window are regenerated; expired or not-yet-
+        # valid pairs still die at the generation guard.
+        my $prepared = eval {
+            Developer::Dashboard::Web::Server::generate_self_signed_cert(
+                host          => $host,
+                hosts         => ref($hosts) eq 'ARRAY' ? $hosts : [],
+                validity_days => $validity_days,
+            );
+            1;
+        };
+        my $prepare_error = $@;
+        if ( !$prepared ) {
+            if (
+                $prepare_error =~ /\ADashboard SSL certificate [^\n]+ (?:has expired|is not yet valid); refusing to regenerate an existing pair in silence\b/
+              )
+            {
+                die CERTIFICATE_DEATH . 'websocket certificate pair is unusable: '
+                  . $prepare_error;
+            }
+            die(
+                length $prepare_error
+                  ? $prepare_error
+                  : 'The dashboard certificate pair could not be prepared'
+            );
+        }
+
+        # A missing dashboard pair is a certificate death like
+        # any other (CodeRabbit, PR 557): the lookup throws
+        # before this module can name it, and an unmarked throw
+        # read as an ordinary companion warning - the serve
+        # stood with no bridge and no retry if the file came
+        # back. Marked here, it stops the ssl serve by name.
+        my @dash = eval {
+            Developer::Dashboard::Web::Server::get_ssl_cert_paths();
+        };
+        die CERTIFICATE_DEATH . 'websocket certificate pair is unusable: '
+          . ( $@ || 'the dashboard pair does not stand' ) . "\n"
+          if @dash != 2;
+        ( $cert_file, $key_file ) = @dash;
+    }
+    my ( undef, $digest ) = _prove_ssl_pair( $cert_file, $key_file );
+    return ( $cert_file, $key_file, $digest );
+}
+
+# _prove_ssl_pair($cert_file, $key_file, $expected_digest)
+# The one proof, run at start() and again in the serving
+# setup that builds the context actually served (CodeRabbit,
+# PR 557): filenames alone carry no proof across that gap, so
+# a pair rotated, replaced or left expired between the start
+# and the setup - or between a serving failure and the
+# supervisor's recovery - was adopted on loadability alone.
+# Setup re-proves the validity window and the pair loading
+# together, and requires the certificate's digest to be the
+# one start() proved: the new pair is a restart's, as the
+# Guide says, never a silent adoption mid-serve.
+# Input: certificate file, key file, and the digest start()
+#        proved, when one stands.
+# Output: (server context, certificate digest); dies with
+#         the certificate sentinel on any unusable pair.
+sub _prove_ssl_pair {
+    my ( $cert_file, $key_file, $expected_digest ) = @_;
+    require IO::Socket::SSL;
+    require IO::Socket::SSL::Utils;
+
+    # Explicit, never transitive (Amazon Q, PR 557): the
+    # X509_free calls below are this module's own, and
+    # IO::Socket::SSL::Utils loading Net::SSLeay behind us is
+    # its implementation detail, not a promise. Required here,
+    # on the TLS road only, so a plain websocket serve still
+    # loads no SSL at all.
+    require Net::SSLeay;
+    require Digest::SHA;
+    # One snapshot per proof (CodeRabbit, PR 557): the file is
+    # read once, and that reading is what is hashed, parsed,
+    # judged for its window and loaded into the context.
+    # Reopening the path at context creation let a pair
+    # replaced between the hashing and the loading serve
+    # under the proved digest - a valid certificate B on the
+    # same key, never judged. The key still loads by path,
+    # and that window is closed by OpenSSL itself: a key that
+    # does not match the snapshot certificate fails the load
+    # (key values mismatch, probed), so only the proved
+    # pair's own key can stand in the context.
+    my $snapshot = eval {
+        open my $fh, '<', $cert_file or die "$!\n";
+        binmode $fh;
+        local $/;
+        my $content = <$fh>;
+        close $fh;
+        $content;
+    };
+    die CERTIFICATE_DEATH . "websocket certificate $cert_file is unusable: "
+      . ( $@ || 'it does not read' ) . "\n"
+      if !defined $snapshot || $snapshot eq '';
+    my $digest = Digest::SHA::sha256_hex($snapshot);
+    die CERTIFICATE_DEATH
+      . "websocket certificate $cert_file is not the pair this start proved; "
+      . "a rotated pair is a restart's\n"
+      if defined $expected_digest && $digest ne $expected_digest;
+
+    # The whole snapshot chain, leaf first, as the chain file
+    # road loaded it: an explicit pair may carry intermediates,
+    # and proving the leaf alone must not strip them.
+    my @blocks =
+      $snapshot =~ /(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)/gs;
+    my @certs;
+    my $parse_error;
+    for my $block (@blocks) {
+        my $parsed = eval { IO::Socket::SSL::Utils::PEM_string2cert($block) };
+        if ( !$parsed ) { $parse_error = $@; last; }
+        push @certs, $parsed;
+    }
+    if ( !@certs || defined $parse_error ) {
+        Net::SSLeay::X509_free($_) for @certs;
+        die CERTIFICATE_DEATH . "websocket certificate $cert_file is unusable: "
+          . ( $parse_error || 'it does not parse as a certificate' ) . "\n";
+    }
+    # CERT_asHash can truly die on a readable certificate (an
+    # unknown subjectAltName type is its own die). That death
+    # becomes a named certificate death here, with every
+    # reading freed - never a bare throw skipping the cleanup,
+    # and never silence, which would let an expired pair with
+    # a strange name slip the window guard whole.
+    my $standing = eval { IO::Socket::SSL::Utils::CERT_asHash( $certs[0] ) };
+    if ( !$standing ) {
+        my $reason = $@ || 'its standing does not read';
+        Net::SSLeay::X509_free($_) for @certs;
+        die CERTIFICATE_DEATH
+          . "websocket certificate $cert_file is unusable: $reason\n";
+    }
+    my $now      = time();
+    my $window_death =
+        defined $standing->{not_after} && $standing->{not_after} <= $now
+      ? "websocket certificate $cert_file has expired\n"
+      : defined $standing->{not_before} && $standing->{not_before} > $now
+      ? "websocket certificate $cert_file is not yet valid\n"
+      : undef;
+    if ( defined $window_death ) {
+        Net::SSLeay::X509_free($_) for @certs;
+        die CERTIFICATE_DEATH . $window_death;
+    }
+    my $context = eval {
+        IO::Socket::SSL::SSL_Context->new(
+            SSL_server   => 1,
+            SSL_cert     => \@certs,
+            SSL_key_file => $key_file,
+        );
+    };
+    if ( !$context ) {
+        my $reason =
+          $@ || IO::Socket::SSL::errstr() || 'the pair does not load';
+
+        # Our leaf reading is still ours on a failed load: a
+        # context that took it holds its own reference, and a
+        # raw X509 pointer destroys nothing when the Perl
+        # scalar goes, so leaving it leaks per failed proof.
+        # The chain is not freed here - a part-built context
+        # may already own it outright.
+        Net::SSLeay::X509_free( $certs[0] );
+        die CERTIFICATE_DEATH
+          . "websocket certificate $cert_file and its key are unusable together: "
+          . $reason . "\n";
+    }
+
+    # The context holds its own reference to the leaf and owns
+    # the chain outright (CTX_add_extra_chain_cert does not
+    # duplicate), so the leaf's reading is freed and the chain
+    # is the context's to release.
+    Net::SSLeay::X509_free( $certs[0] );
+    return ( $context, $digest );
 }
 
 # start()
@@ -122,11 +369,45 @@ sub new {
 # Output: true value.
 sub start {
     my ($self) = @_;
-    return 1 if $self->{running};
+    if ( $self->{running} ) {
+        # Issue 547 Major: a supervisor that retired for good
+        # (recovery refusing a rotated pair three times) left
+        # this object reporting running forever. Its retirement
+        # stands on the generation channel; meeting it here
+        # makes this call a restart, proving the pair now
+        # standing, rather than success with nothing serving.
+        my $retired;
+        my $which = $self->{chan_retired} ? choose(
+            { receive => $self->{chan_retired}, into => \$retired },
+            { default => 1 },
+        ) : -1;
+        return 1 if $which < 0;
+        # A retired loop may carry an unconfirmed teardown verdict even
+        # though its waitgroup is complete. Let stop() judge that generation
+        # before a new start clears its verdict channel or stop error.
+        $self->stop();
+    }
+    # A start attempt never carries a previous port: if the
+    # pre-bind proof dies, port() is undef, as documented.
+    $self->{port} = undef;
     my $config   = Developer::Dashboard::Config->for_paths( $self->{paths} );
     my $settings = $config->web_settings;
     my $host     = $settings->{host};
     my $port     = $settings->{websocket_port};
+    my @certificate_hosts = @{ $settings->{ssl_subject_alt_names} || [] };
+    my $requested_web_host = $ENV{DEVELOPER_DASHBOARD_WEB_HOST};
+    push @certificate_hosts, $requested_web_host
+      if defined $requested_web_host
+      && length $requested_web_host
+      && !grep { $_ eq $requested_web_host } @certificate_hosts;
+    # Issue 547: the pair is proven before the bind, so an
+    # unusable certificate is a failed start with no port held
+    # and nothing serving plain under an ssl construction.
+    my ( $ssl_cert_file, $ssl_key_file, $ssl_cert_digest ) =
+      $self->{ssl}
+      ? $self->_ssl_pair_or_die( $host, \@certificate_hosts,
+            $settings->{ssl_validity_days} )
+      : ( undef, undef, undef );
     $self->{host}     = $host;
     $self->{port}     = undef;
     my $started  = eval {
@@ -169,6 +450,10 @@ sub start {
             liveness_seconds => $self->{liveness_seconds},
             ready_dir     => $paths->temp_root,
             registry_file => $registry_file,
+            ssl          => $self->{ssl},
+            ssl_cert_file => $ssl_cert_file,
+            ssl_key_file  => $ssl_key_file,
+            ssl_cert_digest => $ssl_cert_digest,
         };
         require Developer::Dashboard::WebSocket::Companion;
         $self->{companion} = Developer::Dashboard::WebSocket::Companion->new;
@@ -538,6 +823,11 @@ sub _handle_send {
         return;
     }
     my $producer = $resolved;
+    if ( _no_editor_now($cfg) ) {
+        _send_refusal( $state, $client, $form,
+            "Send refused: dashboard is running in read-only no-editor mode" );
+        return;
+    }
     if ( $producer->{kind} ne 'cmd' || $producer->{internal_status} ) {
         _send_refusal( $state, $client, $form, "Send refused: '$form' takes no input" );
         return;
@@ -662,9 +952,21 @@ sub _parse_subscription {
         my ( $name, $rest ) = split /:/, $1, 2;
         return ( undef, 'Subscription refused: malformed subscription (an attach needs a name and a command)' )
           if !defined $rest;
-        my ( $command, $args ) = split /\?/, $rest, 2;
-        return ( undef, 'Subscription refused: an attach takes no arguments - it names the id and claims none' )
-          if defined $args;
+        my ( $command, $metadata ) = split /\?/, $rest, 2;
+        my $attempt_id;
+        if ( defined $metadata ) {
+            return ( undef, 'Subscription refused: an attach takes no arguments - it names the id and claims none' )
+              if $metadata !~ /\Aattach_attempt_id=([0-9]{1,20})\z/;
+            $attempt_id = $1;
+        }
+        else {
+            # Keep the original suffix form for raw clients. A bridge
+            # attaching a command whose name contains a hash uses the
+            # metadata form above so a terminal #digits stays literal.
+            $attempt_id = $1 if $command =~ s/#([0-9]{1,20})\z//;
+            return ( undef, 'Subscription refused: malformed subscription (invalid attach attempt id)' )
+              if index( $command, '#' ) >= 0;
+        }
         return ( undef, 'Subscription refused: malformed subscription (an attach needs a command)' )
           if $command eq '';
         return (
@@ -674,6 +976,7 @@ sub _parse_subscription {
                 name     => $name,
                 command  => $command,
                 args     => undef,
+                ( defined $attempt_id ? ( attempt_id => $attempt_id ) : () ),
                 identity => _cmd_identity( $name, $command, undef ),
             },
             undef
@@ -977,6 +1280,8 @@ sub _serve {
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         Time::HiRes::sleep(0.25);
     }
+    channel( send => $cfg->{chan_retired}, ['retired'] )
+      if $cfg->{chan_retired};
     waitgroup( done => $cfg->{wg} );
     return;
 }
@@ -1103,7 +1408,30 @@ sub _serve_setup {
     $cfg->{port} = $listener->sockport;
     $listener->blocking(0);
 
+    # Issue 547: the one TLS context every accept reuses, built
+    # here, inside the serving routine's own interpreter, from
+    # the pair start() proved before the bind. Never in start():
+    # a Net::SSLeay context is a raw pointer, and no raw pointer
+    # crosses the clone into this routine. Never per accept
+    # either: the pair is proven at start and again here, and
+    # no accept reads it from disk, so a pair deleted or
+    # rotated after the start changes
+    # nothing for the connections this listener serves - the
+    # new pair is a restart's, proven at that start as this one
+    # was. A pair that will not load here (deleted between the
+    # proof and this setup is the shape) is a setup failure
+    # naming the certificate, never a listener that closes
+    # every client in silence.
+    my $ssl_context;
+    if ( $cfg->{ssl} ) {
+        ( $ssl_context ) = _prove_ssl_pair(
+            $cfg->{ssl_cert_file}, $cfg->{ssl_key_file}, $cfg->{ssl_cert_digest} );
+    }
+
     return {
+        ssl_context => $ssl_context,
+        tls_failures => 0,        # failed TLS upgrades and handshakes, counted
+        handshake_refusals => 0,  # connections past the handshake cap, counted
         listener  => $listener,
         clients   => {},    # fd => client record
         producers => {},    # identity => producer record
@@ -1162,7 +1490,10 @@ sub _serve_loop {
             my $client = $state->{clients}{$fd} or next;
             _guard( 'flush', sub { _flush_client( $state, $client ) } );
         }
+        _guard( 'tls handshake', sub { _advance_tls_clients( $cfg, $state ) } );
+        _guard( 'tls pending', sub { _read_tls_pending( $cfg, $state, $collectors, $sessions, $dispatcher ) } );
         _guard( 'flush pending', sub { _flush_pending($state) } );
+        _guard( 'session sweep', sub { _sweep_session_bound( $cfg, $state ) } );
         _guard( 'producer tick', sub { _tick_producers( $cfg, $state, $collectors ) } );
         _guard( 'idle reap',     sub { _reap_idle( $cfg, $state ) } );
         _guard( 'handshake reap', sub { _reap_handshakes( $cfg, $state ) } );
@@ -1207,8 +1538,10 @@ sub _serve_loop {
         _close_producer_files($producer);
     }
     for my $client ( values %{ $state->{clients} } ) {
-        close $client->{sock};
+        _close_client_socket( $client->{sock} );
     }
+    $state->{clients}     = {};
+    $state->{ssl_context} = undef;
     close $listener;
 
     # Issue 479: an empty registry is a stopped claim. Where
@@ -1321,39 +1654,87 @@ sub _select_ready {
 # in the handshake state.
 # Input: configuration and serving state.
 # Output: nothing.
+# _note_counted($state, $key, $what)
+# Issue 547: counts one refused or failed connection event in
+# the serving state and logs it with its running count - the
+# first, and every 64th after it, so a run of plain clients
+# against the TLS listener, or of connections past the
+# handshake cap, is on the record without the log carrying a
+# line per connection. Nothing here closes in silence.
+# Input: serving state, the counter's key and what happened.
+# Output: nothing.
+sub _note_counted {
+    my ( $state, $key, $what ) = @_;
+    my $count = ++$state->{$key};
+    warn "websocket serving: $what (count $count)\n"
+      if $count == 1 || $count % 64 == 0;
+    return;
+}
+
 sub _accept_clients {
     my ( $cfg, $state ) = @_;
-    # The handshake phase is bounded by MAX_CLIENTS like the
-    # open phase (issue 549 security scan): a socket that never
-    # speaks stands until the reap, so an uncapped accept is an
-    # uncapped descriptor table. Counted before the loop and
-    # carried through it, so a bulk backlog cannot jump the
-    # cap in one call; connections past it are accepted and
-    # closed, never left pending to spin the listener.
-    my $handshaking = grep { ( $_->{phase} // '' ) eq 'handshake' }
-      values %{ $state->{clients} };
+    # The existing plain-WebSocket cap remains MAX_CLIENTS.
+    # TLS also counts its in-progress TLS phase against
+    # MAX_HANDSHAKE_CLIENTS, apart from open clients. Count
+    # before the loop and carry it through the backlog so a
+    # bulk accept cannot jump either cap in one call.
+    my $handshaking = grep {
+        ( $_->{phase} // '' ) eq 'handshake'
+          || ( $cfg->{ssl} && ( $_->{phase} // '' ) eq 'tls' )
+    } values %{ $state->{clients} };
+    my $handshake_limit = $cfg->{ssl} ? MAX_HANDSHAKE_CLIENTS : MAX_CLIENTS;
     while ( my $sock = $state->{listener}->accept ) {
-        if ( $handshaking >= MAX_CLIENTS ) {
+        if ( $handshaking >= $handshake_limit ) {
             close $sock;
+            _note_counted( $state, 'handshake_refusals',
+                'a connection was refused at accept: the handshake cap of '
+                  . $handshake_limit . ' stands full' )
+              if $cfg->{ssl};
             next;
         }
         $handshaking++;
         $sock->blocking(0);
         my $peer = $sock->peerhost;
         my $fd   = fileno $sock;
+        my $phase = 'handshake';
+        if ( $cfg->{ssl} ) {
+            # Issue 547: the accepted socket is upgraded in
+            # place, handshake not started - the loop drives
+            # it a slice at a time (see _advance_tls_clients),
+            # so a plain client held open, or one that stalls
+            # mid-ClientHello, wedges no other connection.
+            require IO::Socket::SSL;
+            # The setup's one context, reused: no certificate
+            # or key is read from disk here.
+            my $upgraded = IO::Socket::SSL->start_SSL(
+                $sock,
+                SSL_server         => 1,
+                SSL_reuse_ctx      => $state->{ssl_context},
+                SSL_startHandshake => 0,
+            );
+            if ( !$upgraded ) {
+                close $sock;
+                _note_counted( $state, 'tls_failures',
+                    'a TLS upgrade failed at accept and the connection was closed: '
+                      . ( IO::Socket::SSL::errstr() || 'no reason given' ) );
+                next;
+            }
+            $phase = 'tls';
+        }
         $state->{clients}{$fd} = {
             sock        => $sock,
             fd          => $fd,
-            phase       => 'handshake',
-            accepted_at => time(),
+            phase       => $phase,
+            accepted_at => _monotonic_now(),
             in          => '',
             out         => '',
             cookie      => undef,
             peer        => $peer,
             # The one peer decision for this connection, taken at
             # accept time from the kernel-supplied address through
-            # Auth's IP semantics: the command-subscription gate
-            # consults it, and send inherits its standing from the
+            # Auth's IP semantics, never the bind host: the
+            # subscription gate consults it for every kind, and
+            # send inherits its standing from the
             # subscription the decision admitted. An address that
             # could not be obtained is not loopback (fail closed).
             peer_is_loopback => $state->{auth}->ip_is_loopback($peer) ? 1 : 0,
@@ -1361,13 +1742,81 @@ sub _accept_clients {
             frag_data   => '',
             subs        => {},
             ended_subs  => {},
-            last_sent_at => time(),
+            last_sent_at => _monotonic_now(),
             # Issue 549: the last-received clock, stamped at
             # accept and on every frame, pong included.
-            last_received_at => Time::HiRes::time(),
+            last_received_at => _monotonic_now(),
             last_ping_at     => undef,
             liveness_seq     => 0,
         };
+    }
+    return;
+}
+
+# _advance_tls_clients($cfg, $state)
+# Issue 547: drives every connection still in its TLS
+# handshake one non-blocking step. A handshake that completes
+# joins the ordinary websocket handshake phase on the same
+# socket; one that wants more bytes in either direction stands
+# for the next slice, bounded by the same handshake reap as a
+# stalled upgrade; one that fails - a plain client against
+# the TLS listener is the staged case - is dropped on the
+# usual path without taking the loop, or any other client,
+# down with it.
+# Input: configuration and serving state.
+# Output: nothing.
+sub _advance_tls_clients {
+    my ( $cfg, $state ) = @_;
+    return if !$cfg->{ssl};
+    my @clients = grep { $_->{phase} eq 'tls' } values %{ $state->{clients} };
+    for my $client (@clients) {
+        my $done = $client->{sock}->accept_SSL;
+        if ($done) {
+            $client->{phase} = 'handshake';
+            next;
+        }
+        my $want = $IO::Socket::SSL::SSL_ERROR;
+        my $wants_read  = defined $want && $want == IO::Socket::SSL::SSL_WANT_READ();
+        my $wants_write = defined $want && $want == IO::Socket::SSL::SSL_WANT_WRITE();
+        next if $wants_read || $wants_write;
+        _note_counted( $state, 'tls_failures',
+            'a TLS handshake failed and the connection was dropped: '
+              . ( defined $want && $want ne '' ? $want : 'no reason given' ) );
+        _drop_client( $cfg, $state, $client );
+    }
+    return;
+}
+
+# _read_tls_pending($cfg, $state, $collectors, $sessions, $dispatcher)
+# Issue 547: decrypted bytes can stand in a TLS socket's own
+# buffer while its descriptor reads quiet, so select alone
+# would leave a whole frame waiting for traffic that may
+# never come. Every established TLS client holding pending
+# bytes is read once a slice on the ordinary read path.
+# The filter is every phase past 'tls', deliberately, not
+# 'open' alone (Q review asked): in an ssl server a
+# 'handshake' client has completed its TLS handshake on the
+# same upgraded socket - _advance_tls_clients moves it there
+# - and its websocket upgrade request can stand whole in the
+# TLS record buffer, sent in the same flight, while the
+# descriptor reads quiet. Draining only 'open' clients would
+# leave that upgrade waiting for traffic that may never come,
+# until the handshake reap drops a client that did
+# everything right. There is no plain socket in an ssl
+# server's client table to mask: every accept is upgraded
+# before it is recorded, or dropped.
+# Input: configuration, serving state and the worker-side
+#        helpers the read path carries.
+# Output: nothing.
+sub _read_tls_pending {
+    my ( $cfg, $state, $collectors, $sessions, $dispatcher ) = @_;
+    return if !$cfg->{ssl};
+    my @clients = grep { $_->{phase} ne 'tls' } values %{ $state->{clients} };
+    for my $client (@clients) {
+        next if !$state->{clients}{ $client->{fd} };
+        my $sock = $client->{sock};
+        next if !( $sock->can('pending') && $sock->pending );
+        _read_client( $cfg, $state, $sock, $collectors, $sessions, $dispatcher );
     }
     return;
 }
@@ -1384,9 +1833,22 @@ sub _read_client {
     my $fd     = fileno $sock;
     return if !defined $fd;
     my $client = $state->{clients}{$fd} or return;
+    # A connection still in its TLS handshake is the TLS
+    # step's to drive; its bytes are not websocket bytes yet.
+    return if $client->{phase} eq 'tls';
     my $chunk  = '';
     my $n      = sysread( $sock, $chunk, 16_384 );
-    if ( !defined $n || $n == 0 ) {
+    if ( !defined $n ) {
+        # A would-block read is transient, never a death: a
+        # TLS socket can read quiet at the record layer while
+        # its descriptor stood readable, and dropping it
+        # there would kill live connections at random.
+        my $errno = $! + 0;
+        return if $errno == Errno::EAGAIN() || $errno == Errno::EWOULDBLOCK();
+        _drop_client( $cfg, $state, $client );
+        return;
+    }
+    if ( $n == 0 ) {
         _drop_client( $cfg, $state, $client );
         return;
     }
@@ -1418,11 +1880,13 @@ sub _read_client {
 # is not same-origin-bound: the Host must be a trusted local alias
 # through Auth's semantics, and a cross-site Origin (or Referer,
 # its legacy fallback) is refused - both with a named 403 refusal,
-# never a silent drop. Requests carrying neither Origin nor Referer
+# flushed once before the close, so a peer not reading may never
+# see it. Requests carrying neither Origin nor Referer
 # are non-browser clients and pass the source check, mirroring the
 # web layer. The session cookie is remembered for the subscription
-# gate. A client that takes the open count past MAX_CLIENTS is
-# dropped on the usual drop path after its 101 is flushed.
+# gate. A handshake is refused before its 101 when MAX_CLIENTS open
+# clients already stand, so the browser sees the failed connection
+# and can keep its reconnect backoff active.
 # Input: configuration, serving state and the client record (its
 #        in-buffer holds the request head; any bytes past the head
 #        stay buffered as frame bytes).
@@ -1445,7 +1909,7 @@ sub _answer_handshake {
         $client->{out} .= "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
         _flush_client( $state, $client );
         my $fd = $client->{fd};
-        close $client->{sock};
+        _close_client_socket( $client->{sock} );
         delete $state->{clients}{$fd} if defined $fd;
         return;
     }
@@ -1466,6 +1930,19 @@ sub _answer_handshake {
         _refuse_handshake( $state, $client, "cross-site $source_kind" );
         return;
     }
+    my $open = grep { $_->{phase} eq 'open' } values %{ $state->{clients} };
+    if ( $open >= MAX_CLIENTS ) {
+        _note_counted( $state, 'handshake_refusals',
+            'a connection was refused at handshake: the open-client cap of '
+              . MAX_CLIENTS . ' stands full' );
+        $client->{out} .=
+            "HTTP/1.1 503 Service Unavailable\r\n"
+          . "Content-Length: 0\r\n"
+          . "Connection: close\r\n\r\n";
+        _flush_client( $state, $client );
+        _drop_client( $state->{cfg} || {}, $state, $client );
+        return;
+    }
     my $accept = encode_base64( sha1( $key . WS_GUID ), '' );
     $client->{out} .=
         "HTTP/1.1 101 Switching Protocols\r\n"
@@ -1473,17 +1950,15 @@ sub _answer_handshake {
       . "Connection: Upgrade\r\n"
       . "Sec-WebSocket-Accept: $accept\r\n\r\n";
     $client->{phase} = 'open';
-    $client->{last_received_at} = Time::HiRes::time();
+    $client->{last_received_at} = _monotonic_now();
     _flush_client( $state, $client );
-    my $open = grep { $_->{phase} eq 'open' } values %{ $state->{clients} };
-    _drop_client( $cfg, $state, $client ) if $open > MAX_CLIENTS;
     return;
 }
 
 # _refuse_handshake($state, $client, $cause)
 # Answers a handshake with a named 403 refusal and closes the
-# connection: the refusal always names its cause, never a silent
-# drop.
+# connection: the refusal names its cause and is flushed once
+# before the close, so a peer not reading may never see it.
 # Input: serving state, the client record, and the cause text.
 # Output: nothing.
 sub _refuse_handshake {
@@ -1497,7 +1972,7 @@ sub _refuse_handshake {
       . $body;
     _flush_client( $state, $client );
     my $fd = $client->{fd};
-    close $client->{sock};
+    _close_client_socket( $client->{sock} );
     delete $state->{clients}{$fd} if defined $fd;
     return;
 }
@@ -1627,11 +2102,59 @@ sub _consume_frames {
             return;
         }
         substr( $client->{in}, 0, $consumed ) = '';
-        $client->{last_received_at} = Time::HiRes::time();
+        $client->{last_received_at} = _monotonic_now();
         if ( $opcode == 8 ) {     # close
-            _queue_frame( $client, 8, '' );
+            if ( $client->{overflow} ) {
+                _begin_draining_close(
+                    $state, $client, 4002, 'd2-overflow',
+                    ( $state->{cfg} || {} )->{liveness_seconds},
+                    _monotonic_now(), 1 );
+                _flush_client( $state, $client );
+                return;
+            }
+            if ( length($payload) == 1 ) {
+                _begin_draining_close(
+                    $state, $client, 1002, '',
+                    ( $state->{cfg} || {} )->{liveness_seconds},
+                    _monotonic_now() );
+                _flush_client( $state, $client );
+                return;
+            }
+            my $code = length($payload) >= 2
+              ? unpack( 'n', substr( $payload, 0, 2 ) )
+              : undef;
+            my $reason = defined $code ? substr( $payload, 2 ) : $payload;
+            if ( defined $code
+                && !( ( $code >= 1000 && $code <= 1014
+                        && $code != 1004 && $code != 1005 && $code != 1006 )
+                    || ( $code >= 3000 && $code <= 4999 ) ) ) {
+                _begin_draining_close(
+                    $state, $client, 1002, '',
+                    ( $state->{cfg} || {} )->{liveness_seconds},
+                    _monotonic_now() );
+                _flush_client( $state, $client );
+                return;
+            }
+            if ( length $reason ) {
+                my $checked_reason = $reason;
+                my $valid_reason = eval {
+                    Encode::decode( 'UTF-8', $checked_reason, Encode::FB_CROAK() );
+                    1;
+                };
+                if ( !$valid_reason ) {
+                    _begin_draining_close(
+                        $state, $client, 1007, '',
+                        ( $state->{cfg} || {} )->{liveness_seconds},
+                        _monotonic_now() );
+                    _flush_client( $state, $client );
+                    return;
+                }
+            }
+            _begin_draining_close(
+                $state, $client, $code, $reason,
+                ( $state->{cfg} || {} )->{liveness_seconds},
+                _monotonic_now() );
             _flush_client( $state, $client );
-            _drop_client( $cfg, $state, $client );
             return;
         }
         if ( $opcode == 9 ) {     # ping
@@ -1663,9 +2186,19 @@ sub _consume_frames {
             next if defined $kind && $kind == 2;
             my $text = eval { Encode::decode( 'UTF-8', $message, Encode::FB_CROAK() ) };
             if ( !defined $text ) {
-                _queue_frame( $client, 8, pack( 'n', 1007 ) );
+                # Once output overflow is latched, queued output
+                # has already been refused and its loss is the
+                # terminal condition. Do not let a later invalid
+                # text frame in this read downgrade that signal to
+                # 1007; retain 1007 when no output was lost.
+                my $overflow = $client->{overflow} ? 1 : 0;
+                _begin_draining_close(
+                    $state, $client,
+                    $overflow ? 4002 : 1007,
+                    $overflow ? 'd2-overflow' : '',
+                    ( $state->{cfg} || {} )->{liveness_seconds},
+                    _monotonic_now(), $overflow );
                 _flush_client( $state, $client );
-                _drop_client( $cfg, $state, $client );
                 return;
             }
             _route_subscription( $cfg, $state, $client, $text, $collectors, $sessions, $dispatcher );
@@ -1799,7 +2332,7 @@ sub _queue_frame {
 # Output: nothing.
 sub _queue_text {
     my ( $client, $text ) = @_;
-    $client->{last_sent_at} = time();
+    $client->{last_sent_at} = _monotonic_now();
     # The envelope arrives as JSON bytes already; a bare
     # character string (a protocol error naming a non-ASCII
     # token) is encoded once, here at the wire.
@@ -1816,17 +2349,35 @@ sub _queue_text {
 # client routes on the identity alone. Issue 389: the envelope
 # also carries a structural kind, set at every emission site -
 # "output" for a producer's own output, "refusal" (with a
-# refusal_kind of "subscription" or "send") for a refusal, and
+# refusal_kind of "subscription", "send" or "session_revoked")
+# for a refusal, and
 # "closing" for the frame that ends a run - so a client tells
 # protocol signals from output by the field, never by the
-# payload text. Extra fields arrive as key/value pairs and are
-# merged into the envelope.
+# payload text. Producer frames carry a server run_id so a
+# delayed frame from an earlier run cannot confirm a later
+# declaration of the same spelling. Extra fields arrive as
+# key/value pairs and are merged into the envelope.
 # Input: subscription string form, the payload value, and any
 #        extra envelope fields.
 # Output: the envelope as JSON text.
 sub _envelope {
     my ( $identity, $payload, %extra ) = @_;
     return json_encode( { identity => $identity, payload => $payload, %extra } );
+}
+
+# _producer_run_id($cfg)
+# Builds a producer run id that stays unique across server starts.
+# Input: serving configuration with optional server_id and
+#        server_generation fields.
+# Output: a text id containing the process nonce, server identity,
+#         generation, worker process id, and local producer sequence.
+sub _producer_run_id {
+    my ($cfg) = @_;
+    my $server_id = defined $cfg->{server_id} ? $cfg->{server_id} : 'server';
+    my $generation = defined $cfg->{server_generation}
+      ? $cfg->{server_generation} : 0;
+    return join '-', $WEBSOCKET_PROCESS_NONCE, $server_id,
+      $generation, $$, ++$NEXT_PRODUCER_RUN_ID;
 }
 
 # _queue_envelope($client, $identity, $payload, %extra)
@@ -1848,9 +2399,9 @@ sub _queue_envelope {
 # Input: client record, subscription string form, refusal text.
 # Output: nothing.
 sub _queue_subscription_refusal {
-    my ( $client, $identity, $message ) = @_;
+    my ( $client, $identity, $message, %extra ) = @_;
     _queue_bounded_refusal( $client, $identity, $message,
-        kind => 'refusal', refusal_kind => 'subscription' );
+        kind => 'refusal', refusal_kind => 'subscription', %extra );
     return;
 }
 
@@ -1886,12 +2437,14 @@ sub _queue_bounded_refusal {
     return;
 }
 
-# _begin_draining_close($state, $client, $code, $reason, $bound, $now)
-# The one loud bounded close (issue 549), shared by the liveness
-# eviction (4001) and the output overflow (4002) so the two can
-# never drift apart. A plain socket close reads to the page as an
-# ordinary network drop, and its replay would restart short-form
-# commands that finished meanwhile, so the application code is
+# _begin_draining_close($state, $client, $code, $reason, $bound, $now, $server_priority)
+# The one bounded close transition (issue 549), used for peer
+# closes and for server liveness eviction (4001) and output
+# overflow (4002), so all three drain through the same frame path.
+# Only the server-owned cases may request priority; a peer's echoed
+# 4001 or 4002 status never grants it. A plain socket close reads to
+# the page as an ordinary network drop, and its replay would restart
+# short-form commands that finished meanwhile, so the server code is
 # what ends those entries. The frame drains, it is not discarded:
 # the client can stand here with a backlog pending, the kernel
 # may end mid-frame, and one flush then a drop would lose the
@@ -1906,35 +2459,52 @@ sub _queue_bounded_refusal {
 # is not positive (liveness disabled) takes the production 45
 # seconds: disabling liveness must not silence the overflow
 # close, and the drain stays bounded either way.
-# Input: serving state, client record, close code and reason,
-#        drain bound in seconds, and the current HiRes time.
+# Input: serving state, client record, a close code and reason (or
+#        undef code and the raw close payload), drain bound in seconds,
+#        current monotonic time, and a boolean that only server-owned
+#        eviction or overflow closes may set to claim priority.
 # Output: nothing.
 sub _begin_draining_close {
-    my ( $state, $client, $code, $reason, $bound, $now ) = @_;
+    my ( $state, $client, $code, $reason, $bound, $now, $server_priority ) = @_;
+    $server_priority = $server_priority ? 1 : 0;
     $bound = 45 if !defined $bound || $bound <= 0;
     # The draining phase is bounded by MAX_CLIENTS (issue 549
     # security scan), here at the one transition both loud
     # closes share, so neither the eviction nor the overflow
     # road can accumulate transports and retained backlogs past
-    # it by repeated cycles. Past the cap the oldest draining
-    # transport - the earliest deadline, the one that has had
-    # longest to deliver its close - is dropped for the new
-    # one, rather than a total cap that would block legitimate
-    # new clients behind peers that never read.
+    # it by repeated cycles. Server eviction and overflow closes
+    # take priority over ordinary peer closes: a normal close cannot
+    # evict a pending 4001 or 4002. At a mixed cap, any arrival evicts
+    # the oldest ordinary drain first. A server-priority close at an
+    # all-priority cap evicts the oldest priority drain; an ordinary
+    # close at that cap is dropped immediately.
     my @draining = grep { ( $_->{phase} // '' ) eq 'draining' }
       values %{ $state->{clients} };
     while ( @draining >= MAX_CLIENTS ) {
+        my @ordinary = grep { !$_->{drain_loud} } @draining;
+        if ( !$server_priority && !@ordinary ) {
+            _drop_client( $state->{cfg} || {}, $state, $client );
+            return;
+        }
         my ($oldest) = sort {
             ( $a->{drain_deadline} // 0 ) <=> ( $b->{drain_deadline} // 0 )
-        } @draining;
+        } ( @ordinary ? @ordinary : @draining );
         _drop_client( $state->{cfg} || {}, $state, $oldest );
         @draining = grep { $_ != $oldest } @draining;
     }
-    $client->{out} .= _frame_bytes( 8, pack( 'n', $code ) . $reason );
+    my $payload = defined $code ? pack( 'n', $code ) . ( $reason // '' ) : ( $reason // '' );
+    $client->{out} .= _frame_bytes( 8, $payload );
     $client->{overflow}       = 0;
     $client->{phase}          = 'draining';
+    $client->{drain_loud}     = $server_priority;
     $client->{drain_deadline} = $now + $bound;
     $client->{in}             = '';
+    # A draining connection only needs its pending output. An
+    # unfinished fragmented message can hold up to the whole
+    # 4 MiB inbound cap, so release its payload and opcode at
+    # the transition while the close reply drains.
+    $client->{frag_opcode}    = undef;
+    $client->{frag_data}      = '';
     _leave_subscriptions( $state, $client );
     return;
 }
@@ -1957,6 +2527,7 @@ sub _begin_draining_close {
 # Output: nothing.
 sub _flush_client {
     my ( $state, $client ) = @_;
+    return if !$state->{clients}{ $client->{fd} };
     if ( $client->{overflow} ) {
         # Only a client still standing can drain; one already
         # dropped has no transport left to be loud on.
@@ -1964,7 +2535,7 @@ sub _flush_client {
         _begin_draining_close(
             $state, $client, 4002, 'd2-overflow',
             ( $state->{cfg} || {} )->{liveness_seconds},
-            Time::HiRes::time() );
+            _monotonic_now(), 1 );
         # Fall through: this slice already tries the drain.
     }
     if ( !length $client->{out} ) {
@@ -2039,7 +2610,7 @@ sub _tick_liveness {
     my $bound = $cfg->{liveness_seconds};
     $bound = 45 if !defined $bound;
     my $beat = $bound / 3;
-    my $now  = Time::HiRes::time();
+    my $now  = _monotonic_now();
     my @clients = values %{ $state->{clients} };
     for my $client (@clients) {
         next if !$state->{clients}{ $client->{fd} };
@@ -2055,6 +2626,7 @@ sub _tick_liveness {
         }
         next if $client->{phase} ne 'open';
         my $received = $client->{last_received_at};
+        my $application_beat = $beat > 15 ? 15 : $beat;
         if ( $bound > 0 && defined $received && $now - $received >= $bound ) {
             # The eviction is distinguishable on the wire
             # (issue 549): application code 4001 with reason
@@ -2063,27 +2635,207 @@ sub _tick_liveness {
             # pending, and the close must drain behind it, not
             # be lost with it.
             _begin_draining_close( $state, $client, 4001,
-                'd2-liveness', $bound, $now );
+                'd2-liveness', $bound, $now, 1 );
             _flush_client( $state, $client );
             next;
         }
-        if ( $beat > 0
+        if ( $application_beat > 0
             && defined $received
-            && $now - $received >= $beat
-            && ( !defined $client->{last_ping_at} || $now - $client->{last_ping_at} >= $beat ) )
+            && $now - $received >= $application_beat
+            && ( !defined $client->{last_ping_at} || $now - $client->{last_ping_at} >= $application_beat ) )
         {
             $client->{last_ping_at} = $now;
             _queue_frame( $client, 9, '' );
             _flush_client( $state, $client );
             next if !$state->{clients}{ $client->{fd} };
+            next if ( $client->{phase} // '' ) eq 'draining';
         }
-        next if $beat <= 0 || time() - ( $client->{last_sent_at} // time() ) < $beat;
+        next if $application_beat <= 0
+          || $now - ( $client->{last_sent_at} // $now ) < $application_beat;
         _queue_envelope( $client, 'ws:liveness',
             { seq => ++$client->{liveness_seq} } );
         _flush_client( $state, $client );
     }
     return;
 }
+
+# _session_for_client($sessions, $client)
+# Reads the session identified by one client's cookie, making storage
+# exceptions visible and returning no session so admission and rechecks
+# both fail closed.
+# Input: session store and client record.
+# Output: session hash reference or undef.
+sub _session_for_client {
+    my ( $sessions, $client ) = @_;
+    my $session = eval {
+        $sessions->from_cookie( $client->{cookie},
+            remote_addr => $client->{peer} );
+    };
+    if ($@) {
+        my $error = $@;
+        $error =~ s/[\r\n]+/ /g;
+        warn "WebSocket session lookup failed; refusing the affected connection: $error\n";
+        return;
+    }
+    return $session;
+}
+
+# _client_session_stands($state, $client)
+# Rejudges one session-bound connection through the shared cookie lookup
+# and account epoch check. A malformed stored expiry is a visible closed
+# result instead of an exception that escapes the socket loop.
+# Input: serving state and client record.
+# Output: boolean.
+sub _client_session_stands {
+    my ( $state, $client ) = @_;
+    my $session = _session_for_client( $state->{sessions}, $client );
+    return 0 if !$session;
+    return $state->{auth}->session_stands($session) ? 1 : 0;
+}
+
+# _drop_revoked_client($cfg, $state, $client)
+# Ends one session-bound connection whose login no longer stands, named in
+# the vocabulary the wire already has (issue 573): one refusal envelope with
+# refusal_kind "session_revoked" under an identity the connection held.
+# It removes the client from every producer immediately, then drains the
+# refusal through the bounded transport path. EAGAIN and partial writes keep
+# remaining bytes for later slices; the deadline drops a peer that never
+# reads. An already-draining client keeps its queued close frame and
+# priority; revocation shortens that existing deadline without restarting it
+# or appending a second refusal after the close. Where delivered, the bridge
+# takes the ordinary subscription-refusal
+# road. No command output is queued after the refusal.
+# Input: configuration, serving state, client record, and an optional remaining
+#        budget in seconds or absolute monotonic deadline.
+# Output: nothing.
+sub _drop_revoked_client {
+    my ( $cfg, $state, $client, $remaining_bound ) = @_;
+    if ( ( $client->{phase} // '' ) eq 'draining' ) {
+        # Preserve the close already queued by the earlier drain. It may
+        # carry a priority overflow or liveness status; replacing or
+        # discarding it here would turn a classified close into a bare
+        # disconnect. Revocation only shortens its deadline, never extends
+        # an earlier close budget or restarts the queued frame.
+        my $now = _monotonic_now();
+        my $remaining_drain = ref($remaining_bound) eq 'HASH'
+          ? $remaining_bound->{deadline} - $now
+          : $remaining_bound;
+        my $drain_bound = defined $remaining_drain ? $remaining_drain : 9;
+        $drain_bound = 0 if $drain_bound < 0;
+        my $liveness_bound = ( $state->{cfg} || {} )->{liveness_seconds};
+        $drain_bound = $liveness_bound
+          if defined $liveness_bound && $liveness_bound > 0 && $liveness_bound < $drain_bound;
+        my $revocation_deadline = $now + $drain_bound;
+        if ( $drain_bound <= 0
+            || ( defined $client->{drain_deadline} && $client->{drain_deadline} <= $now ) ) {
+            _drop_client( $cfg, $state, $client );
+            return;
+        }
+        $client->{drain_deadline} = $revocation_deadline
+          if !defined $client->{drain_deadline}
+          || $revocation_deadline < $client->{drain_deadline};
+        return;
+    }
+    my ($held) = sort keys %{ $client->{subs} };
+    my $identity = $held // $client->{session_bound_identity};
+    if ( defined $held && $state->{producers}{$held} ) {
+        $identity = _envelope_form( $state->{producers}{$held} );
+    }
+    if ( defined $identity && $identity ne '' ) {
+        _queue_envelope( $client, $identity,
+            'Session revoked: the helper login is no longer valid - this connection is closed',
+            kind => 'refusal', refusal_kind => 'session_revoked' );
+    }
+    # The session sweep supplies the remaining budget after accounting for
+    # its actual delay. A direct send check uses the full 9-second drain
+    # budget because it detects revocation synchronously. A shorter configured
+    # liveness interval still wins; it never expands the security deadline.
+    my $now = _monotonic_now();
+    my $remaining_drain = ref($remaining_bound) eq 'HASH'
+      ? $remaining_bound->{deadline} - $now
+      : $remaining_bound;
+    my $drain_bound = defined $remaining_drain ? $remaining_drain : 9;
+    if ( $drain_bound <= 0 ) {
+        # The absolute sweep deadline has elapsed. Queue the close behind
+        # the refusal and make one final nonblocking write attempt, without
+        # retaining the transport beyond its security bound.
+        _begin_draining_close( $state, $client, undef, '', 0.001, $now, 0 );
+        _flush_client( $state, $client );
+        _drop_client( $cfg, $state, $client );
+        return;
+    }
+    my $liveness_bound = ( $state->{cfg} || {} )->{liveness_seconds};
+    $drain_bound = $liveness_bound
+      if defined $liveness_bound && $liveness_bound > 0 && $liveness_bound < $drain_bound;
+    my ( $close_code, $close_reason, $server_priority ) = ( undef, '', 0 );
+    if ( $client->{overflow} ) {
+        ( $close_code, $close_reason, $server_priority ) = ( 4002, 'd2-overflow', 1 );
+    }
+    _begin_draining_close( $state, $client, $close_code, $close_reason,
+        $drain_bound, $now, $server_priority );
+    _flush_client( $state, $client );
+    return;
+}
+
+# _sweep_session_bound($cfg, $state)
+# The bounded revocation sweep (issue 573), about once a second inside the
+# serving loop and before the producer tick, so a connection admitted once
+# keeps neither output nor send past rotation, removal, logout, revoke or
+# expiry, well inside the pinned 10-second bound. Session-bound clients
+# only: a loopback-exempt connection, and one no subscription has
+# admitted yet, is never swept, and the
+# judgement is per client, so another user, and a second session of the
+# same user, stream on untouched.
+# Input: configuration and serving state.
+# Output: nothing.
+sub _sweep_session_bound {
+    my ( $cfg, $state ) = @_;
+    my $now = _monotonic_now();
+    my $previous_sweep = $state->{session_sweep_at} // 0;
+    return if $now - $previous_sweep < 1;
+    $state->{session_sweep_at} = $now;
+    my $revocation_deadline = $previous_sweep > 0 ? $previous_sweep + 10 : $now + 10;
+    # A snapshot list, never the hash itself: dropping a client deletes
+    # its entry, and mutating a hash while iterating it can skip or
+    # revisit entries - a revoked connection left standing by the sweep
+    # that exists to end it.
+    my @clients = values %{ $state->{clients} };
+    for my $client (@clients) {
+        next if !$client->{session_bound};
+        next if _client_session_stands( $state, $client );
+        _drop_revoked_client( $cfg, $state, $client, { deadline => $revocation_deadline } );
+    }
+    return;
+}
+# _close_client_socket($sock)
+# Closes one client socket for certain. A plain close on a
+# non-blocking IO::Socket::SSL socket is not a close: its
+# fast shutdown answers "try again" when the TLS shutdown
+# would block (WANT_READ or WANT_WRITE), and close() returns
+# without closing the underlying socket, leaving the
+# descriptor and the TLS object standing into interpreter
+# teardown - on Windows that teardown is where a serving
+# routine can wedge the whole process exit (proof 1014:
+# every t/1174 cell passed, then no exit for three minutes).
+# The socket is shut down at the transport first, then the
+# TLS layer is closed with no shutdown negotiation, so the
+# descriptor is released in this slice, every time. The
+# standing shutdown never sent a websocket close frame
+# either, so no peer-visible contract changes.
+# Input: the client socket.
+# Output: nothing.
+sub _close_client_socket {
+    my ($sock) = @_;
+    return if !$sock;
+    if ( $sock->isa('IO::Socket::SSL') ) {
+        eval { shutdown( $sock, 2 ) };
+        eval { $sock->close( SSL_no_shutdown => 1 ) };
+        return;
+    }
+    close $sock;
+    return;
+}
+
 
 # _drop_client($cfg, $state, $client)
 # Removes one client everywhere: from every producer it subscribed
@@ -2100,7 +2852,7 @@ sub _drop_client {
     return if !defined $fd || !$state->{clients}{$fd};
     delete $state->{clients}{$fd};
     _leave_subscriptions( $state, $client );
-    close $client->{sock};
+    _close_client_socket( $client->{sock} );
     return;
 }
 
@@ -2148,17 +2900,27 @@ sub _leave_subscriptions {
 # malformed subscription, a failed security gate, an unknown
 # collector or an unknown command; otherwise the client joins the
 # identity's producer (created on first subscription). The security
-# gate: it is entered for a command subscription on every bind and
-# for every subscription under a 0.0.0.0 bind, and inside it a
-# loopback peer is exempt for every kind (the exemption follows
-# the peer, decided once at accept time), while a non-loopback
-# peer must present the helper-login session; a non-command
-# subscription on a loopback bind never enters the gate at all.
+# gate (issue 573, cell 85): the peer decides, never the bind host
+# and never the kind. A loopback peer is exempt for every kind on
+# every bind (the exemption follows the peer, decided once at
+# accept time from the kernel-supplied address), and a
+# non-loopback peer must present the helper-login session for
+# every subscription on every bind - a specific LAN address, a
+# 0.0.0.0 wide bind and any other spelling alike, collector and
+# all-collectors streams included, so revocation can cut every
+# stream a non-loopback peer holds.
 # Input: configuration, serving state, client record, the raw
 #        subscription string, and the worker-side helpers.
 # Output: nothing.
 sub _route_subscription {
     my ( $cfg, $state, $client, $raw, $collectors, $sessions, $dispatcher ) = @_;
+    my $declaration_id;
+    # The bridge marks only a redeclaration whose producer identity
+    # must be correlated with its acceptance. Strip this control prefix
+    # before parsing the unchanged subscription identity and arguments.
+    if ( defined $raw && $raw =~ s/\Ad2-declare ([0-9]{1,20}) // ) {
+        $declaration_id = $1;
+    }
     # The send verb (item 85): a text frame "send " plus the
     # identity, a space and the payload delivers the payload to
     # that subscription's running command. It is recognised here,
@@ -2169,7 +2931,15 @@ sub _route_subscription {
     # connection the gate refused holds nothing to send to).
     # _handle_send holds the whole contract.
     if ( defined $raw && $raw =~ /\Asend (.+)\z/s ) {
-        _handle_send( $cfg, $state, $client, $1 );
+        my $rest = $1;
+        # Issue 573: a session-bound connection is rechecked synchronously
+        # before a send, so input after a revocation is refused at once and
+        # never waits for the sweep to reach the command.
+        if ( $client->{session_bound} && !_client_session_stands( $state, $client ) ) {
+            _drop_revoked_client( $cfg, $state, $client );
+            return;
+        }
+        _handle_send( $cfg, $state, $client, $rest );
         return;
     }
     # The unsubscribe verb (item 84, Ryan's ruling (b)): a text
@@ -2268,30 +3038,51 @@ sub _route_subscription {
         _flush_client( $state, $client );
         return;
     }
+    if ( ( $parsed->{kind} eq 'attach'
+          || ( $parsed->{kind} eq 'cmd' && $parsed->{command} ne 'd2.ws.status' ) )
+        && _no_editor_now($cfg) )
+    {
+        _queue_subscription_refusal( $client, $parsed->{identity},
+            'Subscription refused: dashboard is running in read-only no-editor mode' );
+        _flush_client( $state, $client );
+        return;
+    }
     # The built-in status command's identity is canonicalised in
     # _cmd_identity, so the parse here already carries it.
-    if ( $cfg->{wide_open} || $parsed->{kind} eq 'cmd' || $parsed->{kind} eq 'attach' ) {
-        # The loopback exemption (item 92, completed by item 109):
-        # a subscription of any kind from a loopback peer needs no
-        # helper-login session, on either bind - the exemption
-        # follows the peer, not the kind, the decision taken once
-        # at accept time and carried on the client record. Every
-        # other gated case (a non-loopback peer of any kind under
-        # a wide bind, and a non-loopback command peer on either
-        # bind) goes through the session check exactly as before.
-        my $exempt = $client->{peer_is_loopback};
-        if ( !$exempt ) {
-            my $session = $sessions->from_cookie(
-                $client->{cookie},
-                remote_addr => $client->{peer},
-            );
-            if ( !$session ) {
-                _queue_subscription_refusal( $client, $raw,
-                    'Subscription refused: the helper login is required before this subscription is accepted' );
-                _flush_client( $state, $client );
-                return;
-            }
+    # The loopback exemption (item 92, completed by item 109, and
+    # issue 573 cell 85): a subscription of any kind from a
+    # loopback peer needs no helper-login session, on any bind -
+    # the exemption follows the peer, not the kind, the decision
+    # taken once at accept time from the kernel-supplied address
+    # through Auth's IP semantics (127.0.0.0/8, ::1 and an
+    # IPv4-mapped address as the IPv4 address it is) and carried
+    # on the client record. The bind host is no part of it: this
+    # gate once called only 0.0.0.0 wide open, so bound to one
+    # specific LAN address a non-loopback peer streamed a
+    # collector log and the all-collectors snapshot with no
+    # session at all, and revocation could not cut what was never
+    # admitted by session. Every non-loopback peer now goes
+    # through the one session check for every kind on every bind,
+    # and admission binds the connection to that login, so the
+    # sweep cuts a collector stream exactly as a command one. An
+    # address that could not be obtained is not loopback, so it
+    # is gated, never exempt. The gate stands before any producer
+    # lookup or creation, so a refused peer is told no collector
+    # name, run or snapshot beside the refusal.
+    if ( !$client->{peer_is_loopback} ) {
+        my $session = _session_for_client( $sessions, $client );
+        # Issue 573: the account as it stands now must hold the epoch
+        # copied into the session at issue, judged by the one shared
+        # Auth check; admission keeps the standing named refusal exactly,
+        # so a revoked session is never told apart from no session.
+        if ( !$session || !$state->{auth}->session_stands($session) ) {
+            _queue_subscription_refusal( $client, $raw,
+                'Subscription refused: the helper login is required before this subscription is accepted' );
+            _flush_client( $state, $client );
+            return;
         }
+        $client->{session_bound}          = 1;
+        $client->{session_bound_identity} = $raw;
     }
     my $identity = $parsed->{identity};
     if ( $parsed->{kind} eq 'attach' ) {
@@ -2309,8 +3100,11 @@ sub _route_subscription {
           ? undef
           : _id_run_for( $state, $parsed );
         if ( !$standing ) {
+            my %attempt_extra = defined $parsed->{attempt_id}
+              ? ( attach_attempt_id => $parsed->{attempt_id} ) : ();
             _queue_subscription_refusal( $client, $raw,
-                "Subscription refused: the attach for '$parsed->{name}' found no standing run" );
+                "Subscription refused: the attach for '$parsed->{name}' found no standing run",
+                %attempt_extra );
             _flush_client( $state, $client );
             return;
         }
@@ -2375,6 +3169,7 @@ sub _route_subscription {
             }
             $producer = $created;
         }
+        $producer->{run_id} = _producer_run_id($cfg);
         $producer->{started_at} = time();
         $producer->{owner}      = _owner_label($client);
         $state->{producers}{$identity} = $producer;
@@ -2396,30 +3191,132 @@ sub _route_subscription {
     $producer->{last_empty_at} = undef;
     $client->{subs}{$identity} = 1;
     delete $client->{ended_subs}{$identity};
+    if ( defined $declaration_id && $parsed->{kind} eq 'cmd' ) {
+        _queue_envelope( $client, $parsed->{identity}, '',
+            kind => 'declaration', declaration_id => $declaration_id,
+            run_id => $producer->{run_id} );
+    }
     if ( $producer->{kind} eq 'collector' && $producer->{fresh} ) {
         $producer->{fresh} = 0;
-        _queue_envelope( $client, _envelope_form($producer), $_, kind => 'output' )
+        _queue_envelope( $client, _envelope_form($producer), $_,
+            kind => 'output', run_id => $producer->{run_id} )
           for @{ $producer->{recent} };
         _flush_client( $state, $client );
     }
     if ( $producer->{kind} eq 'collectors' ) {
         my $payload = _status_payload($state);
+        my $using_cached_payload = 0;
+        # Issue 548: a builder that yields nothing sends this
+        # tab no snapshot at all, so the next truthful tick
+        # owes everyone the whole truth, identical rows or not.
+        if ( !$payload ) {
+            $producer->{owed_snapshot} = 1;
+            # A builder failure remains visible through its warning, but a
+            # subscriber can still receive the last known truthful picture.
+            # Keep the debt set so the next successful tick reconciles every
+            # subscriber against the shared broadcast baseline.
+            if ( ref( $producer->{last_payload} ) eq 'HASH' ) {
+                $payload = $producer->{last_payload};
+                $using_cached_payload = 1;
+            }
+        }
         if ($payload) {
-            $producer->{last_rows} = _payload_rows($payload);
-            _stamp_output( $producer, json_encode($payload) );
-            _queue_envelope( $client, _envelope_form($producer), $payload, kind => 'output' );
-            _flush_client( $state, $client );
+            # Issue 548: the snapshot goes to the new client
+            # alone, so it must not move the shared broadcast
+            # baseline while other tabs stand on it. A row or
+            # set that moved inside this tick second would
+            # otherwise never be diffed for the tabs already
+            # open. Convergence happens on the tick: the next
+            # pass diffs against the baseline those tabs hold
+            # and broadcasts the move to everyone. No broadcast
+            # is made at subscription time. A lone subscriber
+            # has no other tab to strand, so its snapshot is
+            # the baseline, as before.
+            # A tab subscribing inside an empty window is
+            # the same wipe in subscription shape: sent the
+            # empty snapshot while collectors stand
+            # configured and the baseline holds real rows, it
+            # would stand empty for ever when the builder
+            # recovers with those rows unchanged, because
+            # the tick diffs identical rows and broadcasts
+            # nothing. It is sent the last truthful snapshot
+            # instead, to itself alone; the baseline is
+            # unmoved, so any row or set that moved inside
+            # the window still diffs and broadcasts on the
+            # recovering tick. An empty payload with no
+            # baseline rows needs no cache: recovery is a
+            # set change and broadcasts whole.
+            my $rows = _payload_rows($payload);
+            my $order = _payload_order($payload);
+            if ( !keys %{$rows}
+                && ( keys %{ $producer->{last_rows} } || $producer->{owed_snapshot} )
+                && _collectors_visible_configured($state) )
+            {
+                my $cached = $producer->{last_payload};
+                if ( ref($cached) eq 'HASH' && keys %{ _payload_rows($cached) } ) {
+                    $payload = $cached;
+                }
+                else {
+                    $payload = undef;
+                    $producer->{owed_snapshot} = 1;
+                }
+            }
+            elsif ( !$using_cached_payload && keys %{ $producer->{subscribers} } == 1 ) {
+                $producer->{last_payload}  = $payload;
+                $producer->{last_rows}     = $rows;
+                $producer->{last_order}    = $order;
+                $producer->{owed_snapshot} = 0;
+            }
+            elsif ( _rows_differ( $rows, $producer->{last_rows} )
+                || _orders_differ( $order, $producer->{last_order} ) )
+            {
+                # The fresh snapshot stands ahead of the baseline
+                # the open tabs hold. A row that moves back
+                # inside this tick second is byte-identical to
+                # the baseline at the tick, so a plain diff
+                # would send nothing and strand this tab on the
+                # transient row for ever. The tick therefore
+                # owes one full broadcast of the next truthful
+                # payload, whatever the diff says. The baseline
+                # and its snapshot stay unmoved until that tick.
+                $producer->{owed_snapshot} = 1;
+            }
+            if ($payload) {
+                _stamp_output( $producer, json_encode($payload) );
+                _queue_envelope( $client, _envelope_form($producer), $payload,
+                    kind => 'output', run_id => $producer->{run_id} );
+                _flush_client( $state, $client );
+            }
         }
     }
     if ( $producer->{kind} eq 'cmd' && $producer->{internal_status} ) {
         my $values = _status_snapshot_values( $cfg, $state );
         _stamp_output( $producer,
             join( "\n", map { json_encode_with_options($_) } @$values ) );
-        _queue_envelope( $client, _envelope_form($producer), $_, kind => 'output' )
+        _queue_envelope( $client, _envelope_form($producer), $_,
+            kind => 'output', run_id => $producer->{run_id} )
           for @$values;
         _flush_client( $state, $client );
     }
     return;
+}
+
+# _no_editor_now($cfg)
+# Reads the current no-editor policy from the server's config object so a live
+# settings change applies to new command subscriptions and send frames.
+# Input: server worker configuration hash reference containing a Config object.
+# Output: boolean true when the current web policy is read-only.
+sub _no_editor_now {
+    my ($cfg) = @_;
+    die 'WebSocket worker configuration must be a hash reference'
+      if ref($cfg) ne 'HASH';
+    my $config = $cfg->{config};
+    die 'WebSocket worker configuration is missing its Config object'
+      if !ref($config) || !$config->can('web_settings');
+    my $settings = $config->web_settings;
+    die 'WebSocket Config->web_settings must return a hash reference'
+      if ref($settings) ne 'HASH';
+    return $settings->{no_editor} ? 1 : 0;
 }
 
 # _new_collectors_producer($cfg, $parsed)
@@ -2437,6 +3334,9 @@ sub _new_collectors_producer {
         subscribers   => {},
         last_empty_at => undef,
         last_rows     => {},
+        last_order    => [],
+        last_payload  => undef,
+        owed_snapshot => 0,
         last_check    => time(),
     };
 }
@@ -2712,6 +3612,11 @@ sub _read_small_file {
 sub _status_payload {
     my ($state) = @_;
     my $host = $state->{status_host} or return undef;
+    my $invalid_status = _invalid_collector_status_record($host);
+    if ( defined $invalid_status ) {
+        warn "websocket status payload failed: $invalid_status";
+        return undef;
+    }
     my $unchanged = 0;
     my $payload = eval { $host->_page_status_payload( \$unchanged, 0 ) };
     if ($@) {
@@ -2721,6 +3626,73 @@ sub _status_payload {
         return undef;
     }
     return $payload && ref($payload) eq 'HASH' ? $payload : undef;
+}
+
+# _invalid_collector_status_record($host)
+# Checks configured, visible collector records before the payload builder can
+# repair a malformed derived status file and accidentally publish stale rows.
+# Input: the serving Web::App host.
+# Output: an explicit failure string for a malformed or unreadable record, or
+#         undef when every relevant record is readable or genuinely absent.
+sub _invalid_collector_status_record {
+    my ($host) = @_;
+    my $config = $host->{config};
+    my $store = $host->{prompt} && $host->{prompt}{indicators};
+    return if !$config || !$store || !$store->can('list_indicators')
+      || !$store->can('page_header_items');
+    return if !$config->can('indicator_collector_config_valid');
+    my $valid = eval { $config->indicator_collector_config_valid };
+    if ($@) {
+        my $error = $@;
+        chomp $error;
+        return "cannot validate collector configuration: $error";
+    }
+    return if !$valid;
+    my $jobs = eval { $config->indicator_collectors };
+    if ($@) {
+        my $error = $@;
+        chomp $error;
+        return "cannot load collector configuration: $error";
+    }
+    return if ref($jobs) ne 'ARRAY';
+    my $paths = $store->{paths};
+    return if !$paths || !$paths->can('indicators_roots');
+    my $platform = $^O eq 'darwin' ? 'macos'
+      : $^O eq 'MSWin32' ? 'windows'
+      : $^O eq 'linux'   ? 'ubuntu'
+      : undef;
+    return if !defined $platform;
+    for my $job ( @{$jobs} ) {
+        next if ref($job) ne 'HASH' || !defined $job->{name} || $job->{name} eq '';
+        my $indicator = $job->{indicator};
+        my $record_name = ref($indicator) eq 'HASH'
+          && defined $indicator->{name} && $indicator->{name} ne ''
+          ? $indicator->{name}
+          : $job->{name};
+        my $visible_indicator = {
+            %{ ref($indicator) eq 'HASH' ? $indicator : {} },
+            name => $record_name,
+        };
+        my @visible = $store->page_header_items(
+            indicators => [$visible_indicator],
+            platform   => $platform,
+        );
+        next if !@visible;
+        for my $root ( $paths->indicators_roots ) {
+            my $file = File::Spec->catfile(
+                $root, $record_name, 'status.json' );
+            next if !-e $file;
+            my $record = eval { $store->_read_indicator_file_uncached($file) };
+            if ($@) {
+                my $error = $@;
+                chomp $error;
+                return "cannot read indicator status for collector '$job->{name}': $error";
+            }
+            return "malformed indicator status for collector '$job->{name}'" if !$record;
+            last;
+        }
+    }
+    return;
 }
 
 # _payload_rows($payload)
@@ -2736,6 +3708,47 @@ sub _payload_rows {
         $rows{$name} = json_encode( $payload->{hash}{$name} );
     }
     return \%rows;
+}
+
+# _payload_order($payload)
+# Reads the visible collector order from a status payload snapshot.
+# Input: status payload hash reference.
+# Output: array reference of indicator names in rendered order.
+sub _payload_order {
+    my ($payload) = @_;
+    return [ map { $_->{prog} // '' } @{ $payload->{array} || [] } ];
+}
+
+# _orders_differ($order, $baseline)
+# Whether two rendered collector name sequences differ.
+# Input: current and previously broadcast order array references.
+# Output: true when display order changed.
+sub _orders_differ {
+    my ( $order, $baseline ) = @_;
+    $baseline = [] if ref($baseline) ne 'ARRAY';
+    return 1 if @{$order} != @{$baseline};
+    for my $index ( 0 .. $#{$order} ) {
+        return 1 if $order->[$index] ne $baseline->[$index];
+    }
+    return 0;
+}
+
+# _rows_differ($rows, $baseline)
+# Whether two row maps differ in set or in any row's bytes
+# (issue 548): the question a non-lone snapshot asks of the
+# shared baseline before the tick owes everyone the whole
+# truth again.
+# Input: two name to row JSON hash references.
+# Output: true when they differ.
+sub _rows_differ {
+    my ( $rows, $baseline ) = @_;
+    return 1 if keys %{$rows} != keys %{$baseline};
+    for my $name ( keys %{$rows} ) {
+        return 1
+          if !exists $baseline->{$name}
+          || $rows->{$name} ne $baseline->{$name};
+    }
+    return 0;
 }
 
 # _new_collector_producer($cfg, $parsed)
@@ -2921,7 +3934,11 @@ sub _new_command_producer {
       . ' if ($@) { print STDERR $@; exit 255; }'
       . ' if (!defined $ok && $!) { print STDERR $!; exit 255; }'
       . ' exit 0;'
-      : 'open(STDERR, q{>&}, STDOUT) or exit 127; exec { $ARGV[0] } @ARGV' );
+      : 'open(STDERR, q{>&}, STDOUT) or exit 127;'
+      . ' exec { $ARGV[0] } @ARGV or do {'
+      . ' my $error = $!;'
+      . ' print STDERR "could not execute $ARGV[0]: $error\n";'
+      . ' exit 127; }' );
     # The send verb's input channel (item 85): on POSIX the
     # command's stdin is a per-producer FIFO. The serving side
     # opens a keeper handle on it read-write BEFORE the spawn -
@@ -3305,11 +4322,12 @@ sub _note_output_read_failure {
 #        own-output stamp flag, and the optional envelope kind.
 # Output: nothing.
 sub _broadcast {
-    my ( $state, $producer, $payload, $own_output, $kind ) = @_;
+    my ( $state, $producer, $payload, $own_output, $kind, $extra ) = @_;
     _stamp_output( $producer, ref $payload ? json_encode($payload) : $payload )
       if $own_output;
     my $wire = _envelope( _envelope_form($producer), $payload,
-        kind => ( $kind // 'output' ) );
+        kind => ( $kind // 'output' ), run_id => $producer->{run_id},
+        %{ $extra || {} } );
     for my $client ( values %{ $producer->{subscribers} } ) {
         _queue_text( $client, $wire );
         _flush_client( $state, $client );
@@ -3358,6 +4376,77 @@ sub _tick_producers {
     return;
 }
 
+# _collectors_visible_configured($state)
+# Whether any collector can produce a page row, using the same platform,
+# stopped-state and prompt visibility rules as the payload builder. The worker
+# host carries no request snapshot, so its config resolves the merged layers
+# and skill collectors itself. Hidden or macmenu-moved collectors cannot
+# produce a page row, so their empty projection is authoritative. Malformed or
+# unreadable config or missing managed inventory cannot authorise a wipe.
+# A malformed existing status record is different from missing inventory: it
+# must leave the payload builder's failure visible. Unreadable config, roots,
+# or status files answer true because uncertainty must never license a wipe.
+# Input: serving state.
+# Output: true when a visible collector stands configured or config is unknown.
+sub _collectors_visible_configured {
+    my ($state) = @_;
+    my $host   = $state->{status_host} || {};
+    my $config = $host->{config};
+    return 1
+      if !$config || !$config->can('indicator_collector_config_valid');
+    my $valid = eval { $config->indicator_collector_config_valid };
+    return 1 if !$valid;
+    my $jobs   = $config && $config->can('indicator_collectors')
+      ? eval { $config->indicator_collectors }
+      : undef;
+    return 1 if ref($jobs) ne 'ARRAY';
+    for my $job (@{$jobs}) {
+        next if ref($job) ne 'HASH' || !defined $job->{name} || $job->{name} eq '';
+        my $indicator = $job->{indicator};
+        next if ref($indicator) eq 'HASH'
+          && exists $indicator->{prompt_visible}
+          && !$indicator->{prompt_visible};
+        my $store = $host->{prompt} && $host->{prompt}{indicators};
+        return 1 if !$store || !$store->can('page_header_items');
+        my $platform = $^O eq 'darwin' ? 'macos'
+          : $^O eq 'MSWin32' ? 'windows'
+          : $^O eq 'linux'   ? 'ubuntu'
+          : undef;
+        return 1 if !defined $platform;
+        my @inventory = grep {
+            ref($_) eq 'HASH' && $_->{managed_by_collector}
+              && ( $_->{collector_name} // '' ) eq ( $job->{name} // '' )
+        } $store->list_indicators;
+        if ( !@inventory ) {
+            my $paths = $store->{paths};
+            return 1 if !$paths || !$paths->can('indicators_roots');
+            my $record_name = ref($indicator) eq 'HASH'
+              && defined $indicator->{name} && $indicator->{name} ne ''
+              ? $indicator->{name}
+              : $job->{name};
+            my $corrupt = 0;
+            for my $root ( $paths->indicators_roots ) {
+                my $file = File::Spec->catfile(
+                    $root, $record_name, 'status.json' );
+                next if !-e $file;
+                my $record = eval { $store->_read_indicator_file_uncached($file) };
+                return 1 if $@;
+                if ( !$record ) {
+                    $corrupt = 1;
+                    last;
+                }
+            }
+            next if $corrupt;
+            return 1;
+        }
+        return 1 if $store->page_header_items(
+            indicators => \@inventory,
+            platform   => $platform,
+        );
+    }
+    return 0;
+}
+
 # _tick_collectors($cfg, $state, $producer)
 # One all-collectors producer pass, once a second: the payload is
 # rebuilt through the endpoint's builder and diffed against the
@@ -3376,13 +4465,46 @@ sub _tick_collectors {
     $producer->{last_check} = $now;
     my $payload = _status_payload($state) or return;
     my $rows = _payload_rows($payload);
-    my @names_now  = sort keys %{$rows};
-    my @names_last = sort keys %{ $producer->{last_rows} };
-    if ( "@names_now" ne "@names_last" ) {
-        $producer->{last_rows} = $rows;
+    my $order = _payload_order($payload);
+    # Issue 548: an empty payload while a visible collector
+    # still stands configured is never authoritative, even
+    # when the shared baseline is empty. The builder returning
+    # empty then (its no-store shape) must send nothing and
+    # leave any owed full snapshot standing, so the next real
+    # payload still converges. When no
+    # indicator collector is configured the empty state is
+    # the truth - all deleted - and it goes out below like
+    # any set change.
+    return if !keys %{$rows} && _collectors_visible_configured($state);
+    # Past the guard the payload is truthful, empty only
+    # when all are deleted: it is the snapshot a tab
+    # subscribing inside a later empty window is sent.
+    $producer->{last_payload} = $payload;
+    # Issue 548: a snapshot that differed from the baseline
+    # (or never arrived) is owed the whole truth once, here,
+    # past the empty guard - a transient row that reverted
+    # inside the tick second diffs identical and would
+    # otherwise strand the tab that was sent it. The debt
+    # stands through guarded empty ticks and is paid by the
+    # first truthful payload.
+    if ( $producer->{owed_snapshot} ) {
+        $producer->{owed_snapshot} = 0;
+        $producer->{last_rows}     = $rows;
+        $producer->{last_order}    = $order;
         _broadcast( $state, $producer, $payload, 1 );
         return;
     }
+    my @names_now  = sort keys %{$rows};
+    my @names_last = sort keys %{ $producer->{last_rows} };
+    if ( "@names_now" ne "@names_last"
+        || _orders_differ( $order, $producer->{last_order} ) )
+    {
+        $producer->{last_rows} = $rows;
+        $producer->{last_order} = $order;
+        _broadcast( $state, $producer, $payload, 1 );
+        return;
+    }
+    $producer->{last_order} = $order;
     for my $name (@names_now) {
         next if $rows->{$name} eq $producer->{last_rows}{$name};
         $producer->{last_rows}{$name} = $rows->{$name};
@@ -3487,6 +4609,59 @@ sub _collect_ended_producer {
     return 0;
 }
 
+# _capture_command_status($producer)
+# Reads an ended command's true status without ever blocking
+# (issue 548), before its closing frame is broadcast: the
+# collection that used to run after the closing discarded the
+# status, so exit 1, 255 and signal death all closed as
+# success. On POSIX the WNOHANG waitpid both collects the
+# zombie and reads its status word - a signal death carries
+# the signal number and no code, a normal exit the code and
+# no signal. On Windows the native exit-code read answers
+# from the spawn registry's kept handle, before release_child
+# drops it; Windows has no signal death here. A status that
+# cannot be read - the pid already reaped elsewhere, no kept
+# handle, not yet waitable - stands unknown, both fields
+# null: no code is ever invented, and unknown is an error,
+# never a success (Ryan's ruling, 17 Dec 2026). Only a known
+# status is cached on the record: unknown is never final, on
+# either platform, so a guarded tick retrying after a die
+# between capture and forget reads the status again.
+# Input: producer record.
+# Output: hash reference { exit_code, signal }, numeric or
+#         undef each, also stored on the record.
+sub _capture_command_status {
+    my ($producer) = @_;
+    # exit_status is assigned only when at least one status field is defined
+    # below, so an unknown { exit_code => undef, signal => undef } result
+    # never reaches this early return and remains readable on a later retry.
+    return $producer->{exit_status} if $producer->{exit_status};
+    my $status = { exit_code => undef, signal => undef };
+    my $pid = $producer->{pid};
+    if ($pid) {
+        if ( is_windows() ) {
+            $status->{exit_code}
+              = Developer::Dashboard::GoRoutine::child_exit_code($pid);
+        }
+        else {
+            local $?;
+            my $waited = waitpid( $pid, POSIX::WNOHANG() );
+            if ( $waited == $pid ) {
+                my $word = $?;
+                if ( $word & 127 ) {
+                    $status->{signal} = $word & 127;
+                }
+                else {
+                    $status->{exit_code} = $word >> 8;
+                }
+            }
+        }
+    }
+    $producer->{exit_status} = $status
+      if defined $status->{exit_code} || defined $status->{signal};
+    return $status;
+}
+
 # _tick_command($cfg, $state, $producer)
 # One command producer pass: new output lines, then the exit check.
 # A command's exit is confirmed over its output, not just its
@@ -3554,11 +4729,33 @@ sub _tick_command {
         _broadcast( $state, $producer, _decode_file_text($tail), 1 );
         $producer->{partial} = '';
     }
-    _broadcast( $state, $producer,
+    # Issue 548: the true status is captured before the
+    # closing, and the envelope always carries both fields,
+    # numeric or null, never text parsing. The unreadable
+    # text keeps precedence over failure, with the known
+    # fields still riding; exit 0 stands word for word. A
+    # status that could not be read at all closes as an
+    # error in its own words, both fields null - unknown
+    # is never reported as success.
+    my $status = _capture_command_status($producer);
+    my $closing_text =
         $producer->{read_failed}
-          ? "Command '$producer->{command}' finished - output could not be read, stream ended"
-          : "Command '$producer->{command}' finished - stream ended",
-        undef, 'closing' );
+      ? "Command '$producer->{command}' finished - output could not be read, stream ended"
+      : defined $status->{signal}
+      ? "Command '$producer->{command}' killed by signal $status->{signal} - stream ended"
+      : defined $status->{exit_code} && $status->{exit_code} != 0
+      ? "Command '$producer->{command}' failed with exit code $status->{exit_code} - stream ended"
+      : defined $status->{exit_code}
+      ? "Command '$producer->{command}' finished - stream ended"
+      : "Command '$producer->{command}' finished - exit status could not be read, stream ended";
+    # Fresh numerics: the closing text interpolated the stored
+    # scalars, and a stringified scalar encodes as a JSON
+    # string, not the numeric field the protocol carries.
+    _broadcast( $state, $producer, $closing_text,
+        undef, 'closing',
+        {   exit_code => defined $status->{exit_code} ? $status->{exit_code} + 0 : undef,
+            signal    => defined $status->{signal}    ? $status->{signal} + 0    : undef,
+        } );
     # The collection is attempted without blocking (issue
     # 291): whether it lands now or is left outstanding, the
     # finalise completes - the record goes either way, so an
@@ -3621,18 +4818,23 @@ sub _reap_handshakes {
     my ( $cfg, $state ) = @_;
     my $bound = $cfg->{handshake_seconds};
     return if !defined $bound;
-    my $now = time();
+    my $now = _monotonic_now();
     # Collect first, drop after: _drop_client deletes from the
     # clients hash, and deleting while iterating its values can
     # silently skip entries, which would let a stalled connection
     # escape this reap pass.
     my @stalled;
     for my $client ( values %{ $state->{clients} } ) {
-        next if $client->{phase} ne 'handshake';
+        next if $client->{phase} ne 'handshake' && $client->{phase} ne 'tls';
         next if $now - $client->{accepted_at} < $bound;
         push @stalled, $client;
     }
-    _drop_client( $cfg, $state, $_ ) for @stalled;
+    for my $client (@stalled) {
+        _note_counted( $state, 'tls_failures',
+            'a TLS handshake timed out and the connection was dropped' )
+          if ( $client->{phase} // '' ) eq 'tls';
+        _drop_client( $cfg, $state, $client );
+    }
     return;
 }
 
@@ -4512,8 +5714,8 @@ liveness_seconds to 45; each must be a non-negative number or the
 constructor dies naming it. Liveness_seconds is how long an open
 connection may receive nothing before it is evicted with close code 4001
 and its slot and producers reclaimed, with the protocol ping and the
-C<ws:liveness> heartbeat at a third of it; 0 disables drop, ping and
-heartbeat together, though an overflow close 4002 still drains inside 45
+C<ws:liveness> heartbeat at min(liveness_seconds / 3, 15 seconds); 0 disables
+drop, ping and heartbeat together, though an overflow close 4002 still drains inside 45
 seconds. It is a constructor seam only: the production server is built
 with the paths registry alone, so production always runs 45, and no
 configuration key sets it.
@@ -4632,6 +5834,33 @@ not complete within setup_seconds - start dies carrying that
 failure with the listener closed, so a started server is always
 a serving one.
 
+With C<< ssl => 1 >> the listener terminates TLS on the
+websocket port (issue 547), so an HTTPS page's wss bridge
+connects to the same server the plain ws bridge does. The
+certificate is the dashboard pair, or the pair
+C<ssl_cert_file> and C<ssl_key_file> name; the pair is proven
+before the bind, and an expired, not yet valid or unusable
+certificate is a failed start naming it, never a plain
+listener standing in silence. Each TLS handshake is driven a
+non-blocking slice at a time under the same handshake bound,
+so a plain or stalled client wedges no other connection. The
+pair is proven at start and proven again, its digest
+included, in the serving routine's setup; the one TLS context
+built there is reused by every accept, so no accept reads the
+pair from disk, and a certificate deleted or rotated after
+the start changes
+nothing for an uninterrupted loop. If the loop exits,
+automatic recovery rejects a changed digest and, after three
+failed attempts, the worker retires; the next start is a
+restart proving the pair then standing. In TLS mode
+connections in a handshake are capped at 64 apart from the
+open clients; plain admission is unchanged; a connection past the cap is
+counted, as is every failed TLS upgrade or handshake. The server logs the
+first event and each 64th event with its running count, so repeated failures
+remain visible without producing one log line per connection. Nothing is
+closed in silence.
+Without ssl the plain listener is unchanged.
+
 The handshake is the RFC 6455 opening handshake: the accept value
 is the base64 SHA-1 of the client's key with the protocol GUID.
 Client frames are unmasked as they are read, fragmented messages
@@ -4667,22 +5896,61 @@ The websocket port is a web setting: Config's web_settings reports
 websocket_port (7531 when unset), read through the same accessors as
 the other web settings. The bind follows the web host setting:
 127.0.0.1 by default. The helper login (the web's own session,
-presented as the dashboard_session cookie) is required before a
-command subscription from a non-loopback peer is accepted, on every
-bind, and before any subscription from a non-loopback peer under a
-0.0.0.0 bind; a subscription of any kind from a loopback peer is
-accepted with no session on either bind (the exemption follows the
-peer, decided once at accept time through Auth's IP loopback
-semantics), and a non-command subscription on a loopback bind runs
-without it.
+presented as the dashboard_session cookie) is required before any
+subscription from a non-loopback peer is accepted, on every bind -
+command, attach, collector and all-collectors alike, a specific LAN
+address exactly as a 0.0.0.0 wide bind; a subscription of any kind
+from a loopback peer is accepted with no session on any bind (the
+exemption follows the peer, never the bind host, decided once at
+accept time from the kernel-supplied address through Auth's IP
+loopback semantics: 127.0.0.0/8, ::1, and an IPv4-mapped address as
+the IPv4 address it is; an address that could not be obtained is
+not loopback). The gate stands before any producer lookup, so a
+refused peer is told no collector name or snapshot beside it.
+
+Issue 573: the session is judged against the account as it stands
+now, not only at admission, where a revoked session keeps the
+standing named refusal exactly and is never told apart from no
+session. A connection the gate admitted is session-bound: a sweep
+about once a second, and a synchronous recheck before every send,
+end it when the login no longer stands - password rotation, account
+removal, logout of that session, an explicit revoke or expiry, a
+corrupt record, or a session, account or layer that cannot be
+judged, reading as no session with no deeper copy served,
+landing the same way - well inside the pinned
+10-second bound, with one refusal envelope of refusal_kind
+C<session_revoked> under an identity it held, or the subscription
+that bound it where it held none, its payload C<Session revoked: the
+helper login is no longer valid - this connection is closed>, then
+the standing drop. The envelope is best effort - one non-blocking
+flush attempt starts a bounded drain of pending output; partial
+writes and temporary backpressure retain the remainder for later
+flushes, and a client that does not read is closed when the drain
+deadline arrives. On output overflow the envelope may not queue or
+write and the client may see only the priority close, which still
+lands inside the bound. A session already in another draining phase
+keeps its queued close frame and priority. Its deadline is shortened to
+the earlier existing deadline or remaining ten-second bound, capped by a
+shorter liveness setting; an expired budget closes immediately. A second
+refusal is not appended after the existing close. The bridge has no C<session_revoked>
+branch: it tests C<refusal_kind> only for C<send>, so an envelope
+that arrives takes the ordinary subscription-refusal road, that
+subscription not live unless the stale-unsubscribe shield consumes
+it, with no redirect, and the reconnect replays what still stands
+live into the gate. A loopback-exempt connection, and one no
+subscription has admitted yet, is never swept, and other users
+stream on untouched.
 
 Subscriptions arrive as one text frame after the handshake.
-Refusals are named, never silent: a malformed subscription, an
-unknown collector, arguments on a collector subscription, an
-unknown command and a security refusal each answer with a text
-frame naming the cause, and so does a frame that is neither a
-subscription nor one of the two verbs, with the connection
-staying open. One producer runs per identity; a second
+Refusals are named where the socket can carry them: a malformed
+subscription, an unknown collector, arguments on a collector
+subscription, an unknown command and a security refusal each answer
+with a text frame naming the cause, and so does a frame that is neither
+a subscription nor one of the two verbs, with the connection staying
+open. Delivery is best effort, though: every envelope queues behind
+standing output, so a backed-up or non-reading client may never see it,
+and one queued behind a backlog that then overflows is discarded with
+the connection. One producer runs per identity; a second
 subscriber joins the live stream. An identity with no listener for
 longer than the idle window is terminated and freed: for a
 collector stream the tail stops and the collector itself is never
@@ -4709,7 +5977,7 @@ verb, a text frame of the form C<send E<lt>identityE<gt>
 E<lt>payloadE<gt>>, resolved against the identities the
 connection holds, longest match wins. The payload is written as
 bytes to the running command's own stdin; only command
-subscriptions take input. The refusals are named, with the
+subscriptions take input. The refusals of the send itself are named, with the
 connection staying open: an identity not held; an identity that
 takes no input (collector streams, the status streams and the
 internal producers); a command that has already ended, kept
@@ -4717,7 +5985,11 @@ distinct from not held while the connection lives; and a full
 input queue. Input is buffered per producer up to 64 KiB and a
 payload larger than the bound is refused whole. Sending input
 works the same on Windows as on the other platforms: the same
-per-command queue, the same bound and the same refusals.
+per-command queue, the same bound and the same refusals. A
+session-bound connection whose login no longer stands is judged
+before any of them and ended as above, the C<session_revoked>
+envelope best effort and the close certain, so no input after a
+revocation reaches a command.
 
 The all-collectors identity, ws:collectors, takes no arguments
 and is a status stream, not a log: its one shared producer answers
@@ -4782,7 +6054,10 @@ read that brings the terminator can carry the head past it by up to one read.
 
 =head2 MAX_CLIENTS
 
-C<64>; a client that takes the open count past it is dropped.
+C<64>; once full, a valid upgrade receives HTTP 503 with
+C<Connection: close> before HTTP 101. The refusal increments the
+handshake-refusal count, logged on the first refusal and each 64th refusal
+after it.
 
 =head2 MAX_OUT_BUFFER
 
@@ -4828,7 +6103,14 @@ connection from anywhere else keeps the session requirement, and
 sending input to a command inherits that gate, because a connection can
 send only to a subscription it holds; collector
 subscriptions and the all-collectors status subscription are
-gated on that check for a non-loopback peer under a non-loopback
-bind. The security shape is the web's shape, not a new one.
+gated on that same check for a non-loopback peer on every bind, a
+specific LAN address included - the peer decides, never the bind
+host. Admission is not the last judgement: a connection the gate
+admitted is session-bound, swept about once a second and rechecked
+before every send, and ended inside 10 seconds of the login being
+cut or expiring, the named C<session_revoked> refusal best effort
+where the socket can carry it and the close certain, so a stolen
+or stale session keeps neither output nor input. The security shape
+is the web's shape, not a new one.
 
 =cut

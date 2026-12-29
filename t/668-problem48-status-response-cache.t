@@ -211,6 +211,38 @@ my $summary_after_config_sync = $app->_prompt_summary;
 like( $summary_after_config_sync, qr/config-fresh/,
     'status-route collector synchronization invalidates an older prompt summary' );
 
+my $body_before_collector_removal = $request->();
+like( $body_before_collector_removal, qr/config-fresh/,
+    'the status response contains the configured collector before removal' );
+like( $app->_prompt_summary, qr/config-fresh/,
+    'the prompt summary contains the configured collector before removal' );
+$config->save_global( { %{ $config->load_global }, collectors => [] } );
+my $body_without_collectors = $request->();
+unlike( $body_without_collectors, qr/config-fresh/,
+    'removing all collectors removes their managed indicator from the status response' );
+unlike( $app->_prompt_summary, qr/config-fresh/,
+    'removing all collectors removes their managed indicator from the prompt summary' );
+$config->save_global(
+    {
+        %{ $config->load_global },
+        collectors => [
+            {
+                name      => 'p48-status-cache',
+                cwd       => 'home',
+                code      => 'return 0;',
+                indicator => { name => 'p48-status-cache', icon => 'config-fresh', priority => 1 },
+            },
+        ],
+    }
+);
+my $body_after_collector_restore = $request->();
+like( $body_after_collector_restore, qr/config-fresh/,
+    'restoring the same collector configuration restores its managed indicator' );
+isnt( $body_after_collector_restore, $body_without_collectors,
+    'restoring collectors invalidates the cached empty status response' );
+like( $app->_prompt_summary, qr/config-fresh/,
+    'restoring collectors invalidates the cached empty prompt summary' );
+
 for my $invalid_signature ( undef, [], '' ) {
     my $ok = eval {
         $indicators->sync_collectors(
@@ -240,6 +272,8 @@ Verifies that the dashboard may reuse the serialized C</system/status> response
 only after collector synchronization proves that the collector configuration,
 indicator inventory, and persisted status files are unchanged. The same
 freshness contract also gates reuse of the rendered top-chrome prompt summary.
+It also proves that removing all collectors and restoring the same configuration
+cannot leave either cached response stuck at the empty projection.
 
 =head1 WHY IT EXISTS
 
@@ -250,7 +284,10 @@ persisted indicator update. It also ensures that a persisted status change
 refreshes the response without needlessly rebuilding the configuration-derived
 indicator collector projection. Prompt-summary assertions cover matching
 reuse, invalidation after an indicator alias changes, and a status-route
-collector sync that changes its configured indicator before the next render.
+collector sync that changes its configured indicator before the next render. A
+removal and restoration cycle verifies that the serialized response and prompt
+summary caches track collector projection changes even when the restored
+configuration matches an older one.
 
 =head1 WHEN TO USE
 
@@ -275,6 +312,8 @@ projection for every status request.
 
 The first two requests must return identical bytes with one status-body encode;
 after changing a persisted indicator, the next response must contain that new
-value and perform one new encode.
+value and perform one new encode. Removing all collectors must omit their managed
+indicator; restoring that same collector configuration must return the indicator
+again rather than reuse the cached empty response or prompt summary.
 
 =cut

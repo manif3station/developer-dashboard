@@ -134,7 +134,10 @@ sub _stop_collectors {
     my ( $self, @names ) = @_;
     my ( @failures, @stopped );
     for my $name (@names) {
-        my $ok = eval { $self->{runner}->stop_loop($name); 1 };
+        my $ok = eval {
+            $self->{runner}->stop_loop( $name, { record_user_stop => 0 } );
+            1;
+        };
         if ($ok) { push @stopped, $name; next; }
         my $error = $@ || 'unknown error';
         chomp $error;

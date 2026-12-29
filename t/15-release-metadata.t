@@ -593,9 +593,11 @@ my @operator_local_files = qw(
         t/lib/Local/ws-549-driver.js
         t/1191-issue612-play-after-typing.t
         t/1178-issue555-documentation-coverage-gate.t
+        t/1176-issue546-native-proof-workflow.t
         t/1221-issue631-client-robustness.t
         t/1170-issue544-top-status-xss.t
         t/1223-issue672-editor-saving-alerts.t
+        t/1224-issue634-harness-limits.t
         t/1218-issue633-node-census.t
         t/1261-issue728-ws-proto-identity.t
         t/lib/Local/ws-728-driver.js

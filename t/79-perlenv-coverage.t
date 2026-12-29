@@ -249,6 +249,18 @@ my $p5b = File::Spec->catdir( $home, 'p5b' );
     ok( ( !grep { $_ eq '' } @list ), 'perl5lib_list drops empty PERL5LIB fields' );
 }
 {
+    my @list = $M->perl5lib_list(
+        env      => { DEVELOPER_DASHBOARD_PERL5LIB_PREPEND => $p5b },
+        existing => [$p5a],
+        extra    => [],
+    );
+    my ($core_path) = $M->core_inc_paths;
+    my ($prepend_index) = grep { $list[$_] eq $p5b } 0 .. $#list;
+    my ($core_index) = grep { $list[$_] eq $core_path } 0 .. $#list;
+    ok( defined $prepend_index && defined $core_index && $prepend_index < $core_index,
+        'perl5lib_list keeps an explicit prepend path ahead of core XS directories' );
+}
+{
     # No existing override and no PERL5LIB -> the inherited-path split runs on
     # the empty-string fallback of ($env->{PERL5LIB} || '').
     my @list = $M->perl5lib_list( env => {}, extra => [] );
