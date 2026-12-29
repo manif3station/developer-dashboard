@@ -24,6 +24,7 @@ use Developer::Dashboard::EnvLoader;
 use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn process_exited terminate_process wait_process write_stdin close_stdin);
 use Developer::Dashboard::JSON qw(json_encode json_encode_with_options);
 use Developer::Dashboard::Platform qw(is_windows);
+use Developer::Dashboard::Web::Source qw(source_authority authority_parts effective_authority_port valid_port);
 use POSIX ();
 
 # The per-producer input queue bound for the send verb (item 85):
@@ -100,8 +101,11 @@ sub _monotonic_now {
 #        may receive nothing before it is dropped and its slot
 #        and producers reclaimed; 45 when omitted, the production
 #        bound, with both ping and heartbeat at
-#        min(liveness_seconds / 3, 15 seconds)).
-#        as failed; 5 when omitted) and, for issue 547, optional
+#        min(liveness_seconds / 3, 15 seconds)) and optional
+#        serving_port (the actual public web port used to validate
+#        browser source authorities; when omitted, the runtime
+#        environment and then configured web port are consulted).
+#        For issue 547, optional
 #        ssl (terminate TLS on the websocket port instead of
 #        serving plain) with optional ssl_cert_file and
 #        ssl_key_file naming another certificate pair; absent,
@@ -131,6 +135,8 @@ sub new {
         handshake_seconds => $handshake + 0,
         setup_seconds => $setup + 0,
         liveness_seconds => $liveness + 0,
+        serving_port => $args{serving_port},
+        serving_port_explicit => exists $args{serving_port} ? 1 : 0,
         ssl          => $args{ssl} ? 1 : 0,
         ssl_cert_file => $args{ssl_cert_file},
         ssl_key_file  => $args{ssl_key_file},
@@ -392,6 +398,14 @@ sub start {
     my $settings = $config->web_settings;
     my $host     = $settings->{host};
     my $port     = $settings->{websocket_port};
+    my $serving_port;
+    if ( $self->{serving_port_explicit} ) {
+        $serving_port = valid_port( $self->{serving_port} );
+    }
+    else {
+        $serving_port = valid_port( $ENV{DEVELOPER_DASHBOARD_WEB_PORT} );
+        $serving_port = valid_port( $settings->{port} ) if !defined $serving_port;
+    }
     my @certificate_hosts = @{ $settings->{ssl_subject_alt_names} || [] };
     my $requested_web_host = $ENV{DEVELOPER_DASHBOARD_WEB_HOST};
     push @certificate_hosts, $requested_web_host
@@ -451,6 +465,9 @@ sub start {
             paths        => $self->{paths},
             config       => $config,
             host         => $host,
+            wide_open    => $host eq '0.0.0.0' ? 1 : 0,
+            serving_port => $serving_port,
+            listener_port => $listener->sockport,
             windows      => is_windows() ? 1 : 0,
             idle_seconds => $self->{idle_seconds},
             handshake_seconds => $self->{handshake_seconds},
@@ -1466,6 +1483,8 @@ sub _serve_setup {
         ssl_context => $ssl_context,
         tls_failures => 0,        # failed TLS upgrades and handshakes, counted
         handshake_refusals => 0,  # connections past the handshake cap, counted
+        serving_port => $cfg->{serving_port},
+        listener_port => $listener->sockport,
         listener  => $listener,
         clients   => {},    # fd => client record
         producers => {},    # identity => producer record
@@ -1906,20 +1925,14 @@ sub _read_client {
 }
 
 # _answer_handshake($cfg, $state, $client)
-# Answers one complete upgrade request: a 101 with the RFC 6455
-# accept value when the request is a websocket upgrade carrying a
-# key, and a plain 400 otherwise. Before the upgrade, the web
-# layer's own trust checks run on every bind, because a WebSocket
-# is not same-origin-bound: the Host must be a trusted local alias
-# through Auth's semantics, and a cross-site Origin (or Referer,
-# its legacy fallback) is refused - both with a named 403 refusal,
-# flushed once before the close, so a peer not reading may never
-# see it. Requests carrying neither Origin nor Referer
-# are non-browser clients and pass the source check, mirroring the
-# web layer. The session cookie is remembered for the subscription
-# gate. A handshake is refused before its 101 when MAX_CLIENTS open
-# clients already stand, so the browser sees the failed connection
-# and can keep its reconnect backoff active.
+# Answers one complete upgrade request. The Host must be a trusted local
+# alias and any explicit Host port must name this listener. A browser Origin
+# or Referer must use a trusted local alias and the actual public serving
+# port. Duplicate Host, Origin or Referer values are refused before their
+# last value can hide an earlier authority; a missing Host skips only Host
+# validation. Requests without Origin or Referer remain non-browser clients.
+# The session cookie is remembered for the subscription gate. A full client
+# cap is refused before the 101 response.
 # Input: configuration, serving state and the client record (its
 #        in-buffer holds the request head; any bytes past the head
 #        stay buffered as frame bytes).
@@ -1929,10 +1942,13 @@ sub _answer_handshake {
     my $end = index( $client->{in}, "\r\n\r\n" );
     my $head = substr( $client->{in}, 0, $end );
     $client->{in} = substr( $client->{in}, $end + 4 );
-    my %headers;
+    my ( %headers, %header_count );
     for my $line ( split /\r\n/, $head ) {
-        my ( $name, $value ) = split /:\s*/, $line, 2;
-        $headers{ lc $name } = $value if defined $name && defined $value;
+        my ( $name, $value ) = $line =~ /\A([^:]+):[ \t]*(.*)\z/s;
+        next if !defined $name;
+        $name = lc $name;
+        $header_count{$name}++ if $name eq 'host' || $name eq 'origin' || $name eq 'referer';
+        $headers{$name} = $value;
     }
     $client->{cookie}  = $headers{cookie};
     $client->{referer} = $headers{referer};
@@ -1946,20 +1962,42 @@ sub _answer_handshake {
         delete $state->{clients}{$fd} if defined $fd;
         return;
     }
+    for my $name (qw(host origin referer)) {
+        if ( ( $header_count{$name} // 0 ) > 1 ) {
+            _refuse_handshake( $state, $client, "duplicate $name header" );
+            return;
+        }
+    }
     my $host = $headers{host};
-    if ( defined $host && $host ne ''
-        && !$state->{auth}->host_is_local_alias(
-            host                 => $host,
-            extra_loopback_hosts => $state->{sans},
-        ) )
-    {
-        _refuse_handshake( $state, $client, 'untrusted Host' );
-        return;
+    if ( defined $host && $host ne '' ) {
+        $host =~ s/\A[ \t]+|[ \t]+\z//g;
+        my $parts = authority_parts($host);
+        if ( !$parts || !$parts->{valid} ) {
+            _refuse_handshake( $state, $client, 'malformed Host port' );
+            return;
+        }
+        if ( !$state->{auth}->host_is_local_alias(
+                host                 => $host,
+                extra_loopback_hosts => $state->{sans},
+            ) )
+        {
+            _refuse_handshake( $state, $client, 'untrusted Host' );
+            return;
+        }
+        if ( $parts->{has_port}
+            && ( !defined $state->{listener_port}
+                || $parts->{port} != $state->{listener_port} ) )
+        {
+            _refuse_handshake( $state, $client, 'Host port does not match WebSocket listener' );
+            return;
+        }
     }
     my ( $source, $source_kind ) = _browser_source( \%headers );
-    if ( $source ne ''
-        && !_source_is_same_site( $state, $source, $host ) )
-    {
+    if ( $source ne '' && !defined $state->{serving_port} ) {
+        _refuse_handshake( $state, $client, 'serving port is unavailable for browser source' );
+        return;
+    }
+    if ( $source ne '' && !_source_is_same_site( $state, $source ) ) {
         _refuse_handshake( $state, $client, "cross-site $source_kind" );
         return;
     }
@@ -2026,48 +2064,28 @@ sub _browser_source {
     return ( '', 'Origin' );
 }
 
-# _source_is_same_site($state, $source, $host)
-# Decides whether one Origin or Referer value names this dashboard
-# itself, mirroring the web layer's same-site rule: the serialized
-# authority must equal the request's own Host header, or the source
-# host must be a trusted local alias through Auth. An opaque "null"
-# origin never matches.
-# Input: serving state, the source header value, and the request's
-#        Host header.
-# Output: boolean true when the source is this dashboard's own.
+# _source_is_same_site($state, $source)
+# Decides whether an Origin or Referer names this dashboard itself. Its host
+# must be a trusted local alias and its effective scheme port must match the
+# actual public serving port. A Host-equality shortcut is not a trust path.
+# Input: serving state and the source header value.
+# Output: true when the source is this dashboard's own.
 sub _source_is_same_site {
-    my ( $state, $source, $host ) = @_;
-    my $authority = _source_authority($source);
+    my ( $state, $source ) = @_;
+    my $authority = source_authority($source);
     return 0 if !defined $authority;
-    my $request_host = defined $host && !ref $host ? lc $host : '';
-    $request_host =~ s/^\s+//;
-    $request_host =~ s/\s+$//;
-    return 1 if $request_host ne '' && lc($authority) eq $request_host;
-    return 1 if $state->{auth}->host_is_local_alias(
+    return 0 if !$state->{auth}->host_is_local_alias(
         host                 => $authority,
         extra_loopback_hosts => $state->{sans},
     );
-    return 0;
-}
-
-# _source_authority($value)
-# Extracts the host[:port] authority from one Origin or Referer
-# header value, mirroring the web layer: everything from the first
-# path, query or fragment delimiter is dropped, and the opaque
-# "null" origin and values with embedded userinfo or whitespace are
-# unparsable, which callers treat as foreign.
-# Input: raw header string.
-# Output: authority string, or undef when unparsable.
-sub _source_authority {
-    my ($value) = @_;
-    return undef if !defined $value;
-    $value =~ s/^\s+//;
-    $value =~ s/\s+$//;
-    return undef if $value eq '' || lc($value) eq 'null';
-    return undef if $value !~ m{\A[A-Za-z][A-Za-z0-9+.-]*://([^/?#]+)}s;
-    my $authority = $1;
-    return undef if $authority =~ /[\@\s]/;
-    return $authority;
+    return 0 if !defined $state->{serving_port};
+    my ($scheme) = ( $source // '' ) =~ /\A\s*([A-Za-z][A-Za-z0-9+.-]*):\/\//s;
+    my %default_port = ( http => 80, ws => 80, https => 443, wss => 443 );
+    my $effective_port = effective_authority_port(
+        $authority,
+        $default_port{ lc( $scheme // '' ) },
+    );
+    return defined $effective_port && $effective_port == $state->{serving_port} ? 1 : 0;
 }
 
 # _decode_file_text($bytes)

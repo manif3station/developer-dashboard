@@ -1949,6 +1949,9 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
             return bless {}, 'Local::Issue547::SetupSocket';
         };
         local *Local::Issue547::SetupSocket::blocking = sub { return 1 };
+        # _serve_setup records the adopted listener's port; keep this
+        # descriptor stub compatible with that production socket contract.
+        local *Local::Issue547::SetupSocket::sockport = sub { return 44301 };
         local *Developer::Dashboard::GoRoutine::context = sub { return '' };
         local *Developer::Dashboard::WebSocket::_prove_ssl_pair = sub {
             my ( $cert_path, $key_path, $expected_digest ) = @_;

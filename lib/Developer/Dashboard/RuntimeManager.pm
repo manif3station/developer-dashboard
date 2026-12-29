@@ -236,7 +236,7 @@ sub start_web {
         # a later stop proves it instead of guessing from a
         # title. Best effort beside the serve itself.
         eval { $self->{files}->write( 'web_pid', "$$\n" ); 1; };
-        my $companion_started = eval { $self->_start_websocket_companion; 1 };
+        my $companion_started = eval { $self->_start_websocket_companion($port); 1 };
         if ( !$companion_started ) {
             my $companion_error = $@ || 'the websocket companion did not start';
             $self->_clear_own_web_starting_record;
@@ -343,29 +343,32 @@ sub start_web {
     );
 }
 
-# _start_websocket_companion()
+# _start_websocket_companion($serving_port)
 # Starts the item 80 WebSocket server (Developer::Dashboard::WebSocket)
 # alongside the foreground web service, so the websocket lifecycle
 # follows the web: it starts with the web, on the web settings'
-# websocket port, and its listener is released when the web stops.
+# websocket port, and its listener is released when the web stops. The
+# actual public serving port is passed explicitly so an overridden --port
+# and an SSL front-proxy use the same value for handshake source checks.
 # A companion that cannot start is reported as a warning for a
 # plain web serve. Under an SSL serve, every companion start
 # failure is fatal: the web must not be recorded as running when
 # its required wss endpoint is unavailable. A retained companion
 # is asked to start again so its own lifecycle check can detect a
 # retired serving loop and restart that generation.
-# Input: none.
+# Input: actual public serving port selected by start_web.
 # Output: true when the companion is running, false when it is not.
 sub _start_websocket_companion {
-    my ($self) = @_;
+    my ( $self, $serving_port ) = @_;
     my $ssl = $ENV{DEVELOPER_DASHBOARD_WEB_SSL} ? 1 : 0;
     my $started = eval {
         my $server = $self->{websocket_server};
         if ( !$server ) {
             require Developer::Dashboard::WebSocket;
             $server = Developer::Dashboard::WebSocket->new(
-                paths => $self->{paths},
-                ssl   => $ssl,
+                paths        => $self->{paths},
+                serving_port => $serving_port,
+                ssl          => $ssl,
             );
             # Issue 343, arm one: register this process's
             # companion teardown as the web server's close hook,
