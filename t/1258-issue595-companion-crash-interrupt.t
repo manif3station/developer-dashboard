@@ -1,0 +1,538 @@
+#!/usr/bin/env perl
+
+use strict;
+use warnings;
+
+use File::Path qw(make_path);
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use Capture::Tiny qw(capture);
+use IO::Socket::INET;
+use Test::More;
+use Time::HiRes qw(CLOCK_MONOTONIC clock_gettime sleep);
+
+use lib File::Spec->catdir( $Bin, 'lib' );
+use lib File::Spec->catdir( $Bin, '..', 'lib' );
+use Developer::Dashboard::Config;
+use Developer::Dashboard::GoRoutine qw(spawn process_exited wait_process terminate_process);
+use Developer::Dashboard::PathRegistry;
+use Local::WebSocketProbe;
+
+require Developer::Dashboard::WebSocket;
+
+if ( @ARGV && $ARGV[0] eq '--issue595-term-driver' ) {
+    shift @ARGV;
+    _run_term_driver(@ARGV);
+    exit 0;
+}
+
+plan skip_all => 'lsof is required to inspect only this fixture listener port'
+  if $^O ne 'MSWin32' && !grep { -x File::Spec->catfile( $_, 'lsof' ) } File::Spec->path;
+
+my $neighbour_cleanup_ok = eval {
+    _stop_neighbour_for_end( bless( {}, 'Local::Issue595::FailingStop' ), undef, undef );
+    1;
+};
+my $neighbour_cleanup_error = $@;
+ok( !$neighbour_cleanup_ok && $neighbour_cleanup_error =~ /fixture neighbour stop failed/,
+    'END cleanup surfaces a neighbour stop failure' );
+
+my $repo_root = File::Spec->catdir( $Bin, '..' );
+my $home = tempdir( CLEANUP => 1 );
+my $neighbour_home = tempdir( CLEANUP => 1 );
+my ( $server, $neighbour );
+my ( $term_driver_pid, $term_companion_pid );
+my ( $neighbour_port, $neighbour_pid );
+my ( $server_started, $neighbour_started ) = ( 0, 0 );
+my $server_crash_reaped = 0;
+my ( $interrupt_driver_pid, $interrupt_companion_pid );
+
+END {
+    local $?;
+    if ( $server_started && $server && !$server_crash_reaped ) {
+        # Cleanup goes through the owning controller. The known crash path is
+        # the only case skipped above; every other stop failure must fail TAP.
+        $server->stop;
+    }
+    if ( $neighbour_started && $neighbour ) {
+        _stop_neighbour_for_end( $neighbour, $neighbour_port, $neighbour_pid );
+    }
+    if ( defined $term_driver_pid && $term_driver_pid > 0 && !process_exited($term_driver_pid) ) {
+        terminate_process( $term_driver_pid, 'KILL' );
+        my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+        while ( !process_exited($term_driver_pid) && clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
+            sleep 0.05;
+        }
+    }
+    wait_process($term_driver_pid)
+      if defined $term_driver_pid && $term_driver_pid > 0 && process_exited($term_driver_pid);
+    if ( defined $term_companion_pid && $term_companion_pid > 0 ) {
+        my $companion_deadline = clock_gettime(CLOCK_MONOTONIC) + 10;
+        while ( !process_exited($term_companion_pid)
+            && clock_gettime(CLOCK_MONOTONIC) < $companion_deadline ) {
+            sleep 0.05;
+        }
+        die "fixture-owned companion $term_companion_pid survived parent-pipe cleanup\n"
+          if !process_exited($term_companion_pid);
+    }
+    if ( defined $interrupt_driver_pid && $interrupt_driver_pid > 0
+        && !process_exited($interrupt_driver_pid) )
+    {
+        terminate_process( $interrupt_driver_pid, 'KILL' );
+        my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+        while ( !process_exited($interrupt_driver_pid) && clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
+            sleep 0.05;
+        }
+    }
+    wait_process($interrupt_driver_pid)
+      if defined $interrupt_driver_pid && $interrupt_driver_pid > 0 && process_exited($interrupt_driver_pid);
+    if ( defined $interrupt_companion_pid && $interrupt_companion_pid > 0 ) {
+        my $deadline = clock_gettime(CLOCK_MONOTONIC) + 10;
+        while ( !process_exited($interrupt_companion_pid) && clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
+            sleep 0.05;
+        }
+        die "fixture-owned SIGINT companion $interrupt_companion_pid survived parent-pipe cleanup\n"
+          if !process_exited($interrupt_companion_pid);
+    }
+}
+
+my $paths = _paths_for($home);
+$server = Developer::Dashboard::WebSocket->new( paths => $paths, setup_seconds => 30 );
+my $started = eval { $server->start; 1 };
+my $start_error = $@;
+$server_started = $started ? 1 : 0;
+ok( $started, 'the monitored WebSocket service starts' ) or diag $start_error;
+my $port = $started ? $server->port : undef;
+my $companion_pid = $started ? $server->{companion}->pid : undef;
+ok( defined $companion_pid && $companion_pid > 0,
+    'the monitored service exposes the exact companion process it owns' );
+my $companion_identity = defined $companion_pid ? _process_record($companion_pid) : undef;
+ok( $companion_identity && defined $companion_identity->{generation},
+    'the exact companion process generation is recorded before crash injection' );
+my $reused_companion_identity = $companion_identity
+  ? { %{$companion_identity}, generation => $companion_identity->{generation} . '-reused' }
+  : undef;
+ok( !_same_process_generation( $companion_identity, $reused_companion_identity ),
+    'a reused PID with a different creation generation is rejected' );
+my $owners_before = defined $port ? Local::WebSocketProbe::listener_owners($port) : [];
+ok( @{$owners_before}, 'the monitored port has an observed listener before the companion crash' );
+is_deeply( $owners_before, [ defined $companion_pid ? $companion_pid : () ],
+    'the companion is the sole observed owner of its listener' );
+my ( $client, $status ) = defined $port
+  ? Local::WebSocketProbe::ws_handshake($port)
+  : ( undef, undef );
+ok( $client && ( $status // q{} ) =~ /\AHTTP\/1\.1 101\b/,
+    'the exact companion serves a real WebSocket upgrade before failure' );
+close $client if $client;
+
+$neighbour = Developer::Dashboard::WebSocket->new( paths => _paths_for($neighbour_home), setup_seconds => 30 );
+my $neighbour_started_ok = eval { $neighbour->start; 1 };
+my $neighbour_start_error = $@;
+$neighbour_started = $neighbour_started_ok ? 1 : 0;
+ok( $neighbour_started_ok, 'an independent neighbour WebSocket service starts' )
+  or diag $neighbour_start_error;
+$neighbour_port = $neighbour_started_ok ? $neighbour->port : undef;
+$neighbour_pid = $neighbour_started_ok ? $neighbour->{companion}->pid : undef;
+my $neighbour_owners = defined $neighbour_port
+  ? Local::WebSocketProbe::listener_owners($neighbour_port)
+  : [];
+ok( @{$neighbour_owners}, 'the neighbour port has an observed listener before failure' );
+is_deeply( $neighbour_owners, [ defined $neighbour_pid ? $neighbour_pid : () ],
+    'the neighbour listener has its own observed companion owner' );
+my ( $neighbour_client, $neighbour_status ) = defined $neighbour_port
+  ? Local::WebSocketProbe::ws_handshake($neighbour_port)
+  : ( undef, undef );
+ok( $neighbour_client && ( $neighbour_status // q{} ) =~ /\AHTTP\/1\.1 101\b/,
+    'the neighbour serves a real WebSocket upgrade before failure' );
+close $neighbour_client if $neighbour_client;
+
+my $current_companion_identity = defined $companion_pid ? _process_record($companion_pid) : undef;
+my $same_companion_generation = _same_process_generation(
+    $companion_identity, $current_companion_identity );
+ok( $same_companion_generation,
+    'the companion PID still identifies the originally recorded process generation' );
+my $owners_before_kill = defined $port ? Local::WebSocketProbe::listener_owners($port) : [];
+my $companion_is_sole_owner = defined $companion_pid
+  && @{$owners_before_kill} == 1
+  && $owners_before_kill->[0] == $companion_pid ? 1 : 0;
+ok( $companion_is_sole_owner,
+    'the recorded companion is still the sole owner immediately before crash injection' );
+my $companion_killed = $same_companion_generation && $companion_is_sole_owner
+  ? terminate_process( $companion_pid, 'KILL' )
+  : 0;
+ok( $companion_killed, 'the fixture terminates only the recorded companion process' );
+my $companion_exit_deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+while ( defined $companion_pid && !process_exited($companion_pid)
+    && clock_gettime(CLOCK_MONOTONIC) < $companion_exit_deadline ) {
+    sleep 0.05;
+}
+my $companion_exited = defined $companion_pid && process_exited($companion_pid) ? 1 : 0;
+ok( $companion_exited, 'the recorded companion process has exited' );
+
+my $restart_result = eval { $server->start; 1 };
+my $crash_report = $@;
+$server_crash_reaped = 1
+  if defined $companion_pid
+  && $crash_report =~ /WebSocket companion \Q$companion_pid\E exited with status (?!0)\d+; serving teardown was not proven stopped/;
+ok( !$restart_result, 'the owning WebSocket server refuses to hide a crashed companion' )
+  or diag 'unexpected start result after companion crash';
+like( $crash_report,
+    defined $companion_pid
+      ? qr/WebSocket companion \Q$companion_pid\E exited with status (?!0)\d+; serving teardown was not proven stopped/
+      : qr/WebSocket companion .* exited with status (?!0)\d+; serving teardown was not proven stopped/,
+    'the loud crash report names the exact failed companion generation and nonzero status' );
+
+my $listener_deadline = clock_gettime(CLOCK_MONOTONIC) + 10;
+my $owners_after_crash = defined $port ? Local::WebSocketProbe::listener_owners($port) : [];
+while ( defined $port && @{$owners_after_crash} && clock_gettime(CLOCK_MONOTONIC) < $listener_deadline ) {
+    sleep 0.05;
+    $owners_after_crash = Local::WebSocketProbe::listener_owners($port);
+}
+is_deeply( $owners_after_crash, [],
+    'the failed companion releases its listener within ten seconds' );
+ok( defined $neighbour_pid && !process_exited($neighbour_pid),
+    'companion failure leaves the neighbour process alive' );
+is_deeply( defined $neighbour_port ? Local::WebSocketProbe::listener_owners($neighbour_port) : [],
+    $neighbour_owners, 'companion failure leaves the neighbour listener owner unchanged' );
+my ( $neighbour_after_client, $neighbour_after_status ) = defined $neighbour_port
+  ? Local::WebSocketProbe::ws_handshake($neighbour_port)
+  : ( undef, undef );
+ok( $neighbour_after_client && ( $neighbour_after_status // q{} ) =~ /\AHTTP\/1\.1 101\b/,
+    'the neighbour still serves WebSocket upgrades after companion failure' );
+close $neighbour_after_client if $neighbour_after_client;
+
+my $term_home = tempdir( CLEANUP => 1 );
+my $term_ready = File::Spec->catfile( $term_home, 'term-ready.txt' );
+my $term_port = _reserve_port();
+$term_driver_pid = spawn(
+    [ $^X, "-I$repo_root/lib", "-I$repo_root/blib/lib", "-I$repo_root/blib/arch",
+      $0, '--issue595-term-driver', $term_home, $term_port, $term_ready ],
+    { cwd => $repo_root, env => { HOME => $term_home } },
+);
+ok( defined $term_driver_pid && $term_driver_pid > 0,
+    'the signal-path service parent starts as a fixture-owned process' );
+my $ready_line = _wait_for_ready( $term_ready, 60 );
+my ( $ready_port, $ready_companion ) = defined $ready_line
+  ? $ready_line =~ /\AREADY ([1-9][0-9]*) ([1-9][0-9]*)\z/
+  : ();
+$term_companion_pid = $ready_companion if defined $ready_companion;
+is( $ready_port, $term_port, 'the signal-path parent reports its configured ready port' );
+ok( defined $term_companion_pid && $term_companion_pid > 0,
+    'the signal-path readiness report names its companion process' );
+my $term_owners_before = Local::WebSocketProbe::listener_owners($term_port);
+ok( @{$term_owners_before}, 'the signal-path port has an observed listener before termination' );
+is_deeply( $term_owners_before,
+    [ defined $term_companion_pid ? $term_companion_pid : () ],
+    'the signal-path companion alone owns the reported listener before termination' );
+
+my $term_sent = defined $term_driver_pid ? terminate_process( $term_driver_pid, 'TERM' ) : 0;
+ok( $term_sent, 'the fixture terminates the owning parent through the TERM path' );
+my $parent_exit_deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+while ( defined $term_driver_pid && !process_exited($term_driver_pid)
+    && clock_gettime(CLOCK_MONOTONIC) < $parent_exit_deadline ) {
+    sleep 0.05;
+}
+my $parent_exited = defined $term_driver_pid && process_exited($term_driver_pid) ? 1 : 0;
+wait_process($term_driver_pid) if $parent_exited;
+ok( $parent_exited, 'the exact signal-path parent exits and is reaped' );
+
+my $term_cleanup_deadline = clock_gettime(CLOCK_MONOTONIC) + 10;
+my $term_owners_after = Local::WebSocketProbe::listener_owners($term_port);
+my $term_companion_exited = defined $term_companion_pid ? process_exited($term_companion_pid) : 0;
+while ( clock_gettime(CLOCK_MONOTONIC) < $term_cleanup_deadline
+    && ( @{$term_owners_after} || !$term_companion_exited ) ) {
+    sleep 0.05;
+    $term_owners_after = Local::WebSocketProbe::listener_owners($term_port);
+    $term_companion_exited = defined $term_companion_pid ? process_exited($term_companion_pid) : 0;
+}
+is_deeply( $term_owners_after, [],
+    'parent termination closes the companion listener within ten seconds' );
+ok( $term_companion_exited,
+    'parent termination ends the exact companion process without an orphan' );
+ok( defined $neighbour_pid && !process_exited($neighbour_pid),
+    'parent termination leaves the neighbour process alive' );
+is_deeply( defined $neighbour_port ? Local::WebSocketProbe::listener_owners($neighbour_port) : [],
+    $neighbour_owners, 'parent termination leaves the neighbour listener owner unchanged' );
+my ( $term_neighbour_client, $term_neighbour_status ) = defined $neighbour_port
+  ? Local::WebSocketProbe::ws_handshake($neighbour_port)
+  : ( undef, undef );
+ok( $term_neighbour_client && ( $term_neighbour_status // q{} ) =~ /\AHTTP\/1\.1 101\b/,
+    'the neighbour still serves WebSocket upgrades after parent termination' );
+close $term_neighbour_client if $term_neighbour_client;
+
+SKIP: {
+    skip 'POSIX SIGINT is not available on Windows', 12 if $^O eq 'MSWin32';
+    my $interrupt_home = tempdir( CLEANUP => 1 );
+    my $interrupt_ready = File::Spec->catfile( $interrupt_home, 'interrupt-ready.txt' );
+    my $interrupt_port = _reserve_port();
+    $interrupt_driver_pid = spawn(
+        [ $^X, "-I$repo_root/lib", "-I$repo_root/blib/lib", "-I$repo_root/blib/arch",
+          $0, '--issue595-term-driver', $interrupt_home, $interrupt_port, $interrupt_ready ],
+        { cwd => $repo_root, env => { HOME => $interrupt_home } },
+    );
+    ok( defined $interrupt_driver_pid && $interrupt_driver_pid > 0,
+        'the SIGINT-path service parent starts as a fixture-owned process' );
+    my $interrupt_ready_line = _wait_for_ready( $interrupt_ready, 60 );
+    my ( $interrupt_ready_port, $interrupt_ready_companion ) = defined $interrupt_ready_line
+      ? $interrupt_ready_line =~ /\AREADY ([1-9][0-9]*) ([1-9][0-9]*)\z/
+      : ();
+    $interrupt_companion_pid = $interrupt_ready_companion if defined $interrupt_ready_companion;
+    is( $interrupt_ready_port, $interrupt_port,
+        'the SIGINT-path parent reports its configured ready port' );
+    ok( defined $interrupt_companion_pid && $interrupt_companion_pid > 0,
+        'the SIGINT-path readiness report names its companion process' );
+    my $interrupt_owners_before = Local::WebSocketProbe::listener_owners($interrupt_port);
+    ok( @{$interrupt_owners_before}, 'the SIGINT-path port has an observed listener before interruption' );
+    is_deeply( $interrupt_owners_before,
+        [ defined $interrupt_companion_pid ? $interrupt_companion_pid : () ],
+        'the SIGINT-path companion alone owns the reported listener before interruption' );
+
+    my $interrupt_sent = defined $interrupt_driver_pid
+      ? terminate_process( $interrupt_driver_pid, 'INT' ) : 0;
+    ok( $interrupt_sent, 'the fixture sends SIGINT only to the owning parent' );
+    my $interrupt_parent_deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+    while ( defined $interrupt_driver_pid && !process_exited($interrupt_driver_pid)
+        && clock_gettime(CLOCK_MONOTONIC) < $interrupt_parent_deadline )
+    {
+        sleep 0.05;
+    }
+    my $interrupt_parent_exited = defined $interrupt_driver_pid && process_exited($interrupt_driver_pid) ? 1 : 0;
+    wait_process($interrupt_driver_pid) if $interrupt_parent_exited;
+    ok( $interrupt_parent_exited, 'the exact SIGINT-path parent exits and is reaped' );
+
+    my $interrupt_cleanup_deadline = clock_gettime(CLOCK_MONOTONIC) + 10;
+    my $interrupt_owners_after = Local::WebSocketProbe::listener_owners($interrupt_port);
+    my $interrupt_companion_exited = defined $interrupt_companion_pid
+      ? process_exited($interrupt_companion_pid) : 0;
+    while ( clock_gettime(CLOCK_MONOTONIC) < $interrupt_cleanup_deadline
+        && ( @{$interrupt_owners_after} || !$interrupt_companion_exited ) )
+    {
+        sleep 0.05;
+        $interrupt_owners_after = Local::WebSocketProbe::listener_owners($interrupt_port);
+        $interrupt_companion_exited = defined $interrupt_companion_pid
+          ? process_exited($interrupt_companion_pid) : 0;
+    }
+    is_deeply( $interrupt_owners_after, [],
+        'SIGINT closes the companion listener within ten seconds' );
+    ok( $interrupt_companion_exited,
+        'SIGINT ends the exact companion process without an orphan' );
+    ok( defined $neighbour_pid && !process_exited($neighbour_pid),
+        'SIGINT leaves the neighbour process alive' );
+    is_deeply( defined $neighbour_port ? Local::WebSocketProbe::listener_owners($neighbour_port) : [],
+        $neighbour_owners, 'SIGINT leaves the neighbour listener owner unchanged' );
+    my ( $interrupt_neighbour_client, $interrupt_neighbour_status ) = defined $neighbour_port
+      ? Local::WebSocketProbe::ws_handshake($neighbour_port)
+      : ( undef, undef );
+    ok( $interrupt_neighbour_client && ( $interrupt_neighbour_status // q{} ) =~ /\AHTTP\/1\.1 101\b/,
+        'the neighbour still serves WebSocket upgrades after SIGINT' );
+    close $interrupt_neighbour_client if $interrupt_neighbour_client;
+}
+
+my $neighbour_stopped = $neighbour_started ? eval { $neighbour->stop; 1 } : 0;
+my $neighbour_stop_error = $@;
+$neighbour_started = 0 if $neighbour_stopped;
+ok( $neighbour_stopped, 'the surviving neighbour is explicitly stopped after the pins' )
+  or diag $neighbour_stop_error;
+my $neighbour_owners_after_stop = defined $neighbour_port
+  ? Local::WebSocketProbe::listener_owners($neighbour_port)
+  : [];
+is_deeply( $neighbour_owners_after_stop, [],
+    'the neighbour listener is released by its own confirmed stop' );
+
+done_testing();
+
+sub _paths_for {
+    # Builds an isolated path registry and writes its local WebSocket config.
+    # Inputs are a temporary home and optional fixed port; output is the registry.
+    my ( $home_path, $configured_port ) = @_;
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home            => $home_path,
+        cwd             => $home_path,
+        workspace_roots => [],
+        project_roots   => [],
+    );
+    make_path( $paths->config_root );
+    my $config = Developer::Dashboard::Config->for_paths($paths);
+    $config->save_global(
+        { web => { host => '127.0.0.1', websocket_port => defined $configured_port ? $configured_port : 0 } }
+    );
+    return $paths;
+}
+
+sub _process_record {
+    # Reads the cross-platform parent and creation-generation identity for one process.
+    # Input is a positive PID; output is { ppid, generation } or undef when absent.
+    my ($pid) = @_;
+    return undef if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
+    if ( $^O eq 'linux' ) {
+        my $fh;
+        if ( !open $fh, '<', "/proc/$pid/stat" ) {
+            return undef if !-d "/proc/$pid";
+            die "cannot read live process record /proc/$pid/stat: $!\n";
+        }
+        my $stat = do { local $/; <$fh> };
+        close $fh or die "cannot close process record /proc/$pid/stat: $!\n";
+        my ($tail) = defined $stat ? $stat =~ /\A\d+ \(.*\) (.*)\z/s : ();
+        my @field = split ' ', $tail // q{};
+        return undef if @field < 20 || $field[1] !~ /\A\d+\z/ || $field[19] !~ /\A\d+\z/;
+        return { ppid => 0 + $field[1], generation => $field[19] };
+    }
+    if ( $^O eq 'MSWin32' ) {
+        my $command = "\$p = Get-CimInstance Win32_Process -Filter 'ProcessId = $pid'; if (\$p) { Write-Output \"\$([int]\$p.ParentProcessId)|\$((Get-Date \$p.CreationDate).ToUniversalTime().ToString('o'))\" }";
+        my ( $stdout, $stderr, $exit ) = capture {
+            system( 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', $command );
+        };
+        die "cannot inspect Windows process $pid (exit $exit): $stderr\n" if $exit != 0;
+        my ( $ppid, $generation ) = $stdout =~ /\A\s*(\d+)\|([^\r\n]+)\s*\z/;
+        return undef if !defined $ppid || !defined $generation;
+        return { ppid => 0 + $ppid, generation => $generation };
+    }
+    my ( $stdout, $stderr, $exit ) = capture {
+        system( 'ps', '-p', $pid, '-o', 'ppid=', '-o', 'lstart=' );
+    };
+    return undef if $exit != 0 || $stdout !~ /\A\s*(\d+)\s+(.+?)\s*\z/s;
+    return { ppid => 0 + $1, generation => $2 };
+}
+
+sub _same_process_generation {
+    # Compares a saved process record with a fresh OS record before signalling.
+    # Inputs are two process-record hash references; output is true only when
+    # both parent identity and OS creation generation still match.
+    my ( $expected, $current ) = @_;
+    return 0 if ref($expected) ne 'HASH' || ref($current) ne 'HASH';
+    return 0 if !defined $expected->{ppid} || !defined $current->{ppid};
+    return 0 if !defined $expected->{generation} || !defined $current->{generation};
+    return 0 if $expected->{ppid} != $current->{ppid};
+    return $expected->{generation} eq $current->{generation} ? 1 : 0;
+}
+
+sub _reserve_port {
+    # Reserves then releases one loopback TCP port for a child fixture.
+    # Input is none; output is the selected positive port number.
+    my $reservation = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1',
+        LocalPort => 0,
+        Listen    => 1,
+        Proto     => 'tcp',
+        ReuseAddr => 0,
+    ) or die "cannot reserve a test port: $!";
+    my $port = $reservation->sockport;
+    close $reservation or die "cannot release reserved test port: $!";
+    return $port;
+}
+
+sub _run_term_driver {
+    # Starts a WebSocket owner and publishes its port and companion identity.
+    # Inputs are the home, configured port and readiness path; output is a flushed READY record before waiting.
+    my ( $home_path, $port, $ready_path ) = @_;
+    local $ENV{HOME} = $home_path;
+    my $paths = _paths_for( $home_path, $port );
+    my $server = Developer::Dashboard::WebSocket->new( paths => $paths, setup_seconds => 30 );
+    $server->start;
+    _write_line( $ready_path, 'READY ' . $server->port . ' ' . $server->{companion}->pid . "\n" );
+    while (1) { sleep 1 }
+}
+
+sub _write_line {
+    # Writes one complete newline-terminated readiness record by closing it.
+    # Inputs are the destination path and record; output is true after successful close.
+    my ( $path, $line ) = @_;
+    open my $fh, '>', $path or die "cannot write readiness file '$path': $!";
+    print {$fh} $line or die "cannot write readiness file '$path': $!";
+    close $fh or die "cannot close readiness file '$path': $!";
+    return 1;
+}
+
+sub _wait_for_ready {
+    # Waits for one complete readiness line within a monotonic deadline.
+    # Inputs are the file path and timeout seconds; output is the line without newline or undef.
+    my ( $path, $seconds ) = @_;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
+    while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
+        if ( -f $path ) {
+            open my $fh, '<', $path or die "cannot read readiness file '$path': $!";
+            my $line = <$fh>;
+            close $fh or die "cannot close readiness file '$path': $!";
+            if ( defined $line && $line =~ /\n\z/ ) {
+                chomp $line;
+                return $line;
+            }
+        }
+        sleep 0.05;
+    }
+    return undef;
+}
+
+sub _stop_neighbour_for_end {
+    # Stops the neighbour and proves its listener and companion are gone.
+    # Inputs are the WebSocket controller, listener port, and companion PID;
+    # output is true only after stop and cleanup are confirmed, otherwise dies.
+    my ( $controller, $port, $pid ) = @_;
+    my $stopped = eval { $controller->stop; 1 };
+    my $stop_error = $@;
+    die "END cleanup could not stop the neighbour WebSocket service: "
+      . ( $stop_error || 'stop returned without confirmation' )
+      if !$stopped;
+    my $remaining_owners = defined $port
+      ? Local::WebSocketProbe::listener_owners($port)
+      : [];
+    die "END cleanup left neighbour listener owners on port $port: "
+      . join( q{, }, @{$remaining_owners} ) . "\n"
+      if @{$remaining_owners};
+    die "END cleanup left neighbour companion $pid alive\n"
+      if defined $pid && !process_exited($pid);
+    return 1;
+}
+
+package Local::Issue595::FailingStop;
+
+sub stop {
+    die "fixture neighbour stop failed\n";
+}
+
+package main;
+
+__END__
+
+=head1 NAME
+
+t/1258-issue595-companion-crash-interrupt.t - pin companion crash and parent termination cleanup
+
+=head1 PURPOSE
+
+This native Issue 595 pin kills the exact WebSocket companion, requires its owning server to report the failed generation with a nonzero status, and proves the listener is released while a neighbour remains usable. It then terminates a separate service parent through the TERM path and verifies that control-pipe EOF ends its exact companion without leaving the listener behind.
+
+=head1 WHY IT EXISTS
+
+Issue 595 requires loud companion-crash detection, bounded cleanup, parent termination cleanup, and neighbour safety. Ordinary stop and restart pins do not prove that a dead companion is identified or that an independently running service is left alone.
+
+=head1 WHEN TO USE
+
+Run this pin while changing companion supervision, process identity, control-pipe EOF handling, signal termination, or listener cleanup.
+
+=head1 HOW TO USE
+
+  d2 exec prove -blv t/1258-issue595-companion-crash-interrupt.t
+
+The test uses temporary dashboard homes, local loopback ports, one fixture-owned neighbour, and the platform's listener inspection helper. It does not contact external services or inspect unrelated listeners.
+
+=head1 WHAT USES IT
+
+The Issue 595 native-pins workflow runs this file on Linux AMD64, Linux ARM64, macOS, and Windows. Windows uses the repository's process termination helper for the TERM-labelled parent termination path; POSIX runners send SIGTERM. A POSIX-only SIGINT case separately proves the Ctrl-C interruption path closes the owning parent and companion without disturbing the neighbour.
+
+=head1 EXAMPLES
+
+Run only the lifecycle regression pin:
+
+  d2 exec prove -blv t/1258-issue595-companion-crash-interrupt.t
+
+Run it beside the parent-crash and restart pins:
+
+  d2 exec prove -blv t/1249-issue595-websocket-restart.t t/1255-issue595-parent-crash-native.t t/1258-issue595-companion-crash-interrupt.t
+
+=head1 LIMITS
+
+The test proves one direct companion failure and one parent TERM/termination path with exact fixture-owned identities. It does not replace the threadless realtime, authentication, session-revocation, TLS, malformed-control-frame, or port-identity pins. A named skip for missing POSIX C<lsof> is a skip, never a pass.
+
+=cut

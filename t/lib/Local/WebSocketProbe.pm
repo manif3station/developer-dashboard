@@ -173,7 +173,7 @@ sub listener_owners {
       if !defined $port || $port !~ /\A[1-9][0-9]*\z/;
     my ( $stdout, $stderr, $exit );
     if ( $^O eq 'MSWin32' ) {
-        my $command = "Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | ForEach-Object { \$_.OwningProcess }";
+        my $command = "try { Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop | ForEach-Object { \$_.OwningProcess } } catch { if (\$_.CategoryInfo.Category -eq 'ObjectNotFound' -and \$_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound_*,Get-NetTCPConnection') { exit 0 }; [Console]::Error.WriteLine(\$_); exit 1 }";
         ( $stdout, $stderr, $exit ) = capture {
             system( 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', $command );
         };
@@ -473,7 +473,9 @@ t/1242-issue595-websocket-launcher.t and
 t/1249-issue595-websocket-restart.t use C<listener_owners> to prove that the
 exact companion PID which owned a listener before shutdown no longer owns it
 after shutdown. The helper fails visibly if its operating-system inspection
-command fails; an empty owner list means the queried port has no listener.
+command fails. On Windows, only the provider's explicit C<ObjectNotFound>
+result means the queried port has no listener; access and provider errors
+remain failures.
 
 =head1 EXAMPLES
 

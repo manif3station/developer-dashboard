@@ -24,13 +24,32 @@ use Local::WebSocketProbe;
 
 plan skip_all => 'lsof is required to inspect only this fixture listener port'
   if $^O eq 'linux' && !grep { -x File::Spec->catfile( $_, 'lsof' ) } File::Spec->path;
-plan tests => 21;
+plan tests => 30;
 
 my @procfs_visibility_errors;
 my %reaped_child_pids;
+my ( $cleanup_probe_pid, $cleanup_probe_ticks );
 
 ok( !_generation_is_gone( 900001, '12', sub { undef }, sub { 1 } ),
     'an unreadable live PID is not mistaken for a gone generation' );
+ok( !_original_listener_owners_gone( [], [] ),
+    'an empty pre-stop owner set cannot prove listener release' );
+ok( _original_listener_owners_gone( [ 1001 ], [ 2002 ] ),
+    'a different process reusing the released port does not count as the original owner' );
+ok( !_original_listener_owners_gone( [ 1001 ], [ 1001, 2002 ] ),
+    'a post-stop listener still owned by the original process is not released' );
+
+my $owner_diagnostic;
+{
+    no warnings qw(redefine once);
+    local *Local::WebSocketProbe::listener_owners = sub {
+        die "issue 595 pin: owner inspection failed deliberately\n";
+    };
+    $owner_diagnostic = _listener_owners_diagnostic( 54321, 'websocket_owners' );
+}
+like( $owner_diagnostic,
+    qr/websocket_owners inspection failed: issue 595 pin: owner inspection failed deliberately/,
+    'listener-owner diagnostic reports inspection errors without replacing the shutdown assertion' );
 
 my $repo_root = File::Spec->catdir( $Bin, '..' );
 my $dashboard = File::Spec->catfile( $repo_root, 'bin', 'd2' );
@@ -107,6 +126,20 @@ ok( $client && ( $status // q{} ) =~ /\AHTTP\/1\.1 101\b/,
     'serve child snapshot: ' . _process_snapshot($serve_pid);
 close $client if $client;
 
+my ( $public_origin, $public_origin_status ) = Local::WebSocketProbe::ws_handshake(
+    $ws_port, origin => "http://127.0.0.1:$web_port",
+);
+like( $public_origin_status // q{}, qr/\AHTTP\/1\.1 101\b/,
+    'the companion accepts the actual public HTTP port independently of its WebSocket listener' );
+close $public_origin if $public_origin;
+
+my ( $wrong_public_origin, $wrong_public_origin_status ) = Local::WebSocketProbe::ws_handshake(
+    $ws_port, origin => 'http://127.0.0.1:' . ( $web_port + 1 ),
+);
+like( $wrong_public_origin_status // q{}, qr/\AHTTP\/1\.1 403\b/,
+    'the companion refuses a same-host Origin on a different public port' );
+close $wrong_public_origin if $wrong_public_origin;
+
 my ( $authenticated, $authenticated_status ) = _wait_for_handshake( $ws_port, $cookie );
 ok( $authenticated && ( $authenticated_status // q{} ) =~ /\AHTTP\/1\.1 101\b/,
     'the public service accepts a valid session cookie on the WebSocket handshake' )
@@ -129,6 +162,9 @@ ok( $recovered && ( $recovered_status // q{} ) =~ /\AHTTP\/1\.1 101\b/,
 close $recovered if $recovered;
 
 my $owner_pid = _listener_owner_pid($ws_port);
+my $original_listener_owners = Local::WebSocketProbe::listener_owners($ws_port);
+ok( @{$original_listener_owners},
+    'the listener has at least one observed owner before service shutdown' );
 SKIP: {
     skip 'listener process identity reads Linux procfs only; run the native platform pin here', 2
       if $^O ne 'linux';
@@ -172,20 +208,29 @@ my ( $neighbour_exited, $neighbour_reaped ) = $neighbour_pid
 ok( $neighbour_exited && $neighbour_reaped,
     'the fixture cleans up and reaps its exact unrelated child' );
 
-my $closed_deadline = clock_gettime(CLOCK_MONOTONIC) + 3;
-my $listener_closed = 0;
-while ( clock_gettime(CLOCK_MONOTONIC) < $closed_deadline ) {
-    my $probe = IO::Socket::INET->new(
-        PeerAddr => '127.0.0.1', PeerPort => $ws_port, Proto => 'tcp', Timeout => 0.2,
-    );
-    if ( !$probe ) {
-        $listener_closed = 1;
-        last;
-    }
-    close $probe;
-    sleep 0.05;
-}
-ok( $listener_closed, 'the WebSocket listener refuses connections after service termination' );
+my $listener_owners_after_shutdown = Local::WebSocketProbe::listener_owners($ws_port);
+ok( _original_listener_owners_gone( $original_listener_owners, $listener_owners_after_shutdown ),
+    'the original WebSocket listener owner is gone after service termination' )
+  or diag 'original owners before shutdown=[' . join( q{,}, @{$original_listener_owners} )
+    . ']; owners after shutdown=[' . join( q{,}, @{$listener_owners_after_shutdown} )
+    . ']; serve child: ' . _process_snapshot($serve_pid);
+$cleanup_probe_pid = spawn(
+    [ $^X, '-e', 'sleep 120' ],
+    { cwd => $home, env => { HOME => $home } },
+);
+$cleanup_probe_ticks = defined $cleanup_probe_pid ? _process_start_ticks($cleanup_probe_pid) : undef;
+my $seeded_cleanup_status = 7 << 8;
+$? = $seeded_cleanup_status;
+my $cleanup_probe_result = eval {
+    _cleanup_test_children( [ $cleanup_probe_pid, $cleanup_probe_ticks ] );
+    1;
+};
+my $cleanup_probe_error = $@;
+my $cleanup_status_after = $?;
+ok( $cleanup_probe_result, 'the shared END cleanup helper stops and reaps a fixture child' )
+  or diag $cleanup_probe_error;
+is( $cleanup_status_after, $seeded_cleanup_status,
+    'child cleanup preserves a pre-existing non-zero test exit status' );
 SKIP: {
     skip 'listener process identity reads Linux procfs only; run the native platform pin here', 1
       if $^O ne 'linux';
@@ -203,29 +248,81 @@ SKIP: {
 }
 
 END {
-    if ( defined $serve_pid && $serve_pid && !process_exited($serve_pid) ) {
-        _terminate_and_reap_exact( $serve_pid, $serve_ticks );
+    _cleanup_test_children(
+        [ $serve_pid, $serve_ticks ],
+        [ $neighbour_pid, $neighbour_ticks ],
+        [ $cleanup_probe_pid, $cleanup_probe_ticks ],
+    );
+}
+
+# _original_listener_owners_gone($before, $after)
+# Determines whether every previously observed process stopped owning a port,
+# even if another process acquired that port after shutdown. Inputs are the
+# owner PID arrays captured before and after shutdown; output is true only for
+# a non-empty original set with no original PID remaining in the current set.
+sub _original_listener_owners_gone {
+    my ( $before, $after ) = @_;
+    return 0 if ref($before) ne 'ARRAY' || !@{$before};
+    return 0 if ref($after) ne 'ARRAY';
+    my %original = map { $_ => 1 } grep { defined $_ && /\A[1-9][0-9]*\z/ } @{$before};
+    return 0 if !%original;
+    return !grep { $original{$_} } grep { defined $_ && /\A[1-9][0-9]*\z/ } @{$after};
+}
+
+# _cleanup_test_children($generation ...)
+# Stops and reaps each test-owned child generation while preserving the caller's
+# exit status. Inputs are [pid, generation-token] array references; output is
+# true after cleanup, or dies when an owned child cannot be confirmed stopped.
+sub _cleanup_test_children {
+    my (@generations) = @_;
+    local $?;
+    for my $generation (@generations) {
+        die "invalid test child generation cleanup record\n"
+          if ref($generation) ne 'ARRAY' || @{$generation} != 2;
+        my ( $pid, $ticks ) = @{$generation};
+        next if !defined $pid || !$pid || process_exited($pid);
+        my ( $exited, $reaped ) = _terminate_and_reap_exact( $pid, $ticks );
+        die "test child $pid did not exit and reap during cleanup\n"
+          if !$exited || !$reaped;
     }
-    if ( defined $neighbour_pid && $neighbour_pid && !process_exited($neighbour_pid) ) {
-        _terminate_and_reap_exact( $neighbour_pid, $neighbour_ticks );
-    }
+    return 1;
 }
 
 # _reserve_distinct_ports()
-# Holds two ephemeral loopback sockets together, then releases both ports.
+# Finds two available loopback ports in this process's candidate range while
+# holding both probe sockets, then releases them for the service startup.
 # Input is none; output is two distinct positive integer port numbers.
 sub _reserve_distinct_ports {
-    my $web_socket = IO::Socket::INET->new(
-        LocalAddr => '127.0.0.1', LocalPort => 0, Proto => 'tcp', Listen => 1,
-    ) or die "cannot reserve the web loopback port: $!";
-    my $ws_socket = IO::Socket::INET->new(
-        LocalAddr => '127.0.0.1', LocalPort => 0, Proto => 'tcp', Listen => 1,
-    ) or die "cannot reserve the WebSocket loopback port: $!";
-    my ( $web_port, $ws_port ) = ( $web_socket->sockport, $ws_socket->sockport );
+    my $range = 30_000;
+    my $first_candidate = 20_000 + ( $$ % $range );
+    my ( $web_socket, $web_port, $ws_socket, $ws_port );
+    for my $offset ( 0 .. $range - 1 ) {
+        my $candidate = 20_000 + ( ( $first_candidate - 20_000 + $offset ) % $range );
+        my $socket = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => $candidate, Proto => 'tcp', Listen => 1,
+        );
+        next if !$socket;
+        $web_socket = $socket;
+        $web_port = $candidate;
+        last;
+    }
+    die "cannot reserve a web loopback port in process-derived range starting at $first_candidate"
+      if !$web_socket;
+    for my $offset ( 1 .. $range - 1 ) {
+        my $candidate = 20_000 + ( ( $first_candidate - 20_000 + $offset ) % $range );
+        next if $candidate == $web_port;
+        my $socket = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => $candidate, Proto => 'tcp', Listen => 1,
+        );
+        next if !$socket;
+        $ws_socket = $socket;
+        $ws_port = $candidate;
+        last;
+    }
+    die "cannot reserve a WebSocket loopback port distinct from web port $web_port"
+      if !$ws_socket;
     close $web_socket or die "cannot close reserved web port $web_port: $!";
     close $ws_socket or die "cannot close reserved WebSocket port $ws_port: $!";
-    die 'the operating system returned the same web and WebSocket port'
-      if $web_port == $ws_port;
     return ( $web_port, $ws_port );
 }
 
@@ -238,6 +335,27 @@ sub _read_file {
     my $text = do { local $/; <$fh> };
     close $fh or die "cannot close $path: $!";
     return defined $text ? $text : q{};
+}
+
+# _listener_owners_diagnostic($port, $label)
+# Collects listener owners for a failed shutdown assertion without allowing
+# owner-inspection errors to replace that assertion. Input is a TCP port and
+# diagnostic label; output is an owner list or explicit inspection-error text.
+sub _listener_owners_diagnostic {
+    my ( $port, $label ) = @_;
+    my $owners;
+    my $inspected = eval {
+        $owners = Local::WebSocketProbe::listener_owners($port);
+        1;
+    };
+    if ( !$inspected ) {
+        my $error = $@ || 'unknown listener-owner inspection failure';
+        $error =~ s/\s+\z//;
+        return "$label inspection failed: $error";
+    }
+    return "$label unavailable: listener-owner inspector returned no owner list"
+      if ref $owners ne 'ARRAY';
+    return "$label=[" . join( q{,}, @{$owners} ) . ']';
 }
 
 # _process_snapshot($pid)
@@ -501,6 +619,11 @@ Run this pin when changing the dashboard service launcher, companion process own
   d2 exec prove -blv t/1251-issue595-public-serve-identity.t
 
 It creates two free loopback ports, writes only a temporary config and session under a private temporary home, launches the repository's C<bin/d2>, and bounds handshake and shutdown waits with monotonic deadlines.
+
+If the shutdown probe still connects, the failure output includes a
+cross-platform listener-owner inspection and the final serve-child snapshot.
+Inspection errors are reported as diagnostics and do not replace the failed
+shutdown assertion. A small contract assertion verifies that behaviour.
 
 =head1 WHAT USES IT
 

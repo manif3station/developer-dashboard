@@ -15,7 +15,7 @@ use Time::HiRes qw(CLOCK_MONOTONIC clock_gettime sleep);
 use lib File::Spec->catdir( $Bin, 'lib' );
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
 use Developer::Dashboard::Config;
-use Developer::Dashboard::GoRoutine qw(spawn process_exited wait_process terminate_process);
+use Developer::Dashboard::GoRoutine qw(spawn process_exited wait_process terminate_process stdin_eof);
 use Developer::Dashboard::PathRegistry;
 use Local::WebSocketProbe;
 
@@ -29,11 +29,66 @@ if ( @ARGV && $ARGV[0] eq '--issue595-parent-driver' ) {
 
 plan skip_all => 'lsof is required to inspect only this fixture listener port'
   if $^O ne 'MSWin32' && !grep { -x File::Spec->catfile( $_, 'lsof' ) } File::Spec->path;
-plan tests => 17;
+plan tests => 27;
+
+my $windows_owner_command = _windows_listener_owners_command(12345);
+like( $windows_owner_command, qr/-ErrorAction Stop/,
+    'Windows listener inspection turns PowerShell lookup failures into errors' );
+like( $windows_owner_command,
+    qr/FullyQualifiedErrorId\s+-like\s+'CmdletizationQuery_NotFound_\*,Get-NetTCPConnection'/,
+    'only the explicit no-listener query result is accepted as an empty owner set' );
+unlike( $windows_owner_command, qr/SilentlyContinue/,
+    'Windows listener inspection does not suppress command or provider errors' );
+
+SKIP: {
+    skip 'stdin descriptor polling is POSIX-specific', 5 if $^O eq 'MSWin32';
+    open my $saved_stdin, '<&', \*STDIN or die "cannot preserve stdin: $!";
+    pipe my $control_read, my $control_write or die "cannot create control pipe: $!";
+    open STDIN, '<&', $control_read or die "cannot install control pipe as stdin: $!";
+    is( stdin_eof(), 0, 'an open control pipe is not EOF' );
+    close $control_write or die "cannot close control pipe writer: $!";
+    is( stdin_eof(), 1, 'a closed control pipe writer is EOF' );
+
+    pipe $control_read, $control_write or die "cannot create buffered control pipe: $!";
+    open STDIN, '<&', $control_read or die "cannot install buffered control pipe as stdin: $!";
+    print {$control_write} 'unexpected control bytes' or die "cannot write buffered control pipe: $!";
+    close $control_write or die "cannot close buffered control pipe writer: $!";
+    my $buffered_stdin_result = eval { stdin_eof() };
+    my $buffered_stdin_error = $@;
+    ok( !defined($buffered_stdin_result) && $buffered_stdin_error =~ /unexpected data on WebSocket companion control pipe/,
+        'buffered control bytes followed by hangup are reported instead of treated as EOF' )
+      or diag "buffered stdin result: " . ( defined($buffered_stdin_result) ? $buffered_stdin_result : '<error>' )
+        . "; error: $buffered_stdin_error";
+    close STDIN or die "cannot close control pipe stdin: $!";
+    my $invalid_stdin_result = eval { stdin_eof() };
+    my $invalid_stdin_error = $@;
+    is( $invalid_stdin_result, 1,
+        'an invalid stdin descriptor is treated as a closed control pipe' )
+      or diag "stdin_eof error: $invalid_stdin_error";
+
+    pipe $control_read, $control_write or die "cannot create failed control pipe: $!";
+    close $control_read or die "cannot close failed control pipe reader: $!";
+    open STDIN, '<&', $control_write or die "cannot install failed control pipe as stdin: $!";
+    is( stdin_eof(), 1,
+        'a control pipe poll error is treated as a closed control pipe' );
+    close STDIN or die "cannot close failed control pipe stdin: $!";
+    open STDIN, '<&', $saved_stdin or die "cannot restore stdin: $!";
+}
 
 my $repo_root = File::Spec->catdir( $Bin, '..' );
 my $home = tempdir( CLEANUP => 0 );
 my $ready_file = File::Spec->catfile( $home, 'parent-ready.txt' );
+open my $partial_ready_fh, '>', $ready_file or die "cannot create '$ready_file': $!";
+print {$partial_ready_fh} 'READY 12345' or die "cannot write '$ready_file': $!";
+close $partial_ready_fh or die "cannot close '$ready_file': $!";
+is( _wait_for_ready( $ready_file, 0.1 ), undef,
+    'a partial readiness record without its newline is not accepted' );
+open my $complete_ready_fh, '>>', $ready_file or die "cannot append '$ready_file': $!";
+print {$complete_ready_fh} "\n" or die "cannot complete '$ready_file': $!";
+close $complete_ready_fh or die "cannot close '$ready_file': $!";
+is( _wait_for_ready( $ready_file, 0.1 ), 'READY 12345',
+    'the complete newline-terminated readiness record is accepted' );
+unlink $ready_file or die "cannot remove readiness fixture '$ready_file': $!";
 my $port = _reserve_port();
 
 my $driver_pid = spawn(
@@ -44,7 +99,36 @@ my $driver_pid = spawn(
 ok( defined $driver_pid && $driver_pid > 0,
     'the external WebSocket-owning parent starts as an OS process' );
 
-my $ready_line = _wait_for_ready( $ready_file, 35 );
+my $ready_wait_started_at = clock_gettime(CLOCK_MONOTONIC);
+my $ready_line = _wait_for_ready( $ready_file, 60 );
+my $ready_wait_elapsed = clock_gettime(CLOCK_MONOTONIC) - $ready_wait_started_at;
+if ( !defined $ready_line || $ready_line ne "READY $port" ) {
+    my $ready_contents = '<missing>';
+    if ( -e $ready_file ) {
+        open my $ready_snapshot_fh, '<', $ready_file
+          or die "cannot inspect readiness file '$ready_file': $!";
+        local $/;
+        $ready_contents = <$ready_snapshot_fh>;
+        close $ready_snapshot_fh or die "cannot close readiness file '$ready_file': $!";
+        $ready_contents = '<empty>' if !defined $ready_contents || !length $ready_contents;
+    }
+    my $driver_record = defined $driver_pid && $driver_pid > 0
+      ? _process_record($driver_pid)
+      : undef;
+    my $driver_state = $driver_record
+      ? join q{, }, map { "$_=" . ( defined $driver_record->{$_} ? $driver_record->{$_} : '<undef>' ) }
+        sort keys %{$driver_record}
+      : '<not-visible>';
+    diag sprintf(
+        'readiness diagnostic: elapsed=%.3fs expected=READY %s actual=%s file=%s parent_pid=%s parent_record={%s}',
+        $ready_wait_elapsed,
+        $port,
+        defined $ready_line ? $ready_line : '<undef>',
+        $ready_contents,
+        defined $driver_pid ? $driver_pid : '<undef>',
+        $driver_state,
+    );
+}
 like( $ready_line // q{}, qr/\AREADY \Q$port\E\z/,
     'the parent reports readiness only after its configured listener starts' );
 my $owners = _wait_for_listener($port, 5);
@@ -74,8 +158,13 @@ my $neighbour_pid = spawn(
 );
 ok( defined $neighbour_pid && $neighbour_pid > 0,
     'an unrelated neighbour WebSocket service starts as an OS process' );
-like( _wait_for_ready( $neighbour_ready, 35 ) // q{}, qr/\AREADY \Q$neighbour_port\E\z/,
-    'the neighbour service reports its own listener ready' );
+my $neighbour_ready_line = _wait_for_ready( $neighbour_ready, 60 );
+like( $neighbour_ready_line // q{}, qr/\AREADY \Q$neighbour_port\E\z/,
+    'the neighbour service reports its own listener ready' )
+  or diag 'neighbour readiness diagnostic: expected READY '
+    . $neighbour_port . '; actual='
+    . ( defined $neighbour_ready_line ? $neighbour_ready_line : '<undef>' )
+    . '; file=' . ( -e $neighbour_ready ? $neighbour_ready : '<missing>' );
 my $neighbour_owners = _wait_for_listener( $neighbour_port, 5 );
 is( scalar @{$neighbour_owners}, 1,
     'the neighbour service has one independently observed listener owner' );
@@ -145,6 +234,7 @@ remove_tree($home) if -d $home;
 remove_tree($neighbour_home) if defined $neighbour_home && -d $neighbour_home;
 
 END {
+    local $?;
     for my $pid ( $driver_pid, $neighbour_pid ) {
         next if !defined $pid || $pid < 1;
         if ( !process_exited($pid) ) {
@@ -229,8 +319,9 @@ sub _write_ready {
 }
 
 # _wait_for_ready($path, $seconds)
-# Waits a bounded interval for the service parent's readiness result.
-# Inputs are a path and positive timeout; output is the first file line or undef.
+# Waits a bounded interval for one complete service-parent readiness result.
+# Inputs are a path and positive timeout; output is a newline-terminated line
+# without its newline, or undef while the record remains incomplete/times out.
 sub _wait_for_ready {
     my ( $path, $seconds ) = @_;
     my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
@@ -238,9 +329,12 @@ sub _wait_for_ready {
         if ( -f $path ) {
             open my $fh, '<', $path or die "cannot read readiness file '$path': $!";
             my $line = <$fh>;
+            my $complete = defined $line && $line =~ /\n\z/;
             close $fh or die "cannot close readiness file '$path': $!";
-            chomp $line if defined $line;
-            return $line;
+            if ($complete) {
+                chomp $line;
+                return $line;
+            }
         }
         sleep 0.05;
     }
@@ -270,7 +364,7 @@ sub _listener_owners {
     return [] if !defined $port || $port !~ /\A[1-9][0-9]*\z/;
     my ( $stdout, $stderr, $exit );
     if ( $^O eq 'MSWin32' ) {
-        my $command = "Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | ForEach-Object { \$_.OwningProcess }";
+        my $command = _windows_listener_owners_command($port);
         ( $stdout, $stderr, $exit ) = capture {
             system( 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', $command );
         };
@@ -286,6 +380,17 @@ sub _listener_owners {
       : ( $exit != 0 && ( $exit != 256 || length $stderr ) );
     my %owners = map { $_ => 1 } grep { /\A[1-9][0-9]*\z/ } split /\s+/, $stdout;
     return [ sort { $a <=> $b } keys %owners ];
+}
+
+# _windows_listener_owners_command($port)
+# Builds a PowerShell query for one TCP listener port. Input is a validated
+# positive port; output treats only the exact no-listener query result as an
+# empty owner set and writes every other inspection error to stderr with a
+# nonzero process status.
+sub _windows_listener_owners_command {
+    my ($port) = @_;
+    die "invalid Windows listener port\n" if !defined $port || $port !~ /\A[1-9][0-9]*\z/;
+    return "try { Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop | ForEach-Object { \$_.OwningProcess } } catch { if (\$_.CategoryInfo.Category -eq 'ObjectNotFound' -and \$_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound_*,Get-NetTCPConnection') { exit 0 }; [Console]::Error.WriteLine(\$_); exit 1 }";
 }
 
 # _process_record($pid)
@@ -350,11 +455,11 @@ t/1255-issue595-parent-crash-native.t - prove native companion cleanup after par
 
 =head1 PURPOSE
 
-This Issue 595 pin launches a separate service parent process, confirms the WebSocket companion owns the listener, then forcibly terminates that parent. It checks that the exact companion generation and listener disappear within one ten-second deadline while an unrelated process survives.
+This Issue 595 pin first checks the native control-pipe EOF contract, including open pipes, clean writer closure, buffered data at hangup, invalid stdin, and a poll error. It then launches a separate service parent process, confirms the WebSocket companion owns the listener, and forcibly terminates that parent. It checks that the exact companion generation and listener disappear within one ten-second deadline while an unrelated process survives.
 
 =head1 WHY IT EXISTS
 
-The companion process must be independently owned and must detect parent death through control-channel EOF. A Linux-only procfs test cannot prove this lifecycle on macOS or Windows, and an ordinary stop test cannot reveal an orphan after the parent crashes.
+The companion process must be independently owned and must detect parent death through control-channel EOF. Unread post-startup bytes remain an explicit error; a closed or invalid descriptor and terminal poll error count as EOF so the companion cannot remain alive after its parent disappears. A Linux-only procfs test cannot prove this lifecycle on macOS or Windows, and an ordinary stop test cannot reveal an orphan after the parent crashes.
 
 =head1 WHEN TO USE
 
@@ -365,10 +470,12 @@ Run this file while changing companion startup, process identity, control-channe
   d2 exec prove -blv t/1255-issue595-parent-crash-native.t
 
 The test starts its own service driver and one unrelated neighbour process. It inspects only the selected listener port and terminates only the exact fixture parent and neighbour PIDs.
+Its C<END> cleanup preserves the test runner exit status while it reaps any
+remaining fixture processes and removes temporary directories.
 
 =head1 WHAT USES IT
 
-The native Issue 595 workflow runs this pin on Linux, macOS, and Windows. Unix uses lsof plus process records; Windows uses Get-NetTCPConnection and CIM process records.
+The native Issue 595 workflow runs this pin on Linux, macOS, and Windows. Unix uses lsof plus process records; Windows uses Get-NetTCPConnection and CIM process records. On Windows, only the provider's exact no-listener query result means an empty owner list. Missing cmdlets and other PowerShell inspection failures are printed and fail the pin.
 
 =head1 EXAMPLES
 

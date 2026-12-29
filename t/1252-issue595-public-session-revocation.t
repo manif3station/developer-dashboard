@@ -26,7 +26,31 @@ my $bind_ip = _routed_non_loopback_ipv4();
 plan skip_all => 'no routed non-loopback IPv4 address is available for the public session-gate pin'
   if !defined $bind_ip;
 
-plan tests => 14;
+plan tests => 19;
+
+my $owner_diagnostic;
+{
+    no warnings qw(redefine once);
+    local *Local::WebSocketProbe::listener_owners = sub {
+        die "issue 595 pin: owner inspection failed deliberately\n";
+    };
+    $owner_diagnostic = _listener_owners_diagnostic( 54321, 'web_owners' );
+}
+like( $owner_diagnostic, qr/web_owners inspection failed: issue 595 pin: owner inspection failed deliberately/,
+    'listener-owner diagnostic reports inspection errors without aborting the original failure path' );
+
+my $test_source;
+{
+    open my $source_fh, '<', $0 or die "cannot read this test source '$0': $!";
+    local $/;
+    $test_source = <$source_fh>;
+    close $source_fh or die "cannot close this test source '$0': $!";
+}
+my ($effect_assertion_block) = $test_source =~ /# BEGIN UNCONDITIONAL REVOCATION EFFECT ASSERTIONS\n(.*?)\n# END UNCONDITIONAL REVOCATION EFFECT ASSERTIONS/s;
+ok( defined $effect_assertion_block,
+    'the live-revocation assertion block is present for the unconditional-check pin' );
+unlike( $effect_assertion_block, qr/\bskip\b/i,
+    'failed setup or revoke prerequisites cannot skip live-revocation effect assertions' );
 
 my $repo_root = File::Spec->catdir( $Bin, '..' );
 my $dashboard = File::Spec->catfile( $repo_root, 'bin', 'd2' );
@@ -64,11 +88,6 @@ chmod 0755, $command_path or die "cannot chmod '$command_path': $!";
 
 my $auth = Developer::Dashboard::Auth->new( paths => $paths, files => $files );
 $auth->add_user( username => 'issue595-revoke', password => 'issue595-revoke-pin-password' );
-my $session = Developer::Dashboard::SessionStore->new(paths => $paths)->create(
-    username    => 'issue595-revoke',
-    remote_addr => $bind_ip,
-);
-my $cookie = 'dashboard_session=' . $session->{session_id};
 
 my $log_file = File::Spec->catfile( $home, 'issue595-revoke-serve.log' );
 my $serve_pid = spawn(
@@ -78,6 +97,27 @@ my $serve_pid = spawn(
       process_group => 1 },
 );
 ok( $serve_pid, 'the public d2 serve process starts on the selected non-loopback address' );
+
+my ( $source_probe, $source_probe_status ) = _wait_for_handshake(
+    $ws_port, $bind_ip, undef, "127.0.0.1:$ws_port", 60
+);
+my $session_remote_addr = $source_probe ? $source_probe->sockhost : undef;
+ok( $source_probe && ( $source_probe_status // q{} ) =~ /\AHTTP\/1\.1 101\b/
+      && defined $session_remote_addr && $session_remote_addr ne '',
+    'the valid-session fixture captures the actual non-loopback client source address' );
+die "cannot bind the session fixture to its WebSocket client source address\n"
+  if !defined $session_remote_addr || $session_remote_addr eq '';
+my $session_source_is_non_loopback = !$auth->ip_is_loopback($session_remote_addr);
+ok( $session_source_is_non_loopback,
+    'the observed client source address is non-loopback, so the session gate is exercised' );
+die "cannot bind the session fixture to a loopback WebSocket client source address\n"
+  if !$session_source_is_non_loopback;
+close $source_probe or die "cannot close the session source probe: $!";
+my $session = Developer::Dashboard::SessionStore->new(paths => $paths)->create(
+    username    => 'issue595-revoke',
+    remote_addr => $session_remote_addr,
+);
+my $cookie = 'dashboard_session=' . $session->{session_id};
 
 my ( $bound_host_client, $bound_host_status ) = _wait_for_handshake(
     $ws_port, $bind_ip, undef, "$bind_ip:$ws_port", 60
@@ -93,8 +133,8 @@ if ( !$bound_host_client || ( $bound_host_status // q{} ) !~ /\AHTTP\/1\.1 403\b
     diag "bound-host diagnostics: address=$bind_ip web_port=$web_port ws_port=$ws_port "
       . 'bound_response=' . ( $bound_host_status // 'no response' )
       . " loopback_tcp_accepts=$loopback_accepts child=" . _process_snapshot($serve_pid)
-      . ' web_owners=[' . join( q{,}, @{ Local::WebSocketProbe::listener_owners($web_port) } ) . ']'
-      . ' websocket_owners=[' . join( q{,}, @{ Local::WebSocketProbe::listener_owners($ws_port) } ) . ']'
+      . ' ' . _listener_owners_diagnostic( $web_port, 'web_owners' )
+      . ' ' . _listener_owners_diagnostic( $ws_port, 'websocket_owners' )
       . "\nserve log: " . ( _read_file($log_file) || '(empty)' );
 }
 close $bound_host_client if $bound_host_client;
@@ -155,41 +195,46 @@ my $revoked = defined $revoke_exit && $revoke_exit == 0;
 ok( $revoked, 'the public d2 auth revoke-sessions command returns success for the live user' )
   or diag "revoke exit: " . ( defined $revoke_exit ? $revoke_exit : 'undefined' )
     . "\nstdout: $revoke_stdout\nstderr: $revoke_stderr";
-SKIP: {
-    skip 'valid live subscription and successful public revoke command are prerequisites', 3
-      if !$valid_subscription || !$revoked;
-    my ( $refusal_opcode, $refusal_payload ) = Local::WebSocketProbe::ws_recv_frame( $valid_client, 5 );
-    my $refusal = defined $refusal_payload
-      ? eval { JSON::XS->new->allow_nonref->decode($refusal_payload) }
-      : undef;
-    my $has_revocation_refusal = defined $refusal_opcode && $refusal_opcode == 1
-          && ref $refusal eq 'HASH'
-          && ( $refusal->{kind} // q{} ) eq 'refusal'
-          && ( $refusal->{refusal_kind} // q{} ) eq 'session_revoked';
-    ok( $has_revocation_refusal,
-        'successful public revocation sends a named refusal to the already-open live WebSocket' )
-      or diag "revocation frame opcode: " . ( defined $refusal_opcode ? $refusal_opcode : 'none' )
-        . " payload: " . ( defined $refusal_payload ? $refusal_payload : 'none' );
-    SKIP: {
-        skip 'a named revocation refusal is required before the close-frame checks', 2
-          if !$has_revocation_refusal;
-        my ( $close_opcode, $close_payload ) = Local::WebSocketProbe::ws_recv_frame( $valid_client, 5 );
-        ok( defined $close_opcode && $close_opcode == 8,
-            'the session revocation is followed by a WebSocket close frame' )
-          or diag "close frame opcode: " . ( defined $close_opcode ? $close_opcode : 'none' )
-            . " payload: " . ( defined $close_payload ? unpack( 'H*', $close_payload ) : 'none' );
-        ok( Local::WebSocketProbe::ws_socket_closed( $valid_client, 5 ),
-            'the WebSocket server closes the transport after the revocation close frame' )
-          or diag "revoke stdout: $revoke_stdout\nrevoke stderr: $revoke_stderr";
-    }
-}
+# BEGIN UNCONDITIONAL REVOCATION EFFECT ASSERTIONS
+my ( $refusal_opcode, $refusal_payload ) = $valid_subscription && $revoked && $valid_client
+  ? Local::WebSocketProbe::ws_recv_frame( $valid_client, 5 )
+  : ( undef, undef );
+my $refusal = defined $refusal_payload
+  ? eval { JSON::XS->new->allow_nonref->decode($refusal_payload) }
+  : undef;
+my $has_revocation_refusal = $valid_subscription && $revoked
+      && defined $refusal_opcode && $refusal_opcode == 1
+      && ref $refusal eq 'HASH'
+      && ( $refusal->{kind} // q{} ) eq 'refusal'
+      && ( $refusal->{refusal_kind} // q{} ) eq 'session_revoked';
+ok( $has_revocation_refusal,
+    'successful public revocation sends a named refusal to the already-open live WebSocket' )
+  or diag "revocation frame opcode: " . ( defined $refusal_opcode ? $refusal_opcode : 'none' )
+    . " payload: " . ( defined $refusal_payload ? $refusal_payload : 'none' )
+    . " prerequisites: live_subscription=$valid_subscription revoke_success=$revoked";
+my ( $close_opcode, $close_payload ) = $has_revocation_refusal
+  ? Local::WebSocketProbe::ws_recv_frame( $valid_client, 5 )
+  : ( undef, undef );
+ok( $has_revocation_refusal && defined $close_opcode && $close_opcode == 8,
+    'the session revocation is followed by a WebSocket close frame' )
+  or diag "close frame opcode: " . ( defined $close_opcode ? $close_opcode : 'none' )
+    . " payload: " . ( defined $close_payload ? unpack( 'H*', $close_payload ) : 'none' );
+my $transport_closed = $has_revocation_refusal
+  ? Local::WebSocketProbe::ws_socket_closed( $valid_client, 5 ) : 0;
+ok( $transport_closed,
+    'the WebSocket server closes the transport after the revocation close frame' )
+  or diag "revoke stdout: $revoke_stdout\nrevoke stderr: $revoke_stderr";
+# END UNCONDITIONAL REVOCATION EFFECT ASSERTIONS
 Local::WebSocketProbe::ws_send_close($valid_client) if $valid_client;
 close $valid_client if $valid_client;
 
 my $stopped = _stop_exact_child($serve_pid);
 ok( $stopped, 'the test stops and reaps its exact public serve child' );
 my $listener_gone = _wait_for_listener_gone( $bind_ip, $ws_port, 3 );
-ok( $listener_gone, 'the public WebSocket listener is gone after exact serve shutdown' );
+ok( $listener_gone, 'the public WebSocket listener is gone after exact serve shutdown' )
+  or diag 'post-shutdown listener diagnostic: '
+    . _listener_owners_diagnostic( $ws_port, 'websocket_owners' )
+    . '; serve child: ' . _process_snapshot($serve_pid);
 
 END {
     _stop_exact_child($serve_pid) if defined $serve_pid && $serve_pid && !process_exited($serve_pid);
@@ -259,6 +304,25 @@ sub _process_snapshot {
     return 'command=' . ( $command || '(empty)' )
       . '; state=' . ( $state || 'unknown' )
       . '; parent=' . ( $parent || 'unknown' );
+}
+
+# _listener_owners_diagnostic($port, $label)
+# Captures listener-owner data for a diagnostic without hiding the original
+# assertion failure. Input is the listener port and output label; output is a
+# formatted owner list or an explicit inspection-error string.
+sub _listener_owners_diagnostic {
+    my ( $port, $label ) = @_;
+    my $owners;
+    my $inspected = eval {
+        $owners = Local::WebSocketProbe::listener_owners($port);
+        1;
+    };
+    if ( !$inspected ) {
+        my $error = $@ || 'unknown listener-owner inspection failure';
+        $error =~ s/\s+\z//;
+        return "$label inspection failed: $error";
+    }
+    return "$label=[" . join( q{,}, @{$owners} ) . ']';
 }
 
 # _shell_quote($value)
@@ -381,6 +445,10 @@ Run this pin when changing the public WebSocket session gate, session revocation
 
 The test selects the routed local IPv4 address without sending traffic to the route probe, creates a private temporary dashboard home, starts C<d2 serve>, and bounds handshake, payload and shutdown waits with monotonic deadlines. The connection target is the bound non-loopback address. For the session-gate steps it sends the service's currently trusted loopback Host alias because the current host policy rejects a non-loopback Host; a separate assertion pins that rejection. After revocation, the client reads the named C<session_revoked> refusal, reads the server close frame, and confirms the transport has closed. It skips the whole pin only when no routed non-loopback IPv4 source is available.
 
+Failure diagnostics include service-process state and listener owners. Owner
+inspection errors are included as explicit diagnostic text so they cannot
+replace the original host-alias assertion failure.
+
 =head1 WHAT USES IT
 
 The Issue 595 pin-first workflow uses this file for public session-gate and live-revocation evidence.
@@ -391,7 +459,7 @@ Run only the public session-gate and revocation pin:
 
   d2 exec prove -blv t/1252-issue595-public-session-revocation.t
 
-The expected baseline red is the already-open socket surviving before Issue 573's public revoke command and live-socket contract are composed onto C<revolution>. Issue 573 is currently open in draft and is not in this base; this red records the composition gap, not a failure claim against its branch. The follow-on socket-close assertion is skipped only when the valid-cookie subscription or public command itself fails. Command output is diagnostic; a quiet successful command still has to close the socket. The final listener-refusal assertion judges the public port after service shutdown. This pin maps to Issue 595 AC4 and AC9.
+The live-revocation effect assertions are unconditional once a routed non-loopback source exists. If valid-session setup or the public revoke command fails, the refusal and close assertions fail; they are never converted to skips. The whole pin skips only when no routed non-loopback IPv4 source is available. Command output is diagnostic; a quiet successful command still has to close the socket. The final listener-refusal assertion judges the public port after service shutdown. This pin maps to Issue 595 AC4 and AC9.
 
 =head1 LIMITS
 

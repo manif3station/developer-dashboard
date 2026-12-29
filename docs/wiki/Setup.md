@@ -56,11 +56,11 @@ own.
   among them, are installed first and that Perl is preferred, so the
   minimum only stops the run where the Homebrew Perl is still below it or
   a custom manifest left `perl` out; there is no perlbrew fallback there.
-  Interpreter threads are a prerequisite the version does not imply: the
-  WebSocket companion runs on the native engine, and a Perl built without
-  them serves pages with no live streams and a warning naming the
-  companion. The Linux perlbrew fallback is built with no threads flag,
-  so check `perl -V:useithreads` rather than assuming.
+  The WebSocket companion runs in a separate process, and a Perl built
+  without interpreter threads still serves pages and live streams. Plain
+  GoRoutine `go` callbacks remain ithreads-only. The Linux perlbrew fallback
+  is built with no threads flag, so check `perl -V:useithreads` rather than
+  assuming.
 - Other routes: `cpanm --no-wget --notest Developer::Dashboard`, or from
   a checkout the dependency step first, because `Makefile.PL` needs
   `File::ShareDir::Install` before it can configure and the test suite

@@ -4,8 +4,11 @@ use strict;
 use warnings FATAL => 'all';
 
 use File::Basename qw(dirname);
+use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempfile);
+use Crypt::URandom qw(urandom);
+use Encode qw(encode_utf8);
 use Errno qw(EAGAIN EINTR);
 use Time::HiRes qw(time sleep);
 use Developer::Dashboard::GoRoutine qw(
@@ -18,6 +21,7 @@ use Developer::Dashboard::GoRoutine qw(
   write_stdin
 );
 use Developer::Dashboard::WebSocket::ControlChannel;
+use Developer::Dashboard::WebSocket::Companion::Environment qw(windows_child_environment);
 
 our $VERSION = '6.59';
 
@@ -30,10 +34,11 @@ sub new {
 }
 
 # start($configuration)
-# Starts the isolated Perl companion and sends its first framed configuration.
+# Starts the isolated Perl companion and sends its token-bearing first frame.
 # Input: a hash reference of non-secret startup settings. Output: child pid.
 sub start {
     my ( $self, $configuration ) = @_;
+    die $self->{stop_error} if defined $self->{stop_error};
     die "WebSocket companion configuration must be a hash reference\n"
       if ref $configuration ne 'HASH';
     die "WebSocket companion is already running\n"
@@ -41,6 +46,24 @@ sub start {
     die "WebSocket companion ready_dir is required\n"
       if !defined $configuration->{ready_dir} || ref $configuration->{ready_dir}
       || !-d $configuration->{ready_dir};
+    $configuration = {
+        %{$configuration},
+        serving_port => _validated_serving_port( $configuration->{serving_port} ),
+    };
+    my $spawn_options = { stdin_pipe => 1, clear_env => 1 };
+    if ( $^O eq 'MSWin32' ) {
+        my $system_root = $ENV{SystemRoot} // $ENV{WINDIR};
+        die "Windows companion system root is unavailable in the parent environment\n"
+          if !defined $system_root || $system_root eq '';
+        my $strawberry_root = dirname( dirname( dirname($^X) ) );
+        my $strawberry_c_bin = File::Spec->catdir( $strawberry_root, 'c', 'bin' );
+        $strawberry_c_bin = undef if !-d $strawberry_c_bin;
+        $spawn_options->{env} = windows_child_environment(
+            dirname($^X),
+            $system_root,
+            $strawberry_c_bin,
+        );
+    }
     my ( $ready_fh, $ready_file ) = tempfile(
         'dd-ws-ready-XXXXXXXX',
         DIR    => $configuration->{ready_dir},
@@ -50,6 +73,13 @@ sub start {
     unlink $ready_file or die "cannot prepare WebSocket companion readiness path: $!\n";
     $self->{ready_file} = $ready_file;
     $configuration = { %{$configuration}, ready_file => $ready_file };
+    my ( $challenge_fh, $challenge_file ) = tempfile(
+        'dd-ws-challenge-XXXXXXXX',
+        DIR    => $configuration->{ready_dir},
+        UNLINK => 0,
+    );
+    close $challenge_fh or die "cannot close WebSocket companion challenge placeholder: $!\n";
+    unlink $challenge_file or die "cannot prepare WebSocket companion challenge path: $!\n";
 
     my @include = grep { defined $_ && !ref $_ && -d $_ } @INC;
     my $library = dirname( dirname( dirname( dirname(__FILE__) ) ) );
@@ -64,14 +94,56 @@ sub start {
             '-MDeveloper::Dashboard::WebSocket::Companion',
             '-e',
             'Developer::Dashboard::WebSocket::Companion::run_child()',
+            '--',
+            $challenge_file,
         ],
-        { stdin_pipe => 1, clear_env => 1 },
+        $spawn_options,
     );
     die "WebSocket companion spawn returned an invalid process id\n"
       if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
     $self->{pid} = $pid;
-    $self->send_message( { type => 'start', configuration => $configuration } );
+    my $started = eval {
+        my $token = _read_startup_challenge( $challenge_file, $pid, 5 );
+        $self->send_message( { type => 'start', token => $token, configuration => $configuration } );
+        1;
+    };
+    if ( !$started ) {
+        my $error = $@ || "WebSocket companion startup challenge failed\n";
+        unlink $challenge_file if -e $challenge_file;
+        eval { $self->stop };
+        die $error;
+    }
     return $pid;
+}
+
+# _read_startup_challenge($path, $pid, $timeout_seconds)
+# Waits for the child-generated one-time token and removes its private file.
+# Input: challenge path, owned child pid, and positive timeout. Output: a
+# 64-character lowercase hexadecimal token, or dies on timeout or bad data.
+sub _read_startup_challenge {
+    my ( $path, $pid, $timeout_seconds ) = @_;
+    die "WebSocket companion challenge path is required\n"
+      if !defined $path || ref $path || $path eq '';
+    die "WebSocket companion challenge timeout must be positive\n"
+      if !defined $timeout_seconds || $timeout_seconds !~ /\A\d+(?:\.\d+)?\z/ || $timeout_seconds <= 0;
+    my $deadline = time() + $timeout_seconds;
+    while ( time() < $deadline ) {
+        if ( -e $path ) {
+            open my $fh, '<:raw', $path
+              or die "cannot read WebSocket companion challenge file: $!\n";
+            local $/;
+            my $token = <$fh>;
+            close $fh or die "cannot close WebSocket companion challenge file: $!\n";
+            unlink $path or die "cannot remove WebSocket companion challenge file: $!\n";
+            die "WebSocket companion published a malformed startup challenge\n"
+              if !defined $token || $token !~ /\A[0-9a-f]{64}\z/;
+            return $token;
+        }
+        die "WebSocket companion exited before publishing its startup challenge\n"
+          if process_exited($pid);
+        sleep(0.005);
+    }
+    die "WebSocket companion startup challenge was not published within $timeout_seconds seconds\n";
 }
 
 # wait_ready($timeout_seconds)
@@ -152,6 +224,7 @@ sub pid {
 # Input: none. Output: true on clean exit, or dies with an explicit failure.
 sub stop {
     my ($self) = @_;
+    die $self->{stop_error} if defined $self->{stop_error};
     my $pid = $self->{pid};
     return 1 if !defined $pid;
 
@@ -171,35 +244,71 @@ sub stop {
     }
 
     my $exit = wait_process($pid);
-    $self->{pid} = undef;
     if ( defined $self->{ready_file} && -e $self->{ready_file} ) {
         unlink $self->{ready_file}
           or die "cannot remove WebSocket companion readiness file: $!\n";
     }
     delete $self->{ready_file};
-    die "WebSocket companion $pid exited with status $exit\n" if $exit != 0;
+    if ( $exit != 0 ) {
+        $self->{stop_error} = "WebSocket companion $pid exited with status $exit; serving teardown was not proven stopped\n";
+        die $self->{stop_error};
+    }
+    $self->{pid} = undef;
     return 1;
 }
 
 # run_child()
 # Runs the minimal child control loop until its parent closes the private pipe.
-# Input: none; child stdin is the inherited parent-to-companion control pipe.
-# Output: returns normally on EOF at a frame boundary, or dies on invalid input.
+# Input: argv[0] is the private challenge path; stdin is the inherited
+# parent-to-companion control pipe.
+# In control-probe mode, an optional scalar control_eof_file path receives a
+# READY record after the startup frame is consumed and an EOF record after the
+# parent closes stdin. Output: returns on EOF, or dies on invalid input/I/O.
 sub run_child {
     _scrub_child_environment();
-    my $message = _read_frame( \*STDIN, 1 );
+    my $challenge_file = shift @ARGV;
+    my $expected_token = _publish_startup_challenge($challenge_file);
+    my $message = _read_startup_frame( \*STDIN, $challenge_file );
     die "WebSocket companion received no startup configuration\n" if !defined $message;
     die "WebSocket companion startup frame has an unsupported type\n"
       if ( $message->{type} // q{} ) ne 'start'
       || ref $message->{configuration} ne 'HASH';
-    if ( ( $message->{configuration}{mode} // q{} ) eq 'control-probe' ) {
+    _validate_startup_token( $message->{token}, $expected_token );
+    undef $expected_token;
+    delete $message->{token};
+    my $configuration = _filesystem_bytes( $message->{configuration} );
+    $configuration->{serving_port} = _validated_serving_port( $configuration->{serving_port} );
+    if ( ( $configuration->{mode} // q{} ) eq 'control-probe' ) {
+        my $control_eof_file = $configuration->{control_eof_file};
+        if ( defined $control_eof_file ) {
+            die "WebSocket companion control EOF marker path must be a scalar\n"
+              if ref $control_eof_file;
+            die "WebSocket companion control EOF marker path must be non-empty\n"
+              if !length $control_eof_file;
+            die "WebSocket companion control EOF marker path contains a NUL byte\n"
+              if index( $control_eof_file, "\0" ) >= 0;
+            open my $marker_fh, '>', $control_eof_file
+              or die "cannot write WebSocket companion control readiness marker: $!\n";
+            print {$marker_fh} "READY\n"
+              or die "cannot write WebSocket companion control readiness marker: $!\n";
+            close $marker_fh
+              or die "cannot close WebSocket companion control readiness marker: $!\n";
+        }
         sleep(0.01) while !stdin_eof();
+        if ( defined $control_eof_file ) {
+            open my $marker_fh, '>>', $control_eof_file
+              or die "cannot append WebSocket companion control EOF marker: $!\n";
+            print {$marker_fh} "EOF\n"
+              or die "cannot append WebSocket companion control EOF marker: $!\n";
+            close $marker_fh
+              or die "cannot close WebSocket companion control EOF marker: $!\n";
+        }
         return 0;
     }
     require Developer::Dashboard::WebSocket;
     require Developer::Dashboard::PathRegistry;
     require Developer::Dashboard::Config;
-    my $raw = $message->{configuration};
+    my $raw = $configuration;
     my $paths = Developer::Dashboard::PathRegistry->new(
         home            => $raw->{paths}{home},
         app_name        => $raw->{paths}{app_name},
@@ -211,6 +320,9 @@ sub run_child {
     my $id = "ws:companion:$$";
     my %cfg = %{$raw};
     $cfg{paths} = $paths;
+    # serving_port is deliberately copied through the framed startup
+    # configuration; the child still binds and owns the WebSocket listener.
+    $cfg{serving_port} = $raw->{serving_port};
     $cfg{config} = Developer::Dashboard::Config->for_paths($paths);
     $cfg{control_pipe} = 1;
     $cfg{ctx_root} = "$id:root";
@@ -230,19 +342,201 @@ sub run_child {
     return 0;
 }
 
+# _read_startup_frame($handle, $challenge_file)
+# Reads the first bounded frame and removes the child challenge on every exit.
+# Inputs: control-pipe handle and private challenge path. Output: decoded frame
+# or undef on clean EOF; preserves frame errors and reports cleanup failures.
+sub _read_startup_frame {
+    my ( $handle, $challenge_file ) = @_;
+    my ( $message, $read_error );
+    my $read_ok = eval {
+        $message = _read_frame( $handle, 1 );
+        1;
+    };
+    $read_error = $@ if !$read_ok;
+
+    my $cleanup_error;
+    if ( -e $challenge_file || -l $challenge_file ) {
+        $cleanup_error = "cannot remove WebSocket companion challenge file after startup read: $!\n"
+          if !unlink $challenge_file;
+    }
+    if ( !$read_ok ) {
+        $read_error ||= "WebSocket companion could not read its startup frame\n";
+        die $cleanup_error ? $read_error . $cleanup_error : $read_error;
+    }
+    die $cleanup_error if defined $cleanup_error;
+    return $message;
+}
+
+# _publish_startup_challenge($path)
+# Atomically publishes a private one-time token generated by the operating
+# system CSPRNG. Input: target path supplied by the parent. Output: expected
+# token retained by the child until the first frame is validated.
+sub _publish_startup_challenge {
+    my ($path) = @_;
+    die "WebSocket companion challenge path is required\n"
+      if !defined $path || ref $path || $path eq '' || index( $path, "\0" ) >= 0;
+    my $token = unpack 'H*', urandom(32);
+    die "Crypt::URandom returned an invalid WebSocket companion challenge\n"
+      if $token !~ /\A[0-9a-f]{64}\z/;
+    my ( $fh, $temporary ) = tempfile(
+        'dd-ws-challenge-publish-XXXXXXXX',
+        DIR    => dirname($path),
+        UNLINK => 0,
+    );
+    if ( !binmode $fh ) {
+        my $error = "$!";
+        close $fh;
+        _fail_startup_challenge_publish(
+            $temporary,
+            "cannot set WebSocket companion challenge file to raw mode: $error\n",
+        );
+    }
+    chmod 0600, $temporary
+      or do {
+        my $error = "$!";
+        close $fh;
+        _fail_startup_challenge_publish(
+            $temporary,
+            "cannot protect WebSocket companion challenge file: $error\n",
+        );
+      };
+    if ( !print {$fh} $token ) {
+        my $error = "$!";
+        close $fh;
+        _fail_startup_challenge_publish(
+            $temporary,
+            "cannot write WebSocket companion challenge file: $error\n",
+        );
+    }
+    close $fh or do {
+        my $error = "$!";
+        _fail_startup_challenge_publish(
+            $temporary,
+            "cannot close WebSocket companion challenge file: $error\n",
+        );
+    };
+    rename $temporary, $path or do {
+        my $error = "$!";
+        _fail_startup_challenge_publish(
+            $temporary,
+            "cannot publish WebSocket companion challenge file: $error\n",
+        );
+    };
+    return $token;
+}
+
+# _fail_startup_challenge_publish($temporary, $original_error, $remove)
+# Removes an unpublished challenge file and fails with all publication and
+# cleanup errors. Input: temporary path, original error, and optional remover
+# callback for a focused test. Output: never returns; dies with clear errors.
+sub _fail_startup_challenge_publish {
+    my ( $temporary, $original_error, $remove ) = @_;
+    my $removed = defined $remove ? $remove->($temporary) : unlink $temporary;
+    my $cleanup_error = $removed ? undef : "$!";
+    my $message = defined $original_error && length $original_error
+      ? $original_error
+      : "WebSocket companion challenge publication failed\n";
+    if ( defined $cleanup_error ) {
+        $message =~ s/\n\z//;
+        $message .= "; cannot remove temporary WebSocket companion challenge file: $cleanup_error\n";
+    }
+    die $message;
+}
+
+# _validate_startup_token($provided, $expected)
+# Refuses missing, malformed, or mismatched first-frame tokens without
+# exposing either value. Input: received and child-held tokens. Output: true
+# for an exact match, or dies with a value-free protocol error.
+sub _validate_startup_token {
+    my ( $provided, $expected ) = @_;
+    die "WebSocket companion startup token is missing or malformed\n"
+      if !defined $provided || ref $provided || $provided !~ /\A[0-9a-f]{64}\z/;
+    die "WebSocket companion startup challenge is invalid\n"
+      if !defined $expected || ref $expected || $expected !~ /\A[0-9a-f]{64}\z/;
+    my $difference = 0;
+    for my $index ( 0 .. length($expected) - 1 ) {
+        $difference |= ord( substr( $provided, $index, 1 ) )
+          ^ ord( substr( $expected, $index, 1 ) );
+    }
+    die "WebSocket companion startup token did not match its challenge\n" if $difference;
+    return 1;
+}
+
+# _validated_serving_port($value)
+# Validates the public HTTP/HTTPS port carried to the companion's handshake
+# policy. Input: optional scalar port value. Output: integer TCP port or undef.
+sub _validated_serving_port {
+    my ($value) = @_;
+    return undef if !defined $value;
+    die "WebSocket companion serving port must be a scalar\n" if ref $value;
+    die "WebSocket companion serving port must be a valid TCP port\n"
+      if $value !~ /\A[0-9]+\z/;
+    my $digits = "$value";
+    $digits =~ s/\A0+//;
+    die "WebSocket companion serving port must be a valid TCP port\n"
+      if $digits eq '' || length($digits) > 5 || 0 + $digits > 65535;
+    return 0 + $digits;
+}
+
+# _filesystem_bytes($value)
+# Converts decoded UTF-8 character scalars in companion configuration into the
+# raw UTF-8 byte paths used by the parent runtime and Perl filesystem APIs.
+# Input: nested hash/array configuration or scalar. Output: a recursively
+# copied structure with Unicode character scalars encoded as UTF-8 bytes.
+sub _filesystem_bytes {
+    my ($value) = @_;
+    return encode_utf8($value) if !ref $value && utf8::is_utf8($value);
+    return $value if !ref $value;
+    if ( ref $value eq 'ARRAY' ) {
+        return [ map { _filesystem_bytes($_) } @{$value} ];
+    }
+    if ( ref $value eq 'HASH' ) {
+        my %converted;
+        for my $key ( keys %{$value} ) {
+            my $converted_key = utf8::is_utf8($key) ? encode_utf8($key) : $key;
+            $converted{$converted_key} = _filesystem_bytes( $value->{$key} );
+        }
+        return \%converted;
+    }
+    return $value;
+}
+
 # publish_ready($path, $result)
-# Atomically publishes one framed startup result for the parent.
-# Input: private readiness path and result hash; output: true after close.
+# Creates the readiness parent directory when needed, then atomically publishes
+# one framed startup result for the parent. Input: private readiness path and
+# result hash; output: true after close, or an explicit directory/I/O error.
 sub publish_ready {
     my ( $path, $result ) = @_;
     die "WebSocket companion readiness path is required\n"
       if !defined $path || ref $path || $path eq '';
     die "WebSocket companion readiness result must be a hash reference\n"
       if ref $result ne 'HASH';
+    my $directory = dirname($path);
+    if ( !-d $directory ) {
+        my $errors;
+        make_path( $directory, { error => \$errors } );
+        if ( ref $errors eq 'ARRAY' && @{$errors} ) {
+            my @messages;
+            for my $error (@{$errors}) {
+                if ( ref $error ne 'HASH' ) {
+                    push @messages, 'unknown path creation error';
+                    next;
+                }
+                for my $failed_path ( sort keys %{$error} ) {
+                    push @messages, $failed_path . ': ' . $error->{$failed_path};
+                }
+            }
+            die "cannot create WebSocket companion readiness directory '$directory': "
+              . join( '; ', @messages ) . "\n";
+        }
+    }
+    die "WebSocket companion readiness directory is unavailable or not writable: $directory\n"
+      if !-d $directory || !-w $directory;
     my $frame = Developer::Dashboard::WebSocket::ControlChannel->new->encode_frame($result);
     my ( $fh, $temporary ) = tempfile(
         'dd-ws-ready-update-XXXXXXXX',
-        DIR    => dirname($path),
+        DIR    => $directory,
         UNLINK => 0,
     );
     if ( !binmode $fh ) {
@@ -354,10 +648,32 @@ and call C<stop> to close the control pipe and collect that exact child.
   # The parent keeps the control pipe open while the companion is needed.
   $companion->stop;
 
-C<start> sends the non-secret startup settings as the first bounded control
-frame and waits for a framed startup result in a private readiness file.
-C<stop> closes the pipe, waits for the child, and reports a non-zero exit or a
-failure to terminate. It does not signal a process it did not start.
+C<start> waits for the child to atomically publish a private, mode-0600
+CSPRNG challenge, removes that challenge file, then sends the exact token in
+the first bounded control frame with the startup settings. The child validates
+the token against the value it retained before publishing the challenge and
+discards it after the first frame. The token is not placed in process
+arguments, environment variables, logs, or later control frames. Startup
+challenge publication has a five-second bound and fails loudly when the file
+is missing or malformed. The parent then waits for a framed startup result in
+a private readiness file.
+C<run_child> converts decoded Unicode path fields back to UTF-8 filesystem
+bytes before constructing its path registry or touching readiness and registry
+files, so parent and child address the same files on non-ASCII home paths.
+C<publish_ready> creates and validates the readiness parent directory before
+writing an atomic temporary sibling and renaming it into place, including when
+the dashboard home path contains non-ASCII characters. C<stop> closes the
+pipe, waits for the child, and reports a non-zero exit or a failure to
+terminate. A non-zero exit records a persistent failed-stop result, so later
+C<start> or C<stop> calls repeat the failure instead of treating the companion
+as cleanly stopped or launching another generation. It does not signal a
+process it did not start.
+
+The test-only C<control-probe> child mode can accept C<control_eof_file> in
+its startup configuration. After consuming the startup frame, it writes
+C<READY> to that file before waiting for the parent pipe to close. It appends
+C<EOF> only after C<stdin_eof> observes the closed pipe, allowing the process
+lifecycle pin to distinguish delivered EOF from termination after a timeout.
 
 =head1 WHAT USES IT
 

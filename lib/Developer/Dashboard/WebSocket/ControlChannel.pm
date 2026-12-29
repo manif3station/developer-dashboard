@@ -3,6 +3,7 @@ package Developer::Dashboard::WebSocket::ControlChannel;
 use strict;
 use warnings FATAL => 'all';
 
+use Encode qw(decode FB_CROAK);
 use JSON::XS ();
 
 our $VERSION = '6.59';
@@ -36,7 +37,7 @@ sub encode_frame {
     my ( $self, $message ) = @_;
     die "Control frame message must be a hash reference\n"
       if ref $message ne 'HASH';
-    my $payload = eval { $self->{json}->encode($message) };
+    my $payload = eval { $self->{json}->encode( _json_character_values($message) ) };
     if ( !defined $payload ) {
         my $error = $@ || 'unknown JSON encoding error';
         chomp $error;
@@ -46,6 +47,35 @@ sub encode_frame {
     die "Control frame size $length exceeds limit $self->{max_frame_bytes}\n"
       if $length > $self->{max_frame_bytes};
     return pack( 'N', $length ) . $payload;
+}
+
+# _json_character_values($value)
+# Converts unflagged non-ASCII UTF-8 byte strings in a control record into
+# character scalars before JSON encoding, recursively preserving references.
+# Input: scalar, array, or hash value from a control record. Output: copied
+# structure with UTF-8 text represented as characters, or a clear decode error.
+sub _json_character_values {
+    my ($value) = @_;
+    if ( !ref $value ) {
+        return $value if !defined $value || utf8::is_utf8($value)
+          || $value !~ /[^\x00-\x7F]/;
+        my $decoded = eval { decode( 'UTF-8', $value, FB_CROAK ) };
+        die "Control frame text is not valid UTF-8: " . ( $@ || 'decode failed' )
+          if !defined $decoded;
+        return $decoded;
+    }
+    if ( ref $value eq 'ARRAY' ) {
+        return [ map { _json_character_values($_) } @{$value} ];
+    }
+    if ( ref $value eq 'HASH' ) {
+        my %decoded;
+        for my $key ( keys %{$value} ) {
+            my $decoded_key = _json_character_values($key);
+            $decoded{$decoded_key} = _json_character_values( $value->{$key} );
+        }
+        return \%decoded;
+    }
+    return $value;
 }
 
 # decode_frame($frame)

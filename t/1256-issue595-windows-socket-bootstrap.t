@@ -5,7 +5,65 @@ use warnings;
 
 use File::Spec;
 use FindBin qw($Bin);
-use Test::More tests => 7;
+use Test::More tests => 43;
+
+use lib File::Spec->catdir( $Bin, '..', 'lib' );
+use Developer::Dashboard::WebSocket::Companion::Environment qw(windows_child_environment);
+
+my $child_environment = windows_child_environment(
+    'C:\\Strawberry\\perl\\bin',
+    'C:\\Windows',
+    'C:\\Strawberry\\c\\bin',
+);
+is_deeply(
+    [ split /;/, $child_environment->{PATH} ],
+    [ 'C:\\Strawberry\\perl\\bin', 'C:\\Strawberry\\c\\bin', 'C:\\Windows\\System32' ],
+    'the isolated Windows companion PATH contains only Perl, Strawberry runtime and system DLL directories',
+);
+is( $child_environment->{SystemRoot}, 'C:\\Windows',
+    'the isolated Windows companion environment preserves the Windows system root' );
+is( $child_environment->{WINDIR}, 'C:\\Windows',
+    'the isolated Windows companion environment preserves the Windows directory alias' );
+is_deeply( [ sort keys %{$child_environment} ], [qw(PATH SystemRoot WINDIR)],
+    'the companion environment contains no application or caller variables' );
+my $non_strawberry_environment = windows_child_environment(
+    'C:\\Perl\\bin', 'C:\\Windows', undef,
+);
+is( $non_strawberry_environment->{PATH}, 'C:\\Perl\\bin;C:\\Windows\\System32',
+    'a non-Strawberry Perl omits the optional C runtime path without an empty PATH entry' );
+my $injected_system_root = eval {
+    windows_child_environment( 'C:\\Perl\\bin', 'C:\\Windows;C:\\Unexpected', undef );
+    1;
+};
+ok( !$injected_system_root && $@ =~ /system root.*semicolon/i,
+    'a system-root value cannot inject another Windows PATH directory' );
+my $injected_perl_bin = eval {
+    windows_child_environment( 'C:\\Perl;C:\\Unexpected\\bin', 'C:\\Windows', undef );
+    1;
+};
+ok( !$injected_perl_bin && $@ =~ /Perl binary directory.*semicolon/i,
+    'a Perl directory cannot inject another Windows PATH directory' );
+my $injected_strawberry_c_bin = eval {
+    windows_child_environment( 'C:\\Perl\\bin', 'C:\\Windows', 'C:\\Strawberry\\c;C:\\Unexpected\\bin' );
+    1;
+};
+ok( !$injected_strawberry_c_bin && $@ =~ /Strawberry C runtime directory.*semicolon/i,
+    'the optional Strawberry C runtime directory cannot inject another Windows PATH directory' );
+
+my $companion_source = File::Spec->catfile( $Bin, '..', 'lib', 'Developer', 'Dashboard', 'WebSocket', 'Companion.pm' );
+open my $companion_fh, '<', $companion_source or die "cannot read $companion_source: $!";
+my $companion_text = do { local $/; <$companion_fh> };
+close $companion_fh or die "cannot close $companion_source: $!";
+like( $companion_text, qr/windows_child_environment\s*\(\s*dirname\s*\(\s*\$\^X\s*\)/,
+    'the Windows companion environment is built from the current Perl executable directory' );
+like( $companion_text, qr/stdin_pipe\s*=>\s*1\s*,\s*clear_env\s*=>\s*1/s,
+    'the child retains clear_env isolation while its runtime DLL path is supplied explicitly' );
+like( $companion_text,
+    qr/my \$spawn_options = \{ stdin_pipe => 1, clear_env => 1 \};.*\$spawn_options->\{env\} = windows_child_environment\(.*?my \$pid = spawn\(.*?\$spawn_options/s,
+    'the explicit Windows runtime environment is passed through the isolated spawn options' );
+like( $companion_text,
+    qr/my \$spawn_options = .*?if \( \$\^O eq 'MSWin32' \).*?windows_child_environment\(.*?my \( \$ready_fh, \$ready_file \) = tempfile/s,
+    'Windows runtime validation finishes before a readiness file is created' );
 
 my $repo_root = File::Spec->catdir( $Bin, '..' );
 my $workflow = File::Spec->catfile( $repo_root, '.github', 'workflows', 'issue-595-native-pins.yml' );
@@ -30,6 +88,119 @@ like( $workflow_text,
     'the Windows job runs portable Issue 595 pin tests after the native build' );
 like( $workflow_text, qr/if \(\$LASTEXITCODE -ne 0\) \{ throw 'Windows Issue 595 pin tests failed' \}/,
     'a failed Windows pin run fails the workflow step' );
+like( $workflow_text,
+    qr/name: Run portable Issue 595 pins on Windows.*?t\/1251-issue595-public-serve-identity\.t/s,
+    'the Windows job runs the portable public service identity and shutdown pin' );
+like( $workflow_text,
+    qr/name: Run portable Issue 595 pins on Windows.*?t\/1242-issue595-websocket-launcher\.t/s,
+    'the Windows job runs the portable launcher pin, including stale readiness handling' );
+like( $workflow_text,
+    qr/name: Run portable Issue 595 pins on Windows.*?t\/1256-issue595-windows-socket-bootstrap\.t/s,
+    'the Windows job runs the child runtime environment contract pin' );
+my ($threadless_step) = $workflow_text =~
+  /(      - name: Run the decisive threadless realtime pin on macOS only.*?)(?=\n      - name: Run portable Issue 595 pins on Windows)/s;
+like( $threadless_step // q{},
+    qr/perl\s+-MConfig\s+-e\s+'my \$threadless = !defined \$Config\{useithreads\} \|\| \$Config\{useithreads\} eq "undef"; die .*?unless \$\] >= 5\.040 && \$threadless;.*?'\s+perl -S prove -j 10 -blv t\/1247-issue595-threadless-realtime-roundtrip\.t t\/1253-issue595-threadless-https-serve\.t/s,
+    'the deciding macOS step runs prove through the checked 5.40+ threadless Perl before both pins' );
+
+my $probe = File::Spec->catfile( $Bin, 'lib', 'Local', 'WebSocketProbe.pm' );
+open my $probe_fh, '<', $probe or die "cannot read $probe: $!";
+my $probe_text = do { local $/; <$probe_fh> };
+close $probe_fh or die "cannot close $probe: $!";
+like( $probe_text, qr/Get-NetTCPConnection[^\r\n]*-ErrorAction Stop/,
+    'Windows listener-owner lookup stops on provider errors' );
+like( $probe_text, qr/CategoryInfo\.Category\s*-eq\s*['"]ObjectNotFound['"]/,
+    'Windows listener-owner lookup treats only a missing listener as an empty result' );
+like( $probe_text, qr/FullyQualifiedErrorId\s*-like\s*['"]CmdletizationQuery_NotFound_[^'"]*,Get-NetTCPConnection['"]/,
+    'Windows listener-owner lookup matches the missing-port error to Get-NetTCPConnection itself' );
+like( $probe_text,
+    qr/ObjectNotFound.*?FullyQualifiedErrorId.*?CmdletizationQuery_NotFound_.*?Get-NetTCPConnection'\) \{ exit 0 \}/,
+    'only the exact no-listener provider result is converted to an empty owner list' );
+like( $probe_text, qr/\[Console\]::Error\.WriteLine\(\\\$_\); exit 1/,
+    'other Windows listener inspection errors are written to stderr and return failure' );
+like( $probe_text,
+    qr/die "cannot inspect listener port \$port \(exit \$exit\): \$stderr\\n" if \$exit != 0;/,
+    'a failed Windows listener inspection is raised to its caller' );
+
+my $identity_pin = File::Spec->catfile( $Bin, '1251-issue595-public-serve-identity.t' );
+open my $identity_fh, '<', $identity_pin or die "cannot read $identity_pin: $!";
+my $identity_text = do { local $/; <$identity_fh> };
+close $identity_fh or die "cannot close $identity_pin: $!";
+like( $identity_text,
+    qr/END\s*\{\s*_cleanup_test_children\s*\(.*?\).*?\}.*?sub _cleanup_test_children\b.*?local \$\?;/s,
+    'the public serve identity pin calls an exit-status-preserving cleanup helper from END' );
+
+my $parent_crash_pin = File::Spec->catfile( $Bin, '1255-issue595-parent-crash-native.t' );
+open my $parent_crash_fh, '<', $parent_crash_pin or die "cannot read $parent_crash_pin: $!";
+my $parent_crash_text = do { local $/; <$parent_crash_fh> };
+close $parent_crash_fh or die "cannot close $parent_crash_pin: $!";
+like( $parent_crash_text, qr/END\s*\{\s*local \$\?;/,
+    'the native parent-crash pin preserves its caller exit status during END cleanup' );
+
+my $threadless_pin = File::Spec->catfile( $Bin, '1253-issue595-threadless-https-serve.t' );
+open my $threadless_fh, '<', $threadless_pin or die "cannot read $threadless_pin: $!";
+my $threadless_text = do { local $/; <$threadless_fh> };
+close $threadless_fh or die "cannot close $threadless_pin: $!";
+like( $threadless_text, qr/my \$test_owner_pid = \$\$;\s*my \$serve_pid = spawn\(/s,
+    'the END cleanup owner is captured before spawning the public HTTPS service' );
+
+my $native_header = File::Spec->catfile( $repo_root, 'xlib', 'GoRoutineProcessNative.h' );
+open my $native_fh, '<', $native_header or die "cannot read $native_header: $!";
+my $native_text = do { local $/; <$native_fh> };
+close $native_fh or die "cannot close $native_header: $!";
+like( $native_text, qr/descriptor\.events\s*=\s*POLLIN\s*\|\s*POLLHUP\s*\|\s*POLLERR\s*\|\s*POLLNVAL/,
+    'POSIX stdin EOF polling observes readable, hangup, error and invalid-descriptor events' );
+like( $native_text, qr/if\s*\(descriptor\.revents\s*&\s*POLLNVAL\)\s*return\s+1/s,
+    'an invalid POSIX stdin descriptor is treated as control-pipe EOF' );
+like( $native_text, qr/if\s*\(descriptor\.revents\s*&\s*POLLIN\).*?if\s*\(available\s*>\s*0\).*?return\s+1/s,
+    'readable stdin checks buffered bytes and recognizes an empty pipe as EOF' );
+like( $native_text, qr/if\s*\(descriptor\.revents\s*&\s*\(POLLERR\s*\|\s*POLLHUP\)\)\s*return\s+1/s,
+    'POSIX stdin poll error and hangup are terminal control-pipe EOF' );
+like( $native_text, qr/ioctl\(STDIN_FILENO,\s*FIONREAD,\s*&available\).*available\s*>\s*0.*unexpected data on WebSocket companion control pipe/s,
+    'unexpected buffered control data is surfaced instead of ignored' );
+like( $native_text,
+    qr/if\s*\(PeekNamedPipe\(input,\s*NULL,\s*0,\s*NULL,\s*&available,\s*NULL\)\)\s*\{\s*if\s*\(available\s*>\s*0\)\s*croak\("unexpected data on WebSocket companion control pipe after startup"\);\s*return 0;\s*\}/s,
+    'Windows control-pipe polling rejects unexpected buffered bytes' );
+
+my $readme = File::Spec->catfile( $repo_root, 'README.md' );
+open my $readme_fh, '<', $readme or die "cannot read $readme: $!";
+my $readme_text = do { local $/; <$readme_fh> };
+close $readme_fh or die "cannot close $readme: $!";
+like( $readme_text,
+    qr/WebSocket service runs in a dedicated companion process and works without\s+interpreter threads/s,
+    'README documents the companion process and threadless WebSocket support' );
+
+my $module_pod = File::Spec->catfile( $repo_root, 'lib', 'Developer', 'Dashboard.pm' );
+open my $pod_fh, '<', $module_pod or die "cannot read $module_pod: $!";
+my $pod_text = do { local $/; <$pod_fh> };
+close $pod_fh or die "cannot close $module_pod: $!";
+like( $pod_text,
+    qr/WebSocket service runs in a dedicated companion process and works without\s+interpreter threads/s,
+    'Developer::Dashboard POD documents the same threadless WebSocket support' );
+
+my $websocket_guide = File::Spec->catfile( $repo_root, 'docs', 'wiki', 'WebSocket-on-GoRoutine.md' );
+open my $guide_fh, '<', $websocket_guide or die "cannot read $websocket_guide: $!";
+my $guide_text = do { local $/; <$guide_fh> };
+close $guide_fh or die "cannot close $websocket_guide: $!";
+like( $guide_text,
+    qr/dedicated\s+companion process.*control pipe.*works on Perl built without\s+interpreter threads/s,
+    'the WebSocket design guide describes the process boundary and control pipe' );
+
+my $setup_guide = File::Spec->catfile( $repo_root, 'docs', 'wiki', 'Setup.md' );
+open my $setup_fh, '<', $setup_guide or die "cannot read $setup_guide: $!";
+my $setup_text = do { local $/; <$setup_fh> };
+close $setup_fh or die "cannot close $setup_guide: $!";
+like( $setup_text,
+    qr/WebSocket companion runs in a separate process.*without interpreter threads.*live streams/s,
+    'the setup guide states that the product streams work without ithreads' );
+
+my $issue_doc = File::Spec->catfile( $repo_root, 'doc', 'issue-595-threadless-companion.md' );
+open my $issue_doc_fh, '<', $issue_doc or die "cannot read $issue_doc: $!";
+my $issue_doc_text = do { local $/; <$issue_doc_fh> };
+close $issue_doc_fh or die "cannot close $issue_doc: $!";
+like( $issue_doc_text,
+    qr/stdin pipe.*readiness.*identity.*session[- ]revocation/s,
+    'the Issue 595 implementation note records readiness, identity and security seams' );
 
 __END__
 
@@ -71,7 +242,9 @@ The test reads C<.github/workflows/issue-595-native-pins.yml> and checks that
 the Windows setup considers both site paths without duplicating equivalent
 entries, reports Socket.pm and its loaded native XS object, opens a loopback
 listener, runs portable Issue 595 pins, and
-propagates a failing test exit status to Actions.
+propagates a failing test exit status to Actions. It also checks that the
+active Perl in the macOS deciding step is 5.40 or newer and built without
+ithreads before launching the threadless realtime and HTTPS pins.
 
 =head1 EXAMPLES
 
@@ -85,10 +258,22 @@ Run it with the related public service test when changing Windows startup:
 
 =head1 IMPLEMENTATION
 
-The test reads the workflow as text and checks the Socket bootstrap contract.
-It does not execute PowerShell, install modules, or contact CPAN. The Windows
-workflow performs the runtime bind/listen preflight and includes its resolved
-module and loaded native extension paths in visible diagnostics.
+The test reads the workflow, shared WebSocket probe, public serve pins and
+native process header as text. It checks Socket bootstrap, listener inspection,
+test-owned END cleanup, spawn-owner ordering, and POSIX stdin EOF handling. The
+EOF checks preserve explicit errors for unread control bytes and treat invalid
+descriptors or terminal poll errors as control-pipe closure,
+inspect readable bytes before accepting hangup, and refuse unexpected buffered
+control data. The test exercises the pure Windows companion environment builder
+with explicit Perl, Strawberry C runtime and system directories, and verifies
+that the production spawn keeps C<clear_env> while supplying that minimal path.
+The test also checks that the deciding macOS step verifies its active Perl
+version and threadless configuration before the two skip-capable acceptance
+pins, plus the user-facing threadless companion documentation. It does not
+execute PowerShell, install modules, or contact CPAN. The Windows workflow
+performs the runtime bind/listen preflight and includes its resolved module
+and loaded native extension paths in visible diagnostics. The probe
+distinguishes an empty listener query from a PowerShell provider error.
 
 =head1 USED BY
 

@@ -419,10 +419,11 @@ The Unix bootstrap accepts an existing host Perl from C<5.40.5>
 distribution's own C<5.40.0> floor, which is a floor and never a pin. The
 isolated perlbrew fallback is Linux only: on Alpine, Debian, Ubuntu, or
 Fedora, a host Perl below that minimum makes it install
-C<perlbrew --notest install> of that Perl, with no threads flag, so whether
-the WebSocket streams start under it depends on how that Perl was built -
-streams need interpreter threads, and a Perl without them serves pages
-with no streams. When the all-collectors stream is available, each tab gets
+C<perlbrew --notest install> of that Perl, with no threads flag. The product
+WebSocket service runs in a dedicated companion process and works without
+interpreter threads; plain GoRoutine C<go> callbacks still require an
+ithreads Perl. Check C<perl -V:useithreads> rather than assuming how a Perl
+was built. When the all-collectors stream is available, each tab gets
 its own status snapshot and later collector changes reach every open tab on
 the next tick. A temporary empty builder result does not wipe tabs; a valid
 empty projection from deleted collectors or collectors hidden with

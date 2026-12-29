@@ -7,7 +7,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 10;
+use Test::More tests => 12;
 
 use lib File::Spec->catdir( $Bin, 'lib' );
 use Developer::Dashboard::Config;
@@ -39,6 +39,8 @@ my $first_owner = $first_started ? $server->{companion}->pid : undef;
 my $first_owners = defined $first_port
   ? Local::WebSocketProbe::listener_owners($first_port)
   : [];
+ok( @{$first_owners}, 'the first generation has a recorded listener owner before stop' )
+  or diag "port=$first_port; owner lookup returned no listener owners";
 is_deeply( $first_owners, [ $first_owner ],
     'the first listener belongs to its companion process' );
 my ( $first_client, $first_status ) = defined $first_port
@@ -57,7 +59,8 @@ my $first_owners_after = defined $first_port
   : [];
 my %first_owner = map { $_ => 1 } @{$first_owners};
 my @first_stale_owners = grep { $first_owner{$_} } @{$first_owners_after};
-ok( !@first_stale_owners, 'the first generation releases its original listener owner before restart' )
+ok( @{$first_owners} && !@first_stale_owners,
+    'the first generation releases an observed original listener owner before restart' )
   or diag "original owners: @{$first_owners}; owners after stop: @{$first_owners_after}";
 
 my $second_started = 0;
@@ -73,6 +76,8 @@ my $second_owner = $second_started ? $server->{companion}->pid : undef;
 my $second_owners = defined $second_port
   ? Local::WebSocketProbe::listener_owners($second_port)
   : [];
+ok( @{$second_owners}, 'the second generation has a recorded listener owner before stop' )
+  or diag "port=$second_port; owner lookup returned no listener owners";
 is_deeply( $second_owners, [ $second_owner ],
     'the restarted listener belongs to its new companion process' );
 my ( $second_client, $second_status ) = defined $second_port
@@ -92,7 +97,8 @@ my $second_owners_after = defined $second_port
   : [];
 my %second_owner = map { $_ => 1 } @{$second_owners};
 my @second_stale_owners = grep { $second_owner{$_} } @{$second_owners_after};
-ok( !@second_stale_owners, 'the second generation releases its original listener owner after stop' )
+ok( @{$second_owners} && !@second_stale_owners,
+    'the second generation releases an observed original listener owner after stop' )
   or diag "original owners: @{$second_owners}; owners after stop: @{$second_owners_after}";
 
 __END__

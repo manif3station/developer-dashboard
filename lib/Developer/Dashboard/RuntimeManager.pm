@@ -363,10 +363,14 @@ sub _start_websocket_companion {
         my $server = $self->{websocket_server};
         if ( !$server ) {
             require Developer::Dashboard::WebSocket;
-            $server = Developer::Dashboard::WebSocket->new(
+            my %websocket_args = (
                 paths => $self->{paths},
                 ssl   => $ssl,
             );
+            my $public_port = Developer::Dashboard::WebSocket::_valid_port(
+                $ENV{DEVELOPER_DASHBOARD_WEB_PORT} );
+            $websocket_args{serving_port} = $public_port if defined $public_port;
+            $server = Developer::Dashboard::WebSocket->new(%websocket_args);
             # Issue 343, arm one: register this process's
             # companion teardown as the web server's close hook,
             # so a signal-driven close of the serve - whose

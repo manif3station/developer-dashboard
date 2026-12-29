@@ -103,6 +103,9 @@ sub _monotonic_now {
 #        and producers reclaimed; 45 when omitted, the production
 #        bound, with both ping and heartbeat at
 #        min(liveness_seconds / 3, 15 seconds)).
+#        serving_port (the public HTTP or HTTPS port used to judge
+#        browser source authorities; when absent, the runtime
+#        environment and then configured web port are consulted).
 #        and, for issue 547, optional
 #        ssl (terminate TLS on the websocket port instead of
 #        serving plain) with optional ssl_cert_file and
@@ -133,6 +136,8 @@ sub new {
         handshake_seconds => $handshake + 0,
         setup_seconds => $setup + 0,
         liveness_seconds => $liveness + 0,
+        serving_port => $args{serving_port},
+        serving_port_explicit => exists $args{serving_port} ? 1 : 0,
         ssl          => $args{ssl} ? 1 : 0,
         ssl_cert_file => $args{ssl_cert_file},
         ssl_key_file  => $args{ssl_key_file},
@@ -369,22 +374,18 @@ sub _prove_ssl_pair {
 # Output: true value.
 sub start {
     my ($self) = @_;
+    die $self->{stop_error} if defined $self->{stop_error};
     if ( $self->{running} ) {
-        # Issue 547 Major: a supervisor that retired for good
-        # (recovery refusing a rotated pair three times) left
-        # this object reporting running forever. Its retirement
-        # stands on the generation channel; meeting it here
-        # makes this call a restart, proving the pair now
-        # standing, rather than success with nothing serving.
-        my $retired;
-        my $which = $self->{chan_retired} ? choose(
-            { receive => $self->{chan_retired}, into => \$retired },
-            { default => 1 },
-        ) : -1;
-        return 1 if $which < 0;
-        # A retired loop may carry an unconfirmed teardown verdict even
-        # though its waitgroup is complete. Let stop() judge that generation
-        # before a new start clears its verdict channel or stop error.
+        # The serving loop lives in a separate companion process, so its
+        # retirement cannot be observed through a GoRoutine channel in the
+        # parent. A live companion means the current start still owns the
+        # listener. An exited companion must pass stop()'s exit-status check
+        # before a replacement generation may start.
+        my $companion = $self->{companion};
+        my $pid = $companion ? $companion->pid : undef;
+        die "WebSocket server is marked running without a companion process\n"
+          if !defined $pid;
+        return 1 if !process_exited($pid);
         $self->stop();
     }
     # A start attempt never carries a previous port: if the
@@ -394,6 +395,7 @@ sub start {
     my $settings = $config->web_settings;
     my $host     = $settings->{host};
     my $port     = $settings->{websocket_port};
+    my $serving_port = _resolve_serving_port( $self, $settings );
     my @certificate_hosts = @{ $settings->{ssl_subject_alt_names} || [] };
     my $requested_web_host = $ENV{DEVELOPER_DASHBOARD_WEB_HOST};
     push @certificate_hosts, $requested_web_host
@@ -443,6 +445,7 @@ sub start {
             },
             host         => $host,
             port         => $port,
+            serving_port => $serving_port,
             wide_open    => $host eq '0.0.0.0' ? 1 : 0,
             windows      => is_windows() ? 1 : 0,
             idle_seconds => $self->{idle_seconds},
@@ -475,16 +478,22 @@ sub start {
         if ( $self->{companion} ) {
             eval { $self->{companion}->stop; 1 } or $cleanup_error = $@ || 'unknown companion cleanup error';
         }
-        $self->{running} = 0;
-        $self->{port}         = undef;
-        $self->{producer_map} = {};
-        if ( defined $self->{registry_file} && -e $self->{registry_file} ) {
+        if ( !defined $cleanup_error
+            && defined $self->{registry_file} && -e $self->{registry_file} ) {
             unlink $self->{registry_file}
               or $cleanup_error ||= "cannot remove WebSocket registry file: $!\n";
         }
-        delete $self->{registry_file};
-        $error .= "WebSocket startup cleanup also failed: $cleanup_error"
-          if defined $cleanup_error && $cleanup_error ne '';
+        if ( defined $cleanup_error && $cleanup_error ne '' ) {
+            $self->{stop_error} = "WebSocket startup cleanup also failed: $cleanup_error";
+            $error .= $self->{stop_error};
+        }
+        else {
+            $self->{running} = 0;
+            $self->{port} = undef;
+            $self->{producer_map} = {};
+            delete $self->{registry_file};
+            delete $self->{stop_error};
+        }
         die $error;
     }
     return 1;
@@ -516,10 +525,10 @@ sub _await_setup {
 # channel (see _report_stop_failure) and are judged here: a
 # family standing through its KILL, a teardown or serving
 # loop that threw - each
-# dies loudly, the producer record retained and the failure kept
-# on the object, so a second stop() repeats the verdict instead
-# of reading not-running as stopped. The listener closes either
-# way: the port is not what the survivors need kept.
+# dies loudly, with running, listener, and producer-registry state
+# retained when the companion stop fails so a later stop() can
+# retry the same companion. The state is cleared only after the
+# companion and registry teardown both succeed.
 # Input: none.
 # Output: true value, or dies naming what was not proven stopped.
 sub stop {
@@ -528,24 +537,20 @@ sub stop {
     return 1 if !$self->{running};
     my $stopped = eval { $self->{companion}->stop };
     my $stop_error = $@;
-    $self->_drain_registry if defined $self->{registry_file} && -e $self->{registry_file};
-    $self->{running} = 0;
-    $self->{listener} = undef;
     if ( !$stopped ) {
         $self->{stop_error} = $stop_error || "WebSocket companion did not stop cleanly\n";
-        if ( defined $self->{registry_file} && -e $self->{registry_file} ) {
-            unlink $self->{registry_file}
-              or $self->{stop_error} .= "cannot remove WebSocket registry file: $!\n";
-        }
-        delete $self->{registry_file};
         die $self->{stop_error};
     }
+    $self->_drain_registry if defined $self->{registry_file} && -e $self->{registry_file};
     if ( defined $self->{registry_file} && -e $self->{registry_file} ) {
         unlink $self->{registry_file}
           or die "cannot remove WebSocket registry file: $!\n";
     }
+    $self->{running} = 0;
+    $self->{listener} = undef;
     delete $self->{registry_file};
     $self->{producer_map} = {};
+    delete $self->{stop_error};
     return 1;
 }
 
@@ -1309,7 +1314,7 @@ sub _guard {
 
 # _serve_setup($cfg)
 # The serving routine's setup phase: builds the collaborators the
-# loop serves with and adopts the listener duplicate. Everything
+# loop serves with and binds its own listener. Everything
 # here runs before a single connection is served, and a failure
 # here is a setup failure - the supervisor and start() treat it
 # apart from a serving failure (see _serve and start()).
@@ -1433,6 +1438,8 @@ sub _serve_setup {
         ssl_context => $ssl_context,
         tls_failures => 0,        # failed TLS upgrades and handshakes, counted
         handshake_refusals => 0,  # connections past the handshake cap, counted
+        serving_port => $cfg->{serving_port},
+        listener_port => $listener->sockport,
         listener  => $listener,
         clients   => {},    # fd => client record
         producers => {},    # identity => producer record
@@ -1876,18 +1883,13 @@ sub _read_client {
 # _answer_handshake($cfg, $state, $client)
 # Answers one complete upgrade request: a 101 with the RFC 6455
 # accept value when the request is a websocket upgrade carrying a
-# key, and a plain 400 otherwise. Before the upgrade, the web
-# layer's own trust checks run on every bind, because a WebSocket
-# is not same-origin-bound: the Host must be a trusted local alias
-# through Auth's semantics, and a cross-site Origin (or Referer,
-# its legacy fallback) is refused - both with a named 403 refusal,
-# flushed once before the close, so a peer not reading may never
-# see it. Requests carrying neither Origin nor Referer
-# are non-browser clients and pass the source check, mirroring the
-# web layer. The session cookie is remembered for the subscription
-# gate. A handshake is refused before its 101 when MAX_CLIENTS open
-# clients already stand, so the browser sees the failed connection
-# and can keep its reconnect backoff active.
+# key, and a plain 400 otherwise. Before the upgrade, Host must be a
+# trusted local alias and any explicit Host port must name this
+# companion's listener. Origin or Referer must name a trusted local
+# alias at the public HTTP or HTTPS serving port. Duplicate authority
+# headers and malformed explicit ports are refused. Requests carrying
+# neither Origin nor Referer are non-browser clients. The session
+# cookie is remembered for the subscription gate.
 # Input: configuration, serving state and the client record (its
 #        in-buffer holds the request head; any bytes past the head
 #        stay buffered as frame bytes).
@@ -1897,10 +1899,16 @@ sub _answer_handshake {
     my $end = index( $client->{in}, "\r\n\r\n" );
     my $head = substr( $client->{in}, 0, $end );
     $client->{in} = substr( $client->{in}, $end + 4 );
-    my %headers;
+    my ( %headers, %header_count );
     for my $line ( split /\r\n/, $head ) {
-        my ( $name, $value ) = split /:\s*/, $line, 2;
-        $headers{ lc $name } = $value if defined $name && defined $value;
+        my $colon = index( $line, ':' );
+        next if $colon < 1;
+        my $name = substr( $line, 0, $colon );
+        my $value = substr( $line, $colon + 1 );
+        $value =~ s/\A[ \t]+//;
+        my $key_name = lc $name;
+        $header_count{$key_name}++;
+        $headers{$key_name} = $value;
     }
     $client->{cookie}  = $headers{cookie};
     $client->{referer} = $headers{referer};
@@ -1914,20 +1922,44 @@ sub _answer_handshake {
         delete $state->{clients}{$fd} if defined $fd;
         return;
     }
+    for my $authority_header (qw(host origin referer)) {
+        if ( ( $header_count{$authority_header} || 0 ) > 1 ) {
+            _refuse_handshake( $state, $client, "duplicate $authority_header header" );
+            return;
+        }
+    }
     my $host = $headers{host};
-    if ( defined $host && $host ne ''
-        && !$state->{auth}->host_is_local_alias(
+    if ( defined $host && $host ne '' ) {
+        my $host_parts = _authority_parts($host);
+        if ( !$host_parts ) {
+            _refuse_handshake( $state, $client, 'malformed Host authority' );
+            return;
+        }
+        if ( !$host_parts->{valid} ) {
+            _refuse_handshake( $state, $client, 'malformed Host port' );
+            return;
+        }
+        if ( $host_parts->{has_port}
+            && ( !defined $state->{listener_port}
+                || $host_parts->{port} != $state->{listener_port} ) )
+        {
+            _refuse_handshake( $state, $client, 'Host port does not match WebSocket listener' );
+            return;
+        }
+        if ( !$state->{auth}->host_is_local_alias(
             host                 => $host,
             extra_loopback_hosts => $state->{sans},
-        ) )
-    {
-        _refuse_handshake( $state, $client, 'untrusted Host' );
-        return;
+        ) ) {
+            _refuse_handshake( $state, $client, 'untrusted Host' );
+            return;
+        }
     }
     my ( $source, $source_kind ) = _browser_source( \%headers );
-    if ( $source ne ''
-        && !_source_is_same_site( $state, $source, $host ) )
-    {
+    if ( $source ne '' && !defined $state->{serving_port} ) {
+        _refuse_handshake( $state, $client, 'serving port is unavailable for browser source' );
+        return;
+    }
+    if ( $source ne '' && !_source_is_same_site( $state, $source ) ) {
         _refuse_handshake( $state, $client, "cross-site $source_kind" );
         return;
     }
@@ -1994,28 +2026,30 @@ sub _browser_source {
     return ( '', 'Origin' );
 }
 
-# _source_is_same_site($state, $source, $host)
-# Decides whether one Origin or Referer value names this dashboard
-# itself, mirroring the web layer's same-site rule: the serialized
-# authority must equal the request's own Host header, or the source
-# host must be a trusted local alias through Auth. An opaque "null"
-# origin never matches.
-# Input: serving state, the source header value, and the request's
-#        Host header.
+# _source_is_same_site($state, $source)
+# Decides whether one Origin or Referer value names this dashboard.
+# The source host must be a trusted local alias and its effective
+# scheme port must equal the public web serving port. Host equality
+# alone is not a trust path.
+# Input: serving state and the source header value.
 # Output: boolean true when the source is this dashboard's own.
 sub _source_is_same_site {
-    my ( $state, $source, $host ) = @_;
+    my ( $state, $source ) = @_;
     my $authority = _source_authority($source);
     return 0 if !defined $authority;
-    my $request_host = defined $host && !ref $host ? lc $host : '';
-    $request_host =~ s/^\s+//;
-    $request_host =~ s/\s+$//;
-    return 1 if $request_host ne '' && lc($authority) eq $request_host;
-    return 1 if $state->{auth}->host_is_local_alias(
+    return 0 if !$state->{auth}->host_is_local_alias(
         host                 => $authority,
         extra_loopback_hosts => $state->{sans},
     );
-    return 0;
+    return 0 if !defined $state->{serving_port};
+    my ($scheme) = ( $source // '' ) =~ /\A\s*([A-Za-z][A-Za-z0-9+.-]*):\/\//s;
+    my %default_port = ( http => 80, ws => 80, https => 443, wss => 443 );
+    return 0 if !defined $scheme || !exists $default_port{ lc $scheme };
+    my $effective_port = _effective_authority_port(
+        $authority,
+        $default_port{ lc( $scheme // '' ) },
+    );
+    return defined $effective_port && $effective_port == $state->{serving_port} ? 1 : 0;
 }
 
 # _source_authority($value)
@@ -2036,6 +2070,74 @@ sub _source_authority {
     my $authority = $1;
     return undef if $authority =~ /[\@\s]/;
     return $authority;
+}
+
+# _valid_port($value)
+# Validates one decimal TCP port spelling without converting unbounded input.
+# Input: a scalar port spelling.
+# Output: an integer from 1 through 65535, or undef when invalid.
+sub _valid_port {
+    my ($value) = @_;
+    return undef if !defined $value || ref $value || $value !~ /\A[0-9]+\z/;
+    my $digits = "$value";
+    $digits =~ s/\A0+//;
+    return undef if $digits eq '' || length($digits) > 5;
+    my $port = 0 + $digits;
+    return $port <= 65535 ? $port : undef;
+}
+
+# _resolve_serving_port($self, $settings)
+# Resolves the public HTTP/HTTPS port used to judge browser source authorities.
+# Input: WebSocket server object and its web settings hash reference.
+# Output: a validated TCP port or undef when no valid source port is known.
+sub _resolve_serving_port {
+    my ( $self, $settings ) = @_;
+    return _valid_port( $self->{serving_port} ) if $self->{serving_port_explicit};
+    my $environment_port = _valid_port( $ENV{DEVELOPER_DASHBOARD_WEB_PORT} );
+    return $environment_port if defined $environment_port;
+    return _valid_port( ref($settings) eq 'HASH' ? $settings->{port} : undef );
+}
+
+# _authority_parts($authority)
+# Splits a hostname or bracketed IPv6 authority into its host and optional
+# port, preserving malformed explicit ports for fail-closed validation.
+# Input: one host[:port] or [IPv6][:port] authority.
+# Output: a parts hash with host, has_port, port and valid keys, or undef.
+sub _authority_parts {
+    my ($authority) = @_;
+    return undef if !defined $authority || ref $authority || $authority eq '';
+    return undef if $authority =~ /[\@\s\/?#]/;
+    my ( $host, $port_text, $has_port );
+    if ( $authority =~ /\A(\[[^\]]+\])(?::(.*))?\z/s ) {
+        ( $host, $port_text ) = ( $1, $2 );
+        $has_port = defined $port_text ? 1 : 0;
+    }
+    elsif ( $authority =~ /\A([^:\[\]]+)(?::(.*))?\z/s ) {
+        ( $host, $port_text ) = ( $1, $2 );
+        $has_port = defined $port_text ? 1 : 0;
+    }
+    else {
+        return undef;
+    }
+    my $port = $has_port ? _valid_port($port_text) : undef;
+    return {
+        host     => $host,
+        has_port => $has_port,
+        port     => $port,
+        valid    => !$has_port || defined $port ? 1 : 0,
+    };
+}
+
+# _effective_authority_port($authority, $default)
+# Returns an explicit valid authority port or a validated scheme default.
+# Input: host[:port] authority and optional default port.
+# Output: effective port or undef when neither is valid.
+sub _effective_authority_port {
+    my ( $authority, $default ) = @_;
+    my $parts = _authority_parts($authority) or return undef;
+    return undef if !$parts->{valid};
+    return $parts->{port} if $parts->{has_port};
+    return _valid_port($default);
 }
 
 # _decode_file_text($bytes)

@@ -44,6 +44,7 @@ make_path( $paths->config_root );
 Developer::Dashboard::Config->for_paths($paths)->save_global(
     { web => { host => '127.0.0.1', port => $port, websocket_port => 0 } }
 );
+my $test_owner_pid = $$;
 my $serve_pid = spawn(
       [ $^X, "-I$repo_root/lib", "-I$repo_root/blib/lib", "-I$repo_root/blib/arch",
         $dashboard, 'serve', '--foreground', '--host', '127.0.0.1', '--port', $port, '--ssl' ],
@@ -61,7 +62,6 @@ my $https_response = $serve_pid ? _wait_for_https($port) : q{};
 like( $https_response, qr/\AHTTP\/1\.[01] 200\b/,
     'the dashboard serves a real HTTPS request under threadless Perl' );
 
-my $test_owner_pid = $$;
 my $forked_exit_pid = fork();
 die "cannot fork END ownership fixture: $!" if !defined $forked_exit_pid;
 if ( !$forked_exit_pid ) {

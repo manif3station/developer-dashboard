@@ -10,12 +10,13 @@ use FindBin qw($Bin);
 use Capture::Tiny qw(capture);
 use IO::Socket::INET;
 use Test::More;
+use Time::HiRes qw(time sleep);
 
 plan skip_all => 'this pin reads Linux procfs process descriptors'
   if $^O ne 'linux';
 plan skip_all => 'lsof is required to inspect only this fixture listener port'
   if !grep { -x File::Spec->catfile( $_, 'lsof' ) } File::Spec->path;
-plan tests => 15;
+plan tests => 16;
 
 use lib File::Spec->catdir( $Bin, 'lib' );
 use Developer::Dashboard::Config;
@@ -54,9 +55,32 @@ for my $fd_path ( "/proc/$$/fd/" . fileno($sentinel_read), "/proc/$$/fd/" . file
 my %parent_fds_before = map { $_ => 1 } @{ _process_fd_targets($$) };
 my $secret_sentinel = 'issue595-control-secret-sentinel-' . $$;
 local $ENV{DD_ISSUE595_CONTROL_SECRET_SENTINEL} = $secret_sentinel;
+my $control_ready_file = File::Spec->catfile(
+    $paths->temp_root, 'issue595-control-probe-ready-' . $$ . '.txt' );
 
 my $control_owner = Developer::Dashboard::WebSocket::Companion->new;
-my $control_pid = $control_owner->start( { mode => 'control-probe', ready_dir => $paths->temp_root } );
+my $control_pid = $control_owner->start( {
+    mode              => 'control-probe',
+    ready_dir         => $paths->temp_root,
+    control_eof_file  => $control_ready_file,
+} );
+my $control_ready;
+my $control_ready_deadline = time() + 10;
+while ( time() < $control_ready_deadline ) {
+    if ( -f $control_ready_file ) {
+        open my $ready_fh, '<', $control_ready_file
+          or die "cannot read control-probe readiness file: $!";
+        my $record = <$ready_fh>;
+        close $ready_fh or die "cannot close control-probe readiness file: $!";
+        if ( defined $record && $record =~ /\n\z/ ) {
+            $control_ready = $record;
+            last;
+        }
+    }
+    sleep 0.01;
+}
+is( $control_ready, "READY\n",
+    'the companion consumes its startup frame before descriptor inspection and stop' );
 my $control_fds = defined $control_pid ? _process_fd_targets($control_pid) : [];
 my $control_fd_entries = defined $control_pid ? _process_fd_entries($control_pid) : [];
 my %control_parent_pipes = map { $_ => 1 }
@@ -91,6 +115,7 @@ ok( index( $control_environ, $secret_sentinel ) < 0,
 my $control_stopped = eval { $control_owner->stop };
 die "unable to stop control-pipe fixture child: " . ( $@ || 'stop returned false' )
   if !$control_stopped;
+unlink $control_ready_file if -e $control_ready_file;
 
 my $server = Developer::Dashboard::WebSocket->new(
     paths         => $paths,
@@ -321,10 +346,12 @@ Run while changing companion spawn, inherited file descriptor handling, control 
 
 The test creates a temporary dashboard home, one unrelated pipe sentinel, and
 a synthetic environment secret before starting both the controller smoke child
-and the WebSocket service. The service uses port zero so the operating system
-selects the realtime listener. Unreadable live process descriptor or metadata
-paths are an explicit failed assertion, not an empty result interpreted as
-absence.
+and the WebSocket service. The control-probe child publishes a complete READY
+record after consuming its startup frame; the test waits for that record before
+inspecting descriptors and closing the pipe. The service uses port zero so the
+operating system selects the realtime listener. Unreadable live process
+descriptor or metadata paths are an explicit failed assertion, not an empty
+result interpreted as absence.
 
 =head1 WHAT USES IT
 

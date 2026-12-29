@@ -19,6 +19,7 @@
 #  include <unistd.h>
 #  include <stdio.h>
 #  include <dirent.h>
+#  include <sys/ioctl.h>
 #  ifdef __linux__
 #    include <sys/syscall.h>
 #  endif
@@ -130,14 +131,21 @@ static void dd_stdin_release(dd_stdin_entry *entry) {
 
 /* Whether this process's stdin pipe has reached parent-closed EOF. The
  * companion loop polls this between bounded socket slices so a parent crash
- * releases the listener without a signal or a TCP control endpoint. */
+ * releases the listener without a signal or a TCP control endpoint. A closed
+ * or invalid POSIX control descriptor is terminal EOF; unexpected post-startup
+ * bytes are rejected on both platforms, and POSIX checks readable bytes before
+ * a hangup or poll error can count as EOF. */
 static int dd_stdin_eof(pTHX) {
 #ifdef _WIN32
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
     DWORD available = 0;
     if (input == NULL || input == INVALID_HANDLE_VALUE)
         croak("unable to inspect WebSocket companion control pipe: no stdin handle");
-    if (PeekNamedPipe(input, NULL, 0, NULL, &available, NULL)) return 0;
+    if (PeekNamedPipe(input, NULL, 0, NULL, &available, NULL)) {
+        if (available > 0)
+            croak("unexpected data on WebSocket companion control pipe after startup");
+        return 0;
+    }
     DWORD error = GetLastError();
     if (error == ERROR_BROKEN_PIPE || error == ERROR_PIPE_NOT_CONNECTED) return 1;
     croak("unable to inspect WebSocket companion control pipe (Windows error %lu)",
@@ -145,14 +153,25 @@ static int dd_stdin_eof(pTHX) {
 #else
     struct pollfd descriptor;
     descriptor.fd = STDIN_FILENO;
-    descriptor.events = POLLIN | POLLHUP;
+    descriptor.events = POLLIN | POLLHUP | POLLERR | POLLNVAL;
     descriptor.revents = 0;
     int result = poll(&descriptor, 1, 0);
     if (result < 0) {
         if (errno == EINTR) return 0;
         croak("unable to inspect WebSocket companion control pipe: %s", strerror(errno));
     }
-    return result > 0 && (descriptor.revents & POLLHUP) ? 1 : 0;
+    if (result == 0) return 0;
+    if (descriptor.revents & POLLNVAL) return 1;
+    if (descriptor.revents & POLLIN) {
+        int available = 0;
+        if (ioctl(STDIN_FILENO, FIONREAD, &available) < 0)
+            croak("unable to inspect WebSocket companion control pipe bytes: %s", strerror(errno));
+        if (available > 0)
+            croak("unexpected data on WebSocket companion control pipe after startup");
+        return 1;
+    }
+    if (descriptor.revents & (POLLERR | POLLHUP)) return 1;
+    return 0;
 #endif
 }
 

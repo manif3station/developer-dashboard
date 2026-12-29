@@ -18,7 +18,14 @@ plan skip_all => 'this pin reads Linux /proc and uses fork'
   if $^O ne 'linux';
 plan skip_all => 'lsof is required to inspect only this fixture listener port'
   if !grep { -x File::Spec->catfile( $_, 'lsof' ) } File::Spec->path;
-plan tests => 11;
+plan tests => 14;
+
+ok( _companion_generation_pending( 1, '12', undef ),
+    'a present procfs entry with unreadable start ticks remains pending' );
+ok( !_companion_generation_pending( 0, '12', undef ),
+    'a disappeared procfs entry ends the exact-generation wait' );
+ok( !_companion_generation_pending( 1, '12', '13' ),
+    'a reused PID with different start ticks is not the original generation' );
 
 use lib File::Spec->catdir( $Bin, 'lib' );
 use Developer::Dashboard::Config;
@@ -125,8 +132,11 @@ my $remaining_owners = _listener_owners($port);
 my $current_ticks = defined $companion_pid ? _process_start_ticks($companion_pid) : undef;
 while ( clock_gettime(CLOCK_MONOTONIC) < $deadline
     && ( @{$remaining_owners}
-      || ( defined $companion_ticks
-        && ( !defined $current_ticks || $current_ticks eq $companion_ticks ) ) ) ) {
+      || _companion_generation_pending(
+        defined $companion_pid && -d "/proc/$companion_pid",
+        $companion_ticks,
+        $current_ticks,
+      ) ) ) {
     sleep 0.05;
     $remaining_owners = _listener_owners($port);
     $current_ticks = defined $companion_pid ? _process_start_ticks($companion_pid) : undef;
@@ -218,6 +228,17 @@ sub _process_start_ticks {
     return undef;
 }
 
+# _companion_generation_pending($proc_entry_exists, $baseline_ticks, $current_ticks)
+# Decides whether the exact companion generation can still be present.
+# Inputs are procfs-entry existence and baseline/current start ticks; output is
+# true only while the same generation may still be running.
+sub _companion_generation_pending {
+    my ( $proc_entry_exists, $baseline_ticks, $current_ticks ) = @_;
+    return 0 if !$proc_entry_exists || !defined $baseline_ticks;
+    return 1 if !defined $current_ticks;
+    return $current_ticks eq $baseline_ticks ? 1 : 0;
+}
+
 # _descends_from($pid, $ancestor)
 # Walks Linux parent IDs to establish that a listener owner belongs to
 # this fixture's service process. Input is two positive PIDs; output is
@@ -294,6 +315,6 @@ The cleanup helper is also called directly by the test to prove its wait operati
 
 =head1 LIMITS
 
-This test judges Linux procfs and fork only, and it does not claim a pass on unsupported systems. Any unreadable live descriptor or process-stat record fails the visibility assertion; unreadable generation data never counts as a dead process. The listener must first be identified as a distinct descendant process; a service that merely loses its in-process listener when its parent is killed is not a companion proof. After parent death, one monotonic test interval is shared by listener disappearance and exact-generation disappearance. If readiness times out or reports an error, the preselected port still allows the test to census fixture-owned listener generations and clean up only those exact PIDs after the service parent is reaped.
+This test judges Linux procfs and fork only, and it does not claim a pass on unsupported systems. Any unreadable live descriptor or process-stat record fails the visibility assertion; unreadable generation data never counts as a dead process while the procfs entry remains present. A disappeared process entry ends that exact-generation wait, and changed start ticks identify PID reuse. The listener must first be identified as a distinct descendant process; a service that merely loses its in-process listener when its parent is killed is not a companion proof. After parent death, one monotonic test interval is shared by listener disappearance and exact-generation disappearance. If readiness times out or reports an error, the preselected port still allows the test to census fixture-owned listener generations and clean up only those exact PIDs after the service parent is reaped.
 
 =cut

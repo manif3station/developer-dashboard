@@ -5,7 +5,9 @@ use warnings;
 
 use FindBin qw($Bin);
 use File::Spec;
-use Test::More tests => 26;
+use Test::More tests => 28;
+use Encode ();
+use JSON::XS;
 
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
 use Developer::Dashboard::WebSocket::ControlChannel;
@@ -22,10 +24,16 @@ is( unpack( 'N', substr( $frame, 0, 4 ) ), length($frame) - 4,
 is_deeply( $channel->decode_frame($frame), $message,
     'a framed control record round-trips as one JSON object' );
 
-my $unicode_message = { type => 'delta', payload => "caf\x{e9}" };
+my $unicode_message = { type => 'delta', payload => Encode::decode_utf8("caf\xC3\xA9") };
 my $unicode_frame = $channel->encode_frame($unicode_message);
-is( unpack( 'N', substr( $unicode_frame, 0, 4 ) ), length($unicode_frame) - 4,
-    'the frame length counts UTF-8 bytes rather than characters' );
+my $unicode_json = JSON::XS->new->canonical->encode($unicode_message);
+my $unicode_payload_bytes = Encode::encode_utf8($unicode_json);
+ok( length($unicode_payload_bytes) > length($unicode_json),
+    'the multibyte fixture has a distinct UTF-8 byte length' );
+is( unpack( 'N', substr( $unicode_frame, 0, 4 ) ), length($unicode_payload_bytes),
+    'the frame prefix equals the independently encoded UTF-8 byte length' );
+is( substr( $unicode_frame, 4 ), $unicode_payload_bytes,
+    'the frame payload contains the expected UTF-8 bytes' );
 is_deeply( $channel->decode_frame($unicode_frame), $unicode_message,
     'the control protocol round-trips a multibyte payload' );
 
@@ -126,6 +134,6 @@ Run it with the Issue 595 companion descriptor pin:
 
 =head1 LIMITS
 
-This pin specifies frame encoding, decoding, and queue backpressure in the shared control channel module. It does not prove that the companion and parent use the same pipe pair for readiness or shutdown; t/1245 owns that process-level correlation. It does not prove token-first authentication or native Windows handle inheritance; those remain separate Issue 595 requirements.
+This pin specifies frame encoding, decoding, and queue backpressure in the shared control channel module. It does not prove that the companion and parent use the same pipe pair for readiness or shutdown; t/1245 owns that process-level correlation. It does not prove native Windows handle inheritance. The token-first contract is covered separately by C<t/1259-issue595-control-caller.t>.
 
 =cut

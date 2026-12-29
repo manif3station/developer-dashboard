@@ -1949,6 +1949,7 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
             return bless {}, 'Local::Issue547::SetupSocket';
         };
         local *Local::Issue547::SetupSocket::blocking = sub { return 1 };
+        local *Local::Issue547::SetupSocket::sockport = sub { return 7531 };
         local *Developer::Dashboard::GoRoutine::context = sub { return '' };
         local *Developer::Dashboard::WebSocket::_prove_ssl_pair = sub {
             my ( $cert_path, $key_path, $expected_digest ) = @_;
@@ -2835,9 +2836,6 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
             my $running_before_stop = $server->{running} ? 1 : 0;
             my $stop_lived = eval { $server->stop; 1 };
             my $stop_error = $@ // '';
-            my ($retired_queued) =
-              Developer::Dashboard::GoRoutine::_eng_chan_snapshot(
-                $server->{chan_retired} );
             eval { $server->stop };
             return {
                 served_a => $served_a, threw => $threw,
@@ -2846,7 +2844,6 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
                 start_calls => $start_calls,
                 running_before_stop => $running_before_stop,
                 stop_lived => $stop_lived ? 1 : 0, stop_error => $stop_error,
-                retired_queued => $retired_queued,
             };
         };
 
@@ -2862,7 +2859,6 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
             'issue 547: an unconfirmed teardown is never lost - start dies naming it, or the restart serves pair B and stop dies naming what was not proven stopped, never success with a clean unnamed stop' )
           or diag "start_died=$arm->{start_died} [$arm->{start_error}], "
           . "served_b=$arm->{served_b}, "
-          . "retired_queued=$arm->{retired_queued}, "
           . "stop_lived=$arm->{stop_lived} [$arm->{stop_error}]";
 
         $arm = $retire->('certfail');
@@ -2872,7 +2868,7 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
             'issue 547: start-before-stop over the mismatched pair dies inside the bound' )
           or diag "start_died=$arm->{start_died} [$arm->{start_error}], "
           . "served_b=$arm->{served_b}, calls=$arm->{start_calls}, "
-          . "running=$arm->{running_before_stop}, retired_queued=$arm->{retired_queued}, "
+          . "running=$arm->{running_before_stop}, "
           . "stop_lived=$arm->{stop_lived} [$arm->{stop_error}]";
         ok( !$arm->{stop_lived} && $arm->{stop_error} =~ $unconfirmed,
             'issue 547: and stop still dies naming the unconfirmed teardown behind that failed start, never 1' )
