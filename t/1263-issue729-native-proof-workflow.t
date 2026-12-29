@@ -47,6 +47,9 @@ like( $source,
     'Windows child processes load the installed Strawberry site modules before tests' );
 like( $source, qr/\$env:PERL5OPT = "-I\$siteLib -MSocket"/,
     'Windows preloads Socket from the matching site module and XS before helper bootstrap' );
+like( $source,
+    qr/perl -MConfig -e [^\n]+\n\s+if \(\$LASTEXITCODE -ne 0\) \{ throw 'Windows threaded Perl verification failed' \}/,
+    'Windows fails the native proof immediately when threaded Perl verification fails' );
 like( $source, qr/prove\s+-j\s+10\s+-b\s+-lv\s+t\/1262-issue729-ws-serving-port\.t/,
     'the workflow runs only the Issue 729 handshake pin with ten workers' );
 unlike( $source, qr/\b(?:qemu|docker|sbx|simulation)\b/i,
@@ -75,7 +78,7 @@ __END__
 This repository-only test reads the Issue 729 GitHub Actions workflow and
 checks that each proof runs on the expected native operating system and
 architecture. It also protects the codename pull request source-branch guard,
-the focused test command, the prohibition on emulated runners, and the
+the focused test command, strict Windows threaded-Perl verification, the prohibition on emulated runners, and the
 MakeMaker exclusion that keeps this workflow-only test out of release
 tarballs where its workflow input is not packaged.
 
@@ -126,7 +129,7 @@ C<MANIFEST.SKIP> file.
 
 The test reports one assertion for the MakeMaker exclusion and one for each
 runner, architecture value, native architecture guard, branch admission,
-selected test command, absence of emulation and target branch. It exits
+Windows threaded-Perl failure guard, selected test command, absence of emulation and target branch. It exits
 non-zero if a contract is missing.
 
 =cut

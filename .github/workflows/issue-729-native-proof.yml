@@ -113,6 +113,7 @@ jobs:
         shell: pwsh
         run: |
           perl -MConfig -e 'die "threaded Perl required\n" unless $Config::Config{useithreads}; print "threaded Perl verified\n"'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows threaded Perl verification failed' }
           $perlBin = Split-Path (Get-Command perl).Source -Parent
           $perlRoot = Split-Path $perlBin -Parent
           $siteLib = Join-Path $perlRoot 'site\lib'

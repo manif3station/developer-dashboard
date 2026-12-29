@@ -25,6 +25,7 @@ plan skip_all => 'this perl is built without interpreter threads'
 # Output: true and an empty reason when SIGKILL is available; false and an
 # explicit permission or process error when the runtime cannot prove it.
 sub _child_signal_capability {
+    local $?;
     my ( $reader, $writer );
     return ( 0, "cannot create signal probe pipe: $!" ) if !pipe( $reader, $writer );
     my $pid = fork();
@@ -58,6 +59,13 @@ if ( $^O ne 'MSWin32' ) {
     plan skip_all => "required child signal capability unavailable: $signal_reason"
       if !$signal_available;
 }
+
+system { $^X } $^X, '-e', 'exit 0';
+die "wait-status baseline child failed: $?\n" if $? != 0;
+my $wait_status_before_signal_probe = $?;
+_child_signal_capability();
+is( $?, $wait_status_before_signal_probe,
+    'signal capability probe preserves the caller wait status' );
 
 is( valid_port('7531'), 7531, 'ASCII port spelling is accepted' );
 is( valid_port("80\x{0661}"), undef, 'Unicode decimal digit is rejected in a port spelling' );
@@ -150,6 +158,19 @@ if ($collect_distinct_ports) {
     );
     is_deeply( $reserved, [62002], 'port allocation excludes every previously published port' );
     is( $reserved_attempts, 2, 'reserved-port candidates still count within the bounded retry budget' );
+
+    my $actual_public_port = 62004;
+    my @actual_port_candidates = ( 62003, $actual_public_port, 62005, 62006 );
+    my ( $replacement, $replacement_attempts ) = $collect_distinct_ports->(
+        3,
+        4,
+        sub { shift @actual_port_candidates },
+        $actual_public_port,
+    );
+    is_deeply( $replacement, [ 62003, 62005, 62006 ],
+        'replacement port allocation excludes the actual public serving port' );
+    is( $replacement_attempts, 4,
+        'replacement port allocation counts the reserved public-port candidate' );
 }
 
 my ( $server, $ws, $w, $web, $other, $alien, $H );
@@ -180,9 +201,11 @@ sub start_with {
                 }
                 $server = undef;
                 close $alien or BAIL_OUT("could not close old alien listener: $!") if $alien;
+                my $environment_port = valid_port( $ENV{DEVELOPER_DASHBOARD_WEB_PORT} );
                 my ( $replacement_ws, $replacement_web, $replacement_other ) = distinct_ports(
                     3, $previous_ws, $previous_web, $previous_other,
                     ( defined $web{port} ? $web{port} : () ),
+                    ( defined $environment_port ? $environment_port : () ),
                 );
                 $w = $replacement_ws;
                 $other = $replacement_other;
@@ -709,9 +732,9 @@ eval { $server->stop }; $server = undef;
     ok( $tls, 'real SSL front-proxy accepts TLS on its public serving port' )
       or BAIL_OUT("HTTPS front-proxy TLS handshake failed: " . IO::Socket::SSL::errstr());
     close $tls;
-    cell_tls( $ssl_actual, 101, 'real SSL --port: own https page connects', $RH, "Origin: https://127.0.0.1:$ssl_actual" );
-    cell_tls( $ssl_actual, 403, 'real SSL --port: stale config port refused', $RH, "Origin: https://127.0.0.1:$web" );
-    cell_tls( $ssl_actual, 403, 'real SSL --port: alien refused', $RH, "Origin: https://localhost:$other" );
+    cell_tls( $rws, 101, 'real SSL --port: own https page connects', $RH, "Origin: https://127.0.0.1:$ssl_actual" );
+    cell_tls( $rws, 403, 'real SSL --port: stale config port refused', $RH, "Origin: https://127.0.0.1:$web" );
+    cell_tls( $rws, 403, 'real SSL --port: alien refused', $RH, "Origin: https://localhost:$other" );
     eval { $runtime->stop_web };
     }
 }
@@ -721,7 +744,7 @@ $server = undef;
 my $custom_port_blocked = $w;
 my $custom_port_blocker = IO::Socket::INET->new(
     LocalAddr => '127.0.0.1', LocalPort => $custom_port_blocked,
-    Listen => 4, Proto => 'tcp',
+    Listen => 4, Proto => 'tcp', ReuseAddr => 1,
 ) or die "custom-port bind-race blocker on $custom_port_blocked: $!";
 my $failed_start_stop_calls = 0;
 my $real_websocket_stop = \&Developer::Dashboard::WebSocket::stop;
@@ -731,6 +754,14 @@ my $real_websocket_stop = \&Developer::Dashboard::WebSocket::stop;
         $failed_start_stop_calls++;
         return $real_websocket_stop->(@_);
     };
+    my @replacement_ports = distinct_ports( 3, $custom_port_blocked, $web, $other, $actual, 99999 );
+    my @replacement_source = ( $replacement_ports[0], $actual, @replacement_ports[1, 2] );
+    my $real_free_port = \&Local::WebSocketProbe::free_port;
+    local $ENV{DEVELOPER_DASHBOARD_WEB_PORT} = $actual;
+    local *Local::WebSocketProbe::free_port = sub {
+        return shift @replacement_source if @replacement_source;
+        return $real_free_port->();
+    };
     start_with( websocket_port => $w, port => 99999 );
 }
 is( $failed_start_stop_calls, 1,
@@ -739,6 +770,10 @@ is( $web, 99999,
     'bind retry preserves the caller supplied serving port in the shared test state' );
 is( $config->web_settings->{port}, $web,
     'bind retry keeps the configured serving port aligned with the shared test state' );
+isnt( $web, $actual,
+    'bind retry reserves the actual public serving port from stale configuration' );
+isnt( $other, $actual,
+    'bind retry reserves the actual public serving port from the alien fixture' );
 close $custom_port_blocker or die "close custom-port bind-race blocker: $!";
 close $alien or die "close final alien listener: $!" if $alien;
 
@@ -808,8 +843,9 @@ A cross-port Origin with no Host at all is refused 403 by name. The
 dashboard's own page on an overridden public port upgrades, while the
 stale configured port is refused. Duplicate Host, Origin and Referer
 headers are refused even if their last values look trusted. The SSL
-front-proxy serves HTTPS on its public port and the matching HTTPS
-Origin upgrades through the WebSocket companion.
+front-proxy serves HTTPS on its public port; a TLS handshake with the
+WebSocket companion carries that public HTTPS port in its Origin, and stale
+or alien HTTPS ports are refused.
 
 =head2 Internal test helpers
 
@@ -859,9 +895,10 @@ connection-failure status when the listener cannot be reached.
 
 =item C<hs_tls($port, @header_lines)>
 
-Opens a TLS connection to the supplied public serving port and sends a
-WebSocket handshake with the supplied header lines. It returns the HTTP status
-and named refusal text, or a connection-failure status when TLS or the listener
+Opens a TLS connection to the supplied WebSocket companion listener port and
+sends a handshake with the supplied header lines. HTTPS Origin headers carry
+the separate public serving port being tested. It returns the HTTP status and
+named refusal text, or a connection-failure status when TLS or the listener
 cannot be reached. The socket read uses the TLS-aware socket method after an
 I/O readiness check so the handshake remains bounded without bypassing TLS.
 
@@ -873,10 +910,10 @@ and adds a named-refusal assertion for expected 403 responses.
 
 =item C<cell_tls($port, $status, $name, @header_lines)>
 
-Runs one handshake assertion over TLS on the supplied public serving port. The
-arguments are the port, expected HTTP status, descriptive test name, and
-request header lines. It returns the refusal cause and adds a named-refusal
-assertion for expected 403 responses.
+Runs one handshake assertion over TLS on the supplied WebSocket companion
+listener port. The arguments are the listener port, expected HTTP status,
+descriptive test name, and request header lines. It returns the refusal cause
+and adds a named-refusal assertion for expected 403 responses.
 
 =item C<_command_available($name)>
 
