@@ -43,8 +43,7 @@ sub _resolved_home_from_env {
 # Input: optional home directory path string.
 # Output: normalized home path string, or the original undefined value.
 sub normalize_home {
-    my $is_method_call = defined $_[0]
-      && ( $_[0] eq __PACKAGE__ || ( blessed($_[0]) && $_[0]->isa(__PACKAGE__) ) );
+    my $is_method_call = defined $_[0] && UNIVERSAL::isa( $_[0], __PACKAGE__ );
     my $home = $is_method_call ? $_[1] : $_[0];
     return $home if !defined $home || $home eq '';
     return $home if $^O ne 'MSWin32';

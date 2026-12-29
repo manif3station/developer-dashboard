@@ -65,6 +65,12 @@ is( Developer::Dashboard::PathRegistry->normalize_home(), undef,
 is( Developer::Dashboard::PathRegistry::normalize_home('C:', 'ignored'),
     Developer::Dashboard::PathRegistry::normalize_home('C:'),
     'function-style normalize_home uses its first argument even when an extra argument is supplied' );
+{
+    package Issue784::PathRegistrySubclass;
+    our @ISA = ('Developer::Dashboard::PathRegistry');
+}
+is( Issue784::PathRegistrySubclass->normalize_home('C:Users\\casey'), 'C:Users\\casey',
+    'normalize_home recognises a subclass class-name method call' );
 
 {
     local @File::Spec::ISA = ('File::Spec::Win32');
@@ -85,16 +91,16 @@ is( Developer::Dashboard::PathRegistry::normalize_home('C:', 'ignored'),
     );
 
     my $normal = Developer::Dashboard::PathRegistry->new( home => 'C:\\Users\\casey' );
-    is( $normal->home_runtime_path, 'C:\\Users\\casey\\.developer-dashboard',
-        'normal rooted Windows home remains unchanged' );
+    is( $normal->home_path('.developer-dashboard'), 'C:\\Users\\casey\\.developer-dashboard',
+        'normal rooted Windows home join remains unchanged' );
 
     my $drive_relative = Developer::Dashboard::PathRegistry->new( home => 'C:Users\\casey' );
-    is( $drive_relative->home_runtime_path, 'C:Users\\casey\\.developer-dashboard',
-        'drive-relative home with a path remains drive-relative' );
+    is( $drive_relative->home_path('.developer-dashboard'), 'C:Users\\casey\\.developer-dashboard',
+        'drive-relative home join with a path remains drive-relative' );
 
     my $drive_root = Developer::Dashboard::PathRegistry->new( home => 'C:\\' );
-    is( $drive_root->home_runtime_path, 'C:\\.developer-dashboard',
-        'explicit drive root remains rooted' );
+    is( $drive_root->home_path('.developer-dashboard'), 'C:\\.developer-dashboard',
+        'explicit drive root join remains rooted' );
 
     is( File::Spec->catdir( 'C:', 'Users\\casey' ), 'C:\\Users\\casey',
         'Windows lexical control distinguishes explicit rooted path joins' );
