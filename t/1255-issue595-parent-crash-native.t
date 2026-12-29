@@ -29,7 +29,7 @@ if ( @ARGV && $ARGV[0] eq '--issue595-parent-driver' ) {
 
 plan skip_all => 'lsof is required to inspect only this fixture listener port'
   if $^O ne 'MSWin32' && !grep { -x File::Spec->catfile( $_, 'lsof' ) } File::Spec->path;
-plan tests => 38;
+plan tests => 41;
 
 my $windows_owner_command = _windows_listener_owners_command(12345);
 like( $windows_owner_command, qr/-ErrorAction Stop/,
@@ -118,6 +118,9 @@ like( $stuck_error, qr/stuck companion generation .* remained alive after 0\.1 s
 my $confirmed_absent = _parse_process_record_output( 4245, 'ps', q{}, q{}, 0 );
 ok( !defined $confirmed_absent,
     'a successful empty ps result confirms that the process is absent' );
+my $vanished_ps_record = _parse_process_record_output( 4245, 'ps', q{}, q{}, 256 );
+ok( !defined $vanished_ps_record,
+    'a vanished process reported by ps with exit one and no output confirms absence' );
 my $ps_error = eval {
     _parse_process_record_output( 4245, 'ps', q{}, 'ps inspection failed', 256 );
     return;
@@ -139,6 +142,22 @@ my $windows_empty_record = eval {
 } // $@;
 like( $windows_empty_record, qr/malformed process inspection output for pid 4246/,
     'an empty Windows process query is malformed rather than confirmed absence' );
+
+my @cleanup_steps_seen;
+my $cleanup_steps_error = eval {
+    _run_cleanup_steps(
+        [
+            sub { push @cleanup_steps_seen, 'child'; die "child cleanup failed\n" },
+            sub { push @cleanup_steps_seen, 'neighbour'; return },
+            sub { push @cleanup_steps_seen, 'temporary directories'; return },
+        ]
+    );
+    return;
+} // $@;
+is_deeply( \@cleanup_steps_seen, [ 'child', 'neighbour', 'temporary directories' ],
+    'later END cleanup steps run after an earlier cleanup action fails' );
+like( $cleanup_steps_error, qr/child cleanup failed/,
+    'END cleanup reports the earlier failure after attempting every cleanup step' );
 
 SKIP: {
     skip 'stdin descriptor polling is POSIX-specific', 5 if $^O eq 'MSWin32';
@@ -342,18 +361,22 @@ remove_tree($neighbour_home) if defined $neighbour_home && -d $neighbour_home;
 
 END {
     local $?;
+    my @cleanup_steps;
     for my $pid ( $driver_pid, $neighbour_pid ) {
         next if !defined $pid || $pid < 1;
-        if ( !process_exited($pid) ) {
-            terminate_process( $pid, 'KILL' );
-            my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
-            while ( !process_exited($pid) && clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
-                sleep 0.05;
+        my $child_pid = $pid;
+        push @cleanup_steps, sub {
+            if ( !process_exited($child_pid) ) {
+                terminate_process( $child_pid, 'KILL' );
+                my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+                while ( !process_exited($child_pid) && clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
+                    sleep 0.05;
+                }
+                die "END cleanup could not confirm owned child pid $child_pid exited within five seconds\n"
+                  if !process_exited($child_pid);
             }
-            die "END cleanup could not confirm owned child pid $pid exited within five seconds\n"
-              if !process_exited($pid);
-        }
-        wait_process($pid) if process_exited($pid);
+            wait_process($child_pid) if process_exited($child_pid);
+        };
     }
     for my $generation (
         [ $owner_is_companion, $owner_pid, $owner_generation ],
@@ -361,12 +384,17 @@ END {
             $neighbour_owner_record ? $neighbour_owner_record->{generation} : undef ] ) {
         my ( $proven, $pid, $expected ) = @{$generation};
         next if !$proven || !defined $pid || !defined $expected;
-        _terminate_generation_matched_process(
-            $pid, $expected, "END companion fallback cleanup for pid $pid"
-        );
+        my ( $owned_pid, $owned_generation ) = ( $pid, $expected );
+        push @cleanup_steps, sub {
+            _terminate_generation_matched_process(
+                $owned_pid, $owned_generation, "END companion fallback cleanup for pid $owned_pid"
+            );
+        };
     }
-    remove_tree($home) if defined $home && -d $home;
-    remove_tree($neighbour_home) if defined $neighbour_home && -d $neighbour_home;
+    push @cleanup_steps, sub { remove_tree($home) if defined $home && -d $home };
+    push @cleanup_steps,
+      sub { remove_tree($neighbour_home) if defined $neighbour_home && -d $neighbour_home };
+    _run_cleanup_steps( \@cleanup_steps ) if @cleanup_steps;
 }
 
 # _reserve_port()
@@ -540,18 +568,26 @@ sub _process_record {
 }
 
 # _parse_process_record_output($pid, $platform, $stdout, $stderr, $exit)
-# Parses the successful output of one platform's process query and distinguishes
-# an explicit/empty success with no process from command failure or malformed
-# output. Inputs are the queried PID, platform parser name and captured process
-# output; output is a process record or undef only for a confirmed absence.
+# Parses one platform's process-query result and distinguishes confirmed
+# absence from command failure or malformed output. Inputs are the queried PID,
+# platform parser name, captured output and raw wait status; output is a process
+# record or undef only for a confirmed absence.
 sub _parse_process_record_output {
     my ( $pid, $platform, $stdout, $stderr, $exit ) = @_;
     die "invalid process inspection pid\n" if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
     die "unsupported process inspection platform\n"
       if !defined $platform || ( $platform ne 'windows' && $platform ne 'ps' );
-    die "cannot inspect process $pid (exit $exit): $stderr"
-      if !defined $exit || $exit != 0 || defined($stderr) && length($stderr);
     $stdout //= q{};
+    $stderr //= q{};
+    return undef
+      if $platform eq 'ps'
+      && defined $exit
+      && ( $exit >> 8 ) == 1
+      && ( $exit & 127 ) == 0
+      && !length($stdout)
+      && !length($stderr);
+    die "cannot inspect process $pid (exit $exit): $stderr"
+      if !defined $exit || $exit != 0 || length($stderr);
     if ( $platform eq 'windows' ) {
         return undef if $stdout =~ /\AABSENT\r?\n?\z/;
         my ( $ppid, $generation ) = $stdout =~ /\A\s*(\d+)\|([^\r\n]+)\s*\z/;
@@ -564,6 +600,33 @@ sub _parse_process_record_output {
     die "malformed process inspection output for pid $pid\n"
       if !defined $ppid || !defined $generation;
     return { ppid => 0 + $ppid, generation => $generation };
+}
+
+# _run_cleanup_steps($steps)
+# Runs every owned cleanup action, collecting failures so one error cannot
+# prevent later child reaping or temporary-directory removal. Input is an
+# array reference of cleanup callbacks; output is true on success or a
+# combined diagnostic after all callbacks have been attempted.
+sub _run_cleanup_steps {
+    my ($steps) = @_;
+    die "cleanup steps must be an array reference\n" if ref($steps) ne 'ARRAY';
+    my @errors;
+    for my $index ( 0 .. $#$steps ) {
+        my $step = $steps->[$index];
+        die "cleanup step $index is not callable\n" if ref($step) ne 'CODE';
+        my $completed = eval {
+            $step->();
+            1;
+        };
+        if ( !$completed ) {
+            my $error = $@ || "cleanup step $index failed without an error\n";
+            chomp $error;
+            push @errors, "step $index: $error";
+        }
+    }
+    die "cleanup failed after all steps were attempted: " . join( '; ', @errors ) . "\n"
+      if @errors;
+    return 1;
 }
 
 # _is_descendant($pid, $ancestor)
@@ -667,10 +730,13 @@ atomic cross-platform generation-bound signal. If that generation remains, the
 test fails loudly and leaves it untouched. A different generation at the same
 PID is treated as reuse only after a valid process record proves the change.
 Process-query errors and malformed output fail rather than masquerading as
-absence. Direct driver and neighbour processes are owned children, so END
-cleanup terminates and waits for those exact child processes before reaping.
-Its C<END> cleanup preserves the test runner exit status while it reaps any
-remaining fixture processes and removes temporary directories.
+absence. For the Unix C<ps> query, exit status one with empty stdout and stderr
+means the requested PID has disappeared; other non-zero statuses still fail.
+Direct driver and neighbour processes are owned children, so END cleanup
+terminates and waits for those exact child processes before reaping. Its
+C<END> cleanup attempts every child, generation and temporary-directory action
+even if an earlier action fails, then reports the collected cleanup errors.
+The block preserves the test runner exit status while doing that cleanup.
 
 =head1 WHAT USES IT
 
