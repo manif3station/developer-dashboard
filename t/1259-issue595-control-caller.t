@@ -6,7 +6,7 @@ use warnings;
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 31;
+use Test::More tests => 33;
 use Errno qw(EACCES);
 use Time::HiRes qw(time sleep);
 
@@ -158,6 +158,20 @@ ok( !$early_probe && $@ =~ /injected startup challenge read failure/,
     'an early startup-frame failure remains visible after owned-child cleanup' );
 is( _owned_test_child_count(), 0,
     'an early startup-frame failure closes, terminates if needed, and reaps its child' );
+my $successful_child_exit = _reject_startup_frame(
+    $library,
+    File::Spec->catfile( $scratch, 'successful-startup.log' ),
+    sub {
+        return {
+            type => 'start',
+            token => $_[0],
+            configuration => { mode => 'control-probe' },
+        };
+    },
+);
+is( $successful_child_exit, 0,
+    'a successful child exit status of zero is returned instead of treated as setup failure' );
+is( _owned_test_child_count(), 0, 'a successful child exit is reaped and removed from the ownership registry' );
 
 my $ready_marker = File::Spec->catfile( $scratch, 'owned-control-ready.txt' );
 my $owned = Developer::Dashboard::WebSocket::Companion->new;
@@ -203,7 +217,8 @@ sub _reject_startup_frame {
     );
     die "cannot spawn startup-token probe child\n" if !defined $child;
     $owned_test_children{$child} = 1;
-    my $result = eval {
+    my $child_exit;
+    my $setup_ok = eval {
         $after_spawn->($child) if defined $after_spawn;
         my $deadline = time() + 5;
         while ( time() < $deadline && !-f $challenge_file ) {
@@ -218,21 +233,22 @@ sub _reject_startup_frame {
         unlink $challenge_file or die "cannot remove startup-token probe challenge: $!";
         die "startup-token probe child published a malformed challenge\n"
           if !defined $challenge || $challenge !~ /\A[0-9a-f]{64}\z/;
-        my $frame = Developer::Dashboard::WebSocket::ControlChannel->new->encode_frame($message);
+        my $frame_message = ref $message eq 'CODE' ? $message->($challenge) : $message;
+        my $frame = Developer::Dashboard::WebSocket::ControlChannel->new->encode_frame($frame_message);
         my $written = write_stdin( $child, $frame );
         die "cannot write complete startup-token probe frame\n"
           if !defined $written || $written != length($frame);
         close_stdin($child);
-        my $exit = wait_process($child);
+        $child_exit = wait_process($child);
         delete $owned_test_children{$child};
-        return $exit;
+        1;
     };
-    if ( !$result ) {
+    if ( !$setup_ok ) {
         my $original_error = $@ || "startup-token probe failed without an error\n";
         my $cleanup_error = eval { _cleanup_owned_test_child($child); 1 } ? '' : $@;
         die $original_error . ( length $cleanup_error ? "child cleanup failed: $cleanup_error" : '' );
     }
-    return $result;
+    return $child_exit;
 }
 
 # _cleanup_owned_test_child($pid)

@@ -639,11 +639,23 @@ sub _read_exact {
 # Input: none. Output: nothing; preserves only the explicit Windows runtime
 # PATH and system-root bootstrap keys.
 sub _scrub_child_environment {
-    my %keep;
-    %keep = map { $_ => 1 } qw(PATH SystemRoot WINDIR)
-      if $^O eq 'MSWin32';
-    delete @ENV{ grep { !$keep{$_} } keys %ENV };
+    _scrub_environment_hash( \%ENV, $^O );
     return;
+}
+
+# _scrub_environment_hash($environment, $platform)
+# Removes every environment entry except the Windows runtime bootstrap keys.
+# Inputs are a mutable hash reference and an operating-system name. On Windows,
+# PATH, SystemRoot and WINDIR matching ignores key case; output is the same hash
+# reference containing only those allowed entries, or an empty hash elsewhere.
+sub _scrub_environment_hash {
+    my ( $environment, $platform ) = @_;
+    die "child environment must be a hash reference\n" if ref $environment ne 'HASH';
+    die "child environment platform is required\n" if !defined $platform || ref $platform;
+    my %keep;
+    %keep = map { $_ => 1 } qw(path systemroot windir) if $platform eq 'MSWin32';
+    delete @{$environment}{ grep { !$keep{ lc $_ } } keys %{$environment} };
+    return $environment;
 }
 
 1;
@@ -672,7 +684,8 @@ runtime does not depend on a plain GoRoutine callback or Perl interpreter
 threads. The controller centralises child identity and pipe lifetime, and the
 child clears inherited environment values before it reads control data. On
 Windows it retains only the controlled runtime C<PATH>, C<SystemRoot> and
-C<WINDIR> entries built for that child.
+C<WINDIR> entries built for that child, matching those environment names
+without regard to letter case as Windows requires.
 
 =head1 WHEN TO USE
 

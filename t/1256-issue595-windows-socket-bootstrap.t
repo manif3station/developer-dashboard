@@ -5,9 +5,10 @@ use warnings;
 
 use File::Spec;
 use FindBin qw($Bin);
-use Test::More tests => 48;
+use Test::More tests => 50;
 
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
+use Developer::Dashboard::WebSocket::Companion ();
 use Developer::Dashboard::WebSocket::Companion::Environment qw(windows_child_environment);
 
 my $child_environment = windows_child_environment(
@@ -26,6 +27,29 @@ is( $child_environment->{WINDIR}, 'C:\\Windows',
     'the isolated Windows companion environment preserves the Windows directory alias' );
 is_deeply( [ sort keys %{$child_environment} ], [qw(PATH SystemRoot WINDIR)],
     'the companion environment contains no application or caller variables' );
+my %mixed_case_environment = (
+    Path          => 'C:\\Strawberry\\perl\\bin',
+    systemroot    => 'C:\\Windows',
+    WinDir        => 'C:\\Windows',
+    DD_CALLER_KEY => 'must be removed',
+);
+my $mixed_case_scrubbed = eval {
+    Developer::Dashboard::WebSocket::Companion::_scrub_environment_hash(
+        \%mixed_case_environment, 'MSWin32',
+    );
+    1;
+};
+ok( $mixed_case_scrubbed, 'the Windows scrubber handles case-varied runtime key names' )
+  or diag $@;
+is_deeply(
+    \%mixed_case_environment,
+    {
+        Path       => 'C:\\Strawberry\\perl\\bin',
+        systemroot => 'C:\\Windows',
+        WinDir     => 'C:\\Windows',
+    },
+    'mixed-case runtime keys survive while unrelated caller variables are removed',
+);
 my $non_strawberry_environment = windows_child_environment(
     'C:\\Perl\\bin', 'C:\\Windows', undef,
 );
@@ -58,8 +82,8 @@ like( $companion_text, qr/windows_child_environment\s*\(\s*dirname\s*\(\s*\$\^X\
     'the Windows companion environment is built from the current Perl executable directory' );
 my ($scrub_body) = $companion_text =~ /(sub _scrub_child_environment\s*\{.*?\n\})/s;
 like( $scrub_body // q{},
-    qr/my %keep;\s*%keep = map \{ \$_ => 1 \} qw\(PATH SystemRoot WINDIR\)\s+if \$\^O eq 'MSWin32';\s*delete \@ENV\{\s*grep \{ !\$keep\{\$_\} \} keys %ENV\s*\};/s,
-    'the Windows scrubber retains its runtime allowlist and deletes every other inherited variable' );
+    qr/_scrub_environment_hash\(\s*\\%ENV,\s*\$\^O\s*\);/s,
+    'the child scrubber delegates environment cleanup to the tested platform-aware filter' );
 like( $companion_text, qr/stdin_pipe\s*=>\s*1\s*,\s*clear_env\s*=>\s*1/s,
     'the child retains clear_env isolation while its runtime DLL path is supplied explicitly' );
 like( $companion_text,
@@ -245,7 +269,9 @@ C<PERL5LIB>, removes case-insensitive duplicate paths, reports the resolved
 Socket.pm and the loaded Socket shared object recorded by DynaLoader, then
 binds and listens on loopback before closing the socket. This catches native
 socket setup failures before the application pins run and prints the paths
-needed to diagnose them.
+needed to diagnose them. The same pin checks that the companion's Windows
+environment scrubber retains runtime bootstrap keys such as mixed-case
+C<Path> while deleting unrelated caller variables.
 
 =head1 WHEN TO USE IT
 
@@ -262,7 +288,8 @@ From the repository root, run:
 The test reads C<.github/workflows/issue-595-native-pins.yml> and checks that
 the Windows setup considers both site paths without duplicating equivalent
 entries, reports Socket.pm and its loaded native XS object, opens a loopback
-listener, runs portable Issue 595 pins, and
+listener, preserves C<PATH>, C<SystemRoot> and C<WINDIR> case-insensitively
+while scrubbing caller variables, runs portable Issue 595 pins, and
 propagates a failing test exit status to Actions. It also checks that the
 active Perl in the macOS deciding step is 5.40 or newer and built without
 ithreads before launching the threadless realtime and HTTPS pins.
