@@ -8,7 +8,7 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use Encode qw(decode_utf8 encode_utf8);
 use FindBin qw($Bin);
-use Test::More tests => 43;
+use Test::More tests => 45;
 use Time::HiRes qw(time sleep);
 
 use lib File::Spec->catdir( $Bin, 'lib' );
@@ -20,6 +20,18 @@ use Developer::Dashboard::GoRoutine qw(process_exited);
 use Local::WebSocketProbe;
 
 require Developer::Dashboard::WebSocket;
+
+for my $failure_mode (qw(throws returns_false)) {
+    my $cleanup_failure = eval {
+        _stop_server_for_end(
+            bless( { failure_mode => $failure_mode }, 'Local::CleanupProbeServer' ),
+            'Issue 595 fallback cleanup',
+        );
+        1;
+    };
+    like( $@, qr/Issue 595 fallback cleanup: (?:injected stop failure|stop returned false)/,
+        "fallback cleanup surfaces a stop that $failure_mode" );
+}
 
 my $home = tempdir( CLEANUP => 1 );
 my $unicode_ready_dir = File::Spec->catdir( $home, 'issue595-é-readiness' );
@@ -193,7 +205,7 @@ my $server = Developer::Dashboard::WebSocket->new(
     setup_seconds => 30,
 );
 my $started = 0;
-END { eval { $server->stop } if $started }
+END { _stop_server_for_end( $server, 'Issue 595 WebSocket fallback cleanup' ) if $started }
 make_path( $paths->temp_root );
 my $stale_ready_file = File::Spec->catfile( $paths->temp_root, 'issue595-stale-ready.frame' );
 my $stale_ready_frame = Developer::Dashboard::WebSocket::ControlChannel->new
@@ -239,7 +251,8 @@ my $active_owners = defined $port && $port > 0
   ? Local::WebSocketProbe::listener_owners($port)
   : [];
 ok( @{$active_owners}, 'the listener has a recorded owner before stop' )
-  or diag "port=$port; owner lookup returned no listener owners";
+  or diag "port=$port expected_companion_pid=" . ( $service_pid // 'undef' )
+    . "; listener owners=[@{$active_owners}]";
 is_deeply( $active_owners, [ $service_pid ],
     'the reported listener belongs to the production companion process' );
 
@@ -391,7 +404,29 @@ sub stop {
     die "startup cleanup intentionally failed\n";
 }
 
+package Local::CleanupProbeServer;
+
+sub stop {
+    my ($self) = @_;
+    die "injected stop failure\n" if $self->{failure_mode} eq 'throws';
+    return 0 if $self->{failure_mode} eq 'returns_false';
+    return 1;
+}
+
 package main;
+
+# _stop_server_for_end($server, $context)
+# Stops the supplied WebSocket server during ordinary or fallback cleanup.
+# Inputs are a server object with stop() and a diagnostic context string.
+# Output is true on confirmed stop; throws a contextual error on failure.
+sub _stop_server_for_end {
+    my ( $server, $context ) = @_;
+    my $stopped = eval { $server->stop };
+    my $error   = $@;
+    return 1 if $stopped;
+    $error ||= 'stop returned false';
+    die "$context: $error";
+}
 
 __END__
 
@@ -403,7 +438,7 @@ __END__
 
 =head1 PURPOSE
 
-This focused Issue 595 test guards the first product seam in moving the WebSocket loop to a companion process. It intercepts the module's imported C<go> function while starting the service, then requires a positive operating-system-assigned port, proves the port belongs to the companion process, and requires a real C<101 Switching Protocols> response. It stops a successfully started service and verifies that the exact original listener owner is gone, so a concurrent test that reuses the ephemeral port cannot masquerade as a leaked listener.
+This focused Issue 595 test guards the first product seam in moving the WebSocket loop to a companion process. It intercepts the module's imported C<go> function while starting the service, then requires a positive operating-system-assigned port, observes a non-empty listener-owner set before stop, proves that set contains exactly the companion process, and requires a real C<101 Switching Protocols> response. It stops a successfully started service and verifies that the exact original listener owner is gone, so a concurrent test that reuses the ephemeral port cannot masquerade as a leaked listener. Focused cleanup probes also require fallback stop exceptions and false results to remain visible as failures.
 
 The opening assertions also publish a framed readiness record under a missing
 UTF-8 directory, then decode the record to prove it was written atomically.

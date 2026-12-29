@@ -7,7 +7,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 12;
+use Test::More tests => 14;
 
 use lib File::Spec->catdir( $Bin, 'lib' );
 use Developer::Dashboard::Config;
@@ -15,6 +15,18 @@ use Developer::Dashboard::PathRegistry;
 use Local::WebSocketProbe;
 
 require Developer::Dashboard::WebSocket;
+
+for my $failure_mode (qw(throws returns_false)) {
+    my $cleanup_failure = eval {
+        _stop_server_for_end(
+            bless( { failure_mode => $failure_mode }, 'Local::CleanupProbeServer' ),
+            'Issue 595 fallback cleanup',
+        );
+        1;
+    };
+    like( $@, qr/Issue 595 fallback cleanup: (?:injected stop failure|stop returned false)/,
+        "fallback cleanup surfaces a stop that $failure_mode" );
+}
 
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
@@ -32,7 +44,7 @@ my $server = Developer::Dashboard::WebSocket->new( paths => $paths, setup_second
 my $start_attempted = 1;
 my $first_started = eval { $server->start; 1 };
 my $first_error = $@;
-END { eval { $server->stop } if $start_attempted }
+END { _stop_server_for_end( $server, 'Issue 595 WebSocket fallback cleanup' ) if $start_attempted }
 ok( $first_started, 'the first WebSocket generation starts' ) or diag $first_error;
 my $first_port = $first_started ? $server->port : undef;
 my $first_owner = $first_started ? $server->{companion}->pid : undef;
@@ -40,7 +52,8 @@ my $first_owners = defined $first_port
   ? Local::WebSocketProbe::listener_owners($first_port)
   : [];
 ok( @{$first_owners}, 'the first generation has a recorded listener owner before stop' )
-  or diag "port=$first_port; owner lookup returned no listener owners";
+  or diag "generation=first port=$first_port expected_companion_pid="
+    . ( $first_owner // 'undef' ) . "; listener owners=[@{$first_owners}]";
 is_deeply( $first_owners, [ $first_owner ],
     'the first listener belongs to its companion process' );
 my ( $first_client, $first_status ) = defined $first_port
@@ -77,7 +90,8 @@ my $second_owners = defined $second_port
   ? Local::WebSocketProbe::listener_owners($second_port)
   : [];
 ok( @{$second_owners}, 'the second generation has a recorded listener owner before stop' )
-  or diag "port=$second_port; owner lookup returned no listener owners";
+  or diag "generation=second port=$second_port expected_companion_pid="
+    . ( $second_owner // 'undef' ) . "; listener owners=[@{$second_owners}]";
 is_deeply( $second_owners, [ $second_owner ],
     'the restarted listener belongs to its new companion process' );
 my ( $second_client, $second_status ) = defined $second_port
@@ -101,6 +115,28 @@ ok( @{$second_owners} && !@second_stale_owners,
     'the second generation releases an observed original listener owner after stop' )
   or diag "original owners: @{$second_owners}; owners after stop: @{$second_owners_after}";
 
+# _stop_server_for_end($server, $context)
+# Stops the supplied WebSocket server during ordinary or fallback cleanup.
+# Inputs are a server object with stop() and a diagnostic context string.
+# Output is true on confirmed stop; throws a contextual error on failure.
+sub _stop_server_for_end {
+    my ( $server, $context ) = @_;
+    my $stopped = eval { $server->stop };
+    my $error   = $@;
+    return 1 if $stopped;
+    $error ||= 'stop returned false';
+    die "$context: $error";
+}
+
+package Local::CleanupProbeServer;
+
+sub stop {
+    my ($self) = @_;
+    die "injected stop failure\n" if $self->{failure_mode} eq 'throws';
+    return 0 if $self->{failure_mode} eq 'returns_false';
+    return 1;
+}
+
 __END__
 
 =head1 NAME
@@ -109,7 +145,7 @@ t/1249-issue595-websocket-restart.t - prove two confirmed WebSocket generations
 
 =head1 PURPOSE
 
-This Issue 595 state-level lifecycle pin starts the same WebSocket server object twice, with a confirmed stop and listener release between generations. Both generations must answer a real WebSocket handshake and both stops must release the original companion listener owner. The second start is not attempted unless both first-stop and listener-release evidence pass. Listener ownership is checked directly so another parallel pin reusing the released ephemeral port cannot be mistaken for a stale generation.
+This Issue 595 state-level lifecycle pin starts the same WebSocket server object twice, with a confirmed stop and listener release between generations. Before each stop, it requires a non-empty listener-owner set containing exactly that generation's companion PID. Both generations must answer a real WebSocket handshake and both stops must release the original companion listener owner. The second start is not attempted unless both first-stop and listener-release evidence pass. Listener ownership is checked directly so another parallel pin reusing the released ephemeral port cannot be mistaken for a stale generation. Focused cleanup probes require fallback stop exceptions and false results to remain visible as failures.
 
 =head1 WHY IT EXISTS
 

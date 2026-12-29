@@ -117,23 +117,26 @@ sub free_port {
 }
 
 # ws_handshake($port, %opts)
-# Performs the RFC 6455 upgrade request against 127.0.0.1:$port.
+# Performs the RFC 6455 upgrade request against the selected host and port.
 # Options: key (the Sec-WebSocket-Key to send; a fixed one is generated
 # otherwise), cookie (a Cookie header value), host (connect host,
 # default 127.0.0.1), host_header (the Host header value to send;
 # defaults to the connect authority), origin (an Origin header value),
-# referer (a Referer header value).
+# referer (a Referer header value), and local_addr (an optional local source
+# address to bind before connecting).
 # Output: (socket, status line, headers hash reference, key used). The
 # socket is undef when the connection itself fails.
 sub ws_handshake {
     my ( $port, %opts ) = @_;
     my $host = $opts{host} || '127.0.0.1';
-    my $sock = IO::Socket::INET->new(
+    my %socket_options = (
         PeerAddr => $host,
         PeerPort => $port,
         Proto    => 'tcp',
         Timeout  => 5,
     );
+    $socket_options{LocalAddr} = $opts{local_addr} if defined $opts{local_addr};
+    my $sock = IO::Socket::INET->new(%socket_options);
     return ( undef, undef, {}, undef ) if !$sock;
     my $key = $opts{key} || encode_base64( join( '', map { chr( int( rand(256) ) ) } 1 .. 16 ), '' );
     my @lines = (
@@ -453,7 +456,9 @@ existing helpers those suites already use.
   local $ENV{HOME} = $home;
   my ($paths, $config) = Local::WebSocketProbe::paths_and_config($home);
   Local::WebSocketProbe::set_web_config($config, { websocket_port => 0 });
-  my ($sock, $status, $headers, $key) = Local::WebSocketProbe::ws_handshake($port);
+  my ($sock, $status, $headers, $key) = Local::WebSocketProbe::ws_handshake(
+      $port, host => $server_ip, local_addr => $session_source_ip,
+  );
   my $owners = Local::WebSocketProbe::listener_owners($port);
   Local::WebSocketProbe::ws_send_text($sock, 'ws:collector:demo');
   my @lines = Local::WebSocketProbe::ws_collect_text($sock, 3);
@@ -475,7 +480,9 @@ exact companion PID which owned a listener before shutdown no longer owns it
 after shutdown. The helper fails visibly if its operating-system inspection
 command fails. On Windows, only the provider's explicit C<ObjectNotFound>
 result means the queried port has no listener; access and provider errors
-remain failures.
+remain failures. C<t/1252-issue595-public-session-revocation.t> uses the
+optional C<local_addr> handshake setting to bind its valid-session probe to the
+same source address recorded in the session.
 
 =head1 EXAMPLES
 

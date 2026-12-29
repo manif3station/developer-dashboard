@@ -5,7 +5,7 @@ use warnings;
 
 use File::Spec;
 use FindBin qw($Bin);
-use Test::More tests => 43;
+use Test::More tests => 48;
 
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
 use Developer::Dashboard::WebSocket::Companion::Environment qw(windows_child_environment);
@@ -56,6 +56,10 @@ my $companion_text = do { local $/; <$companion_fh> };
 close $companion_fh or die "cannot close $companion_source: $!";
 like( $companion_text, qr/windows_child_environment\s*\(\s*dirname\s*\(\s*\$\^X\s*\)/,
     'the Windows companion environment is built from the current Perl executable directory' );
+my ($scrub_body) = $companion_text =~ /(sub _scrub_child_environment\s*\{.*?\n\})/s;
+like( $scrub_body // q{},
+    qr/my %keep;\s*%keep = map \{ \$_ => 1 \} qw\(PATH SystemRoot WINDIR\)\s+if \$\^O eq 'MSWin32';\s*delete \@ENV\{\s*grep \{ !\$keep\{\$_\} \} keys %ENV\s*\};/s,
+    'the Windows scrubber retains its runtime allowlist and deletes every other inherited variable' );
 like( $companion_text, qr/stdin_pipe\s*=>\s*1\s*,\s*clear_env\s*=>\s*1/s,
     'the child retains clear_env isolation while its runtime DLL path is supplied explicitly' );
 like( $companion_text,
@@ -136,6 +140,23 @@ my $parent_crash_text = do { local $/; <$parent_crash_fh> };
 close $parent_crash_fh or die "cannot close $parent_crash_pin: $!";
 like( $parent_crash_text, qr/END\s*\{\s*local \$\?;/,
     'the native parent-crash pin preserves its caller exit status during END cleanup' );
+my $powershell_process_generation = qr/\[datetime\]\\\$p\.CreationDate.*?ToUniversalTime\(\)\.Ticks/s;
+like( $parent_crash_text, $powershell_process_generation,
+    'the Windows process-generation probe emits DateTime ticks without nested PowerShell interpolation' );
+my ($parent_process_command) = $parent_crash_text =~ /my \$command = "([^"]+)";/;
+like( $parent_process_command // q{},
+    qr/\Atry \{ .*Get-CimInstance Win32_Process.*?-ErrorAction Stop.*?catch \{ .*Console\]::Error\.WriteLine\(\\\$_\); exit 1 \}\z/s,
+    'one Windows process-generation command makes CIM inspection errors fatal' );
+my $companion_crash_pin = File::Spec->catfile( $Bin, '1258-issue595-companion-crash-interrupt.t' );
+open my $companion_crash_fh, '<', $companion_crash_pin or die "cannot read $companion_crash_pin: $!";
+my $companion_crash_text = do { local $/; <$companion_crash_fh> };
+close $companion_crash_fh or die "cannot close $companion_crash_pin: $!";
+like( $companion_crash_text, $powershell_process_generation,
+    'the companion crash pin uses the same parse-safe Windows process-generation probe' );
+my ($companion_process_command) = $companion_crash_text =~ /my \$command = "([^"]+)";/;
+like( $companion_process_command // q{},
+    qr/\Atry \{ .*Get-CimInstance Win32_Process.*?-ErrorAction Stop.*?catch \{ .*Console\]::Error\.WriteLine\(\\\$_\); exit 1 \}\z/s,
+    'one companion crash command makes CIM inspection errors fatal' );
 
 my $threadless_pin = File::Spec->catfile( $Bin, '1253-issue595-threadless-https-serve.t' );
 open my $threadless_fh, '<', $threadless_pin or die "cannot read $threadless_pin: $!";
@@ -260,13 +281,20 @@ Run it with the related public service test when changing Windows startup:
 
 The test reads the workflow, shared WebSocket probe, public serve pins and
 native process header as text. It checks Socket bootstrap, listener inspection,
-test-owned END cleanup, spawn-owner ordering, and POSIX stdin EOF handling. The
+test-owned END cleanup, spawn-owner ordering, Windows process-generation probes,
+and POSIX stdin EOF handling. The Windows process probes must stop on CIM
+inspection errors and return a nonzero process status rather than treating a
+failed lookup as a missing process. The
 EOF checks preserve explicit errors for unread control bytes and treat invalid
 descriptors or terminal poll errors as control-pipe closure,
 inspect readable bytes before accepting hangup, and refuse unexpected buffered
 control data. The test exercises the pure Windows companion environment builder
 with explicit Perl, Strawberry C runtime and system directories, and verifies
 that the production spawn keeps C<clear_env> while supplying that minimal path.
+It pins the Windows child scrubber to retain only that explicit C<PATH>,
+C<SystemRoot>, and C<WINDIR> set, so socket DLLs remain loadable without
+restoring arbitrary caller variables; non-Windows children do not retain that
+Windows bootstrap set.
 The test also checks that the deciding macOS step verifies its active Perl
 version and threadless configuration before the two skip-capable acceptance
 pins, plus the user-facing threadless companion documentation. It does not

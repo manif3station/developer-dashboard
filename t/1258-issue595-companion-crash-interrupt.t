@@ -379,7 +379,7 @@ sub _process_record {
         return { ppid => 0 + $field[1], generation => $field[19] };
     }
     if ( $^O eq 'MSWin32' ) {
-        my $command = "\$p = Get-CimInstance Win32_Process -Filter 'ProcessId = $pid'; if (\$p) { Write-Output \"\$([int]\$p.ParentProcessId)|\$((Get-Date \$p.CreationDate).ToUniversalTime().ToString('o'))\" }";
+        my $command = "try { \$p = Get-CimInstance Win32_Process -Filter 'ProcessId = $pid' -ErrorAction Stop; if (\$null -ne \$p) { \$created = [datetime]\$p.CreationDate; [Console]::Out.WriteLine(([string][int]\$p.ParentProcessId) + '|' + \$created.ToUniversalTime().Ticks) } } catch { [Console]::Error.WriteLine(\$_); exit 1 }";
         my ( $stdout, $stderr, $exit ) = capture {
             system( 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', $command );
         };

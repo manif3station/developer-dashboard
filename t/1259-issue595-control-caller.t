@@ -6,14 +6,18 @@ use warnings;
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 27;
+use Test::More tests => 31;
 use Errno qw(EACCES);
 use Time::HiRes qw(time sleep);
 
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
-use Developer::Dashboard::GoRoutine qw(close_stdin process_exited spawn wait_process write_stdin);
+use Developer::Dashboard::GoRoutine qw(close_stdin process_exited spawn terminate_process wait_process write_stdin);
+use Developer::Dashboard::Platform qw(is_real_windows windows_acl_is_owner_only);
 use Developer::Dashboard::WebSocket::Companion;
 use Developer::Dashboard::WebSocket::ControlChannel;
+
+my %owned_test_children;
+END { _cleanup_owned_test_children() }
 
 my $publication_error = eval {
     Developer::Dashboard::WebSocket::Companion::_fail_startup_challenge_publish(
@@ -28,6 +32,18 @@ like( $@, qr/original challenge publication failure/,
     'temporary cleanup failure preserves the original publication error' );
 like( $@, qr/cannot remove temporary WebSocket companion challenge file/,
     'temporary cleanup failure is included in the surfaced error' );
+my $close_failure = eval {
+    Developer::Dashboard::WebSocket::Companion::_fail_startup_challenge_publish(
+        'private-challenge.tmp',
+        "original ACL protection failure\n",
+        sub { return 1 },
+        "cannot close challenge temp file after ACL failure: injected close error\n",
+    );
+    1;
+};
+ok( !$close_failure, 'an ACL publication failure remains fatal when closing its temporary file fails' );
+like( $@, qr/original ACL protection failure.*cannot close challenge temp file after ACL failure: injected close error/s,
+    'the ACL failure and close failure are both retained in the surfaced diagnostic' );
 
 my $challenge = 'a' x 64;
 my $valid_token = eval {
@@ -68,7 +84,13 @@ while ( time() < $challenge_deadline && !-f $rejected_challenge ) {
 }
 ok( -f $rejected_challenge, 'the child publishes its private startup challenge before reading the first frame' );
 my @challenge_stat = stat($rejected_challenge);
-is( $challenge_stat[2] & 0777, 0600, 'the startup challenge file is private to its owner' );
+if ( is_real_windows() ) {
+    ok( windows_acl_is_owner_only($rejected_challenge),
+        'the startup challenge file has a verified owner-only Windows ACL' );
+}
+else {
+    is( $challenge_stat[2] & 0777, 0600, 'the startup challenge file is private to its owner' );
+}
 unlink $rejected_challenge or die "cannot remove rejected-first-frame challenge: $!";
 my $unowned_frame = Developer::Dashboard::WebSocket::ControlChannel->new->encode_frame(
     { type => 'command', command => 'd2.ws.status' },
@@ -123,6 +145,20 @@ my $invalid_token_exit = _reject_startup_frame(
 ok( defined $invalid_token_exit && $invalid_token_exit != 0,
     'the companion refuses a startup frame with a malformed token' );
 
+my $early_probe = eval {
+    _reject_startup_frame(
+        $library,
+        File::Spec->catfile( $scratch, 'early-startup-error.log' ),
+        { type => 'start', token => $challenge, configuration => { mode => 'control-probe' } },
+        sub { die "injected startup challenge read failure\n" },
+    );
+    1;
+};
+ok( !$early_probe && $@ =~ /injected startup challenge read failure/,
+    'an early startup-frame failure remains visible after owned-child cleanup' );
+is( _owned_test_child_count(), 0,
+    'an early startup-frame failure closes, terminates if needed, and reaps its child' );
+
 my $ready_marker = File::Spec->catfile( $scratch, 'owned-control-ready.txt' );
 my $owned = Developer::Dashboard::WebSocket::Companion->new;
 END { eval { $owned->stop } if defined $owned }
@@ -158,7 +194,7 @@ sub _read_file {
 }
 
 sub _reject_startup_frame {
-    my ( $library, $log, $message ) = @_;
+    my ( $library, $log, $message, $after_spawn ) = @_;
     my $challenge_file = $log . '.challenge';
     my $child = spawn(
         [ $^X, "-I$library", '-MDeveloper::Dashboard::WebSocket::Companion',
@@ -166,26 +202,84 @@ sub _reject_startup_frame {
         { stdin_pipe => 1, stdout => $log, stderr => $log },
     );
     die "cannot spawn startup-token probe child\n" if !defined $child;
-    my $deadline = time() + 5;
-    while ( time() < $deadline && !-f $challenge_file ) {
-        sleep 0.01;
+    $owned_test_children{$child} = 1;
+    my $result = eval {
+        $after_spawn->($child) if defined $after_spawn;
+        my $deadline = time() + 5;
+        while ( time() < $deadline && !-f $challenge_file ) {
+            sleep 0.01;
+        }
+        die "startup-token probe child did not publish its challenge\n" if !-f $challenge_file;
+        open my $challenge_fh, '<:raw', $challenge_file
+          or die "cannot read startup-token probe challenge: $!";
+        local $/;
+        my $challenge = <$challenge_fh>;
+        close $challenge_fh or die "cannot close startup-token probe challenge: $!";
+        unlink $challenge_file or die "cannot remove startup-token probe challenge: $!";
+        die "startup-token probe child published a malformed challenge\n"
+          if !defined $challenge || $challenge !~ /\A[0-9a-f]{64}\z/;
+        my $frame = Developer::Dashboard::WebSocket::ControlChannel->new->encode_frame($message);
+        my $written = write_stdin( $child, $frame );
+        die "cannot write complete startup-token probe frame\n"
+          if !defined $written || $written != length($frame);
+        close_stdin($child);
+        my $exit = wait_process($child);
+        delete $owned_test_children{$child};
+        return $exit;
+    };
+    if ( !$result ) {
+        my $original_error = $@ || "startup-token probe failed without an error\n";
+        my $cleanup_error = eval { _cleanup_owned_test_child($child); 1 } ? '' : $@;
+        die $original_error . ( length $cleanup_error ? "child cleanup failed: $cleanup_error" : '' );
     }
-    die "startup-token probe child did not publish its challenge\n" if !-f $challenge_file;
-    open my $challenge_fh, '<:raw', $challenge_file
-      or die "cannot read startup-token probe challenge: $!";
-    local $/;
-    my $challenge = <$challenge_fh>;
-    close $challenge_fh or die "cannot close startup-token probe challenge: $!";
-    unlink $challenge_file or die "cannot remove startup-token probe challenge: $!";
-    die "startup-token probe child published a malformed challenge\n"
-      if !defined $challenge || $challenge !~ /\A[0-9a-f]{64}\z/;
-    my $frame = Developer::Dashboard::WebSocket::ControlChannel->new->encode_frame($message);
-    my $written = write_stdin( $child, $frame );
-    die "cannot write complete startup-token probe frame\n"
-      if !defined $written || $written != length($frame);
-    close_stdin($child);
-    return wait_process($child);
+    return $result;
 }
+
+# _cleanup_owned_test_child($pid)
+# Closes the tracked child pipe, gives EOF a bounded chance to stop it, then
+# terminates and reaps it if necessary. Input: an owned child pid. Output:
+# true after reap; throws every inspection, termination, or reap error.
+sub _cleanup_owned_test_child {
+    my ($pid) = @_;
+    return 1 if !exists $owned_test_children{$pid};
+    close_stdin($pid);
+    if ( !process_exited($pid) ) {
+        my $deadline = time() + 2;
+        while ( time() < $deadline && !process_exited($pid) ) {
+            sleep 0.02;
+        }
+        if ( !process_exited($pid) ) {
+            terminate_process( $pid, 'TERM' );
+            my $term_deadline = time() + 1;
+            while ( time() < $term_deadline && !process_exited($pid) ) {
+                sleep 0.02;
+            }
+            terminate_process( $pid, 'KILL' ) if !process_exited($pid);
+        }
+    }
+    wait_process($pid);
+    delete $owned_test_children{$pid};
+    return 1;
+}
+
+# _cleanup_owned_test_children()
+# Cleans any tracked child left by an interrupted test path at END time.
+# Input: no arguments. Output: true after cleanup or dies with cleanup errors;
+# preserves the test process exit status while running.
+sub _cleanup_owned_test_children {
+    local $? = $?;
+    my @errors;
+    for my $pid ( sort { $a <=> $b } keys %owned_test_children ) {
+        eval { _cleanup_owned_test_child($pid); 1 } or push @errors, $@;
+    }
+    die "test child END cleanup failed: " . join( '; ', @errors ) if @errors;
+    return 1;
+}
+
+# _owned_test_child_count()
+# Reports how many spawned test children remain under this file's ownership.
+# Input: no arguments. Output: a non-negative integer.
+sub _owned_test_child_count { return scalar keys %owned_test_children }
 
 __END__
 
@@ -204,13 +298,13 @@ of missing, malformed, and command-shaped frames.
 =head1 WHY IT EXISTS
 
 The companion must not expose a tokenless localhost command listener. The
-child publishes a private challenge with restrictive permissions; the parent
-returns it in the first framed startup message, and the child compares it with
-the value held in memory. The token is absent from arguments and environment
-variables and is not repeated in later frames. A loopback address or a
-command-shaped record is not proof that the caller owns the control channel.
-The process controller must retain the private parent-to-child pipe and
-first-frame startup protocol.
+child publishes a private challenge with restrictive permissions: mode 0600 on
+Unix and a verified current-user-only DACL on Windows. The parent returns it in
+the first framed startup message, and the child compares it with the value held
+in memory. The token is absent from arguments and environment variables and is
+not repeated in later frames. A loopback address or a command-shaped record is
+not proof that the caller owns the control channel. The process controller must
+retain the private parent-to-child pipe and first-frame startup protocol.
 
 =head1 WHEN TO USE
 
@@ -225,8 +319,12 @@ remains covered by C<t/1245-issue595-control-pipe.t>.
 The test launches isolated children with the native process API, checks
 missing and malformed token refusal, then uses the public companion controller
 in C<control-probe> mode to prove that a valid challenge travels in the
-startup frame and that closing the owned pipe delivers EOF. It does not open
-a TCP control port or contact an external service.
+startup frame and that closing the owned pipe delivers EOF. On Windows the
+pin inspects the challenge file's actual DACL rather than relying on POSIX
+stat mode bits. The refusal helper tracks every spawned child until it is
+reaped; early challenge read, validation, or frame failures close the private
+pipe and perform bounded termination/reap cleanup without hiding the original
+error. It does not open a TCP control port or contact an external service.
 
 =head1 WHAT USES IT
 

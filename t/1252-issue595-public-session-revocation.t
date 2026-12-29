@@ -26,7 +26,7 @@ my $bind_ip = _routed_non_loopback_ipv4();
 plan skip_all => 'no routed non-loopback IPv4 address is available for the public session-gate pin'
   if !defined $bind_ip;
 
-plan tests => 19;
+plan tests => 22;
 
 my $owner_diagnostic;
 {
@@ -159,11 +159,18 @@ unlike( _read_file($log_file), qr/WebSocket worker configuration is missing its 
 Local::WebSocketProbe::ws_send_close($invalid_client) if $invalid_client;
 close $invalid_client if $invalid_client;
 
-my ( $valid_client, $valid_status ) = _wait_for_handshake( $ws_port, $bind_ip, $cookie );
+my ( $valid_client, $valid_status ) = _wait_for_handshake(
+    $ws_port, $bind_ip, $cookie, undef, 60, $session_remote_addr,
+);
 ok( $valid_client && ( $valid_status // q{} ) =~ /\AHTTP\/1\.1 101\b/,
     'the public WebSocket accepts the independently valid session cookie' )
   or diag "handshake status: " . ( $valid_status // 'no response' )
     . "\nserve log: " . _read_file($log_file);
+my $valid_client_source = $valid_client ? $valid_client->sockhost : undef;
+ok( defined $valid_client_source && $valid_client_source eq $session_remote_addr,
+    'the valid-session connection uses the exact source address stored in its session' )
+  or diag 'session source binding: stored=' . ( $session_remote_addr // 'undef' )
+    . ' valid_client=' . ( $valid_client_source // 'undef' );
 my $sent_valid_subscription = $valid_client
   ? Local::WebSocketProbe::ws_send_text( $valid_client, 'ws:cmd@issue595.echo' )
   : 0;
@@ -179,6 +186,15 @@ diag 'subscription payloads: ' . join ' | ', @subscription_payloads
   if !$valid_subscription && @subscription_payloads;
 diag 'subscription frames: ' . join ' | ', @subscription_frames
   if !$valid_subscription && @subscription_frames;
+if ( !$valid_subscription ) {
+    my $parent_session = Developer::Dashboard::SessionStore->new( paths => $paths )->from_cookie(
+        $cookie, remote_addr => $session_remote_addr,
+    );
+    my $parent_stands = $auth->session_stands($parent_session) ? 1 : 0;
+    diag "parent session diagnostics: found=" . ( $parent_session ? 1 : 0 )
+      . " stands=$parent_stands stored_source=$session_remote_addr"
+      . ' client_source=' . ( $valid_client_source // 'undef' );
+}
 diag 'serve log: ' . _read_file($log_file) if !$valid_subscription;
 
 my $revoke_command = join ' ', map { _shell_quote($_) }
@@ -228,13 +244,35 @@ ok( $transport_closed,
 Local::WebSocketProbe::ws_send_close($valid_client) if $valid_client;
 close $valid_client if $valid_client;
 
+my $listener_owners_before_shutdown = Local::WebSocketProbe::listener_owners($ws_port);
+ok( @{$listener_owners_before_shutdown},
+    'the public WebSocket listener has an observed owner before exact serve shutdown' )
+  or diag "pre-shutdown listener owners=[]; serve child: " . _process_snapshot($serve_pid);
 my $stopped = _stop_exact_child($serve_pid);
 ok( $stopped, 'the test stops and reaps its exact public serve child' );
+my $listener_owners_after_shutdown = Local::WebSocketProbe::listener_owners($ws_port);
+my $original_listener_owners_gone = _original_listener_owners_gone(
+    $listener_owners_before_shutdown,
+    $listener_owners_after_shutdown,
+);
+ok( $original_listener_owners_gone,
+    'every original WebSocket listener owner is gone after exact serve shutdown' )
+  or diag 'original owners before shutdown=[' . join( q{,}, @{$listener_owners_before_shutdown} )
+    . ']; owners after shutdown=[' . join( q{,}, @{$listener_owners_after_shutdown} )
+    . ']; serve child: ' . _process_snapshot($serve_pid);
 my $listener_gone = _wait_for_listener_gone( $bind_ip, $ws_port, 3 );
-ok( $listener_gone, 'the public WebSocket listener is gone after exact serve shutdown' )
-  or diag 'post-shutdown listener diagnostic: '
-    . _listener_owners_diagnostic( $ws_port, 'websocket_owners' )
-    . '; serve child: ' . _process_snapshot($serve_pid);
+my $replacement_listener_owners = !$listener_gone
+  ? Local::WebSocketProbe::listener_owners($ws_port)
+  : [];
+my $tcp_probe_accounted_for = $listener_gone
+  || ( $original_listener_owners_gone && @{$replacement_listener_owners} );
+ok( $tcp_probe_accounted_for,
+    'the TCP probe confirms refusal or is explained by a replacement listener owner' )
+  or diag 'post-shutdown TCP probe connected without an identifiable replacement owner; '
+    . _listener_owners_diagnostic( $ws_port, 'websocket_owners' );
+diag 'post-shutdown TCP probe connected to replacement listener owner(s) ['
+  . join( q{,}, @{$replacement_listener_owners} ) . ']'
+  if !$listener_gone && $tcp_probe_accounted_for;
 
 END {
     _stop_exact_child($serve_pid) if defined $serve_pid && $serve_pid && !process_exited($serve_pid);
@@ -335,10 +373,11 @@ sub _shell_quote {
 }
 
 # _wait_for_handshake($port, $address, $cookie)
-# Retries a real WebSocket handshake against one non-loopback local address.
-# Inputs are port, address and optional cookie; output is socket and status.
+# Retries a WebSocket handshake against one local address.
+# Inputs are port, connect address, optional cookie and Host header, timeout,
+# and optional local source address; output is socket and status.
 sub _wait_for_handshake {
-    my ( $port, $address, $cookie_value, $host_header, $seconds ) = @_;
+    my ( $port, $address, $cookie_value, $host_header, $seconds, $local_addr ) = @_;
     $seconds = 5 if !defined $seconds;
     my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
     my ( $socket, $status );
@@ -347,6 +386,7 @@ sub _wait_for_handshake {
             $port,
             host        => $address,
             host_header => ( $host_header // "127.0.0.1:$port" ),
+            ( defined $local_addr ? ( local_addr => $local_addr ) : () ),
             ( defined $cookie_value ? ( cookie => $cookie_value ) : () ),
         );
         return ( $socket, $status ) if $socket && defined $status;
@@ -369,6 +409,18 @@ sub _wait_for_listener_gone {
         return 0 if $probe;
         sleep 0.05;
     }
+    return 1;
+}
+
+# _original_listener_owners_gone($before, $after)
+# Confirms no process that owned the fixture port before shutdown still owns it.
+# Inputs are sorted pre-shutdown and post-shutdown owner arrays; output is true
+# when the pre-shutdown set is non-empty and every original owner is absent.
+sub _original_listener_owners_gone {
+    my ( $before, $after ) = @_;
+    return 0 if ref $before ne 'ARRAY' || !@{$before} || ref $after ne 'ARRAY';
+    my %after = map { $_ => 1 } @{$after};
+    return 0 if grep { $after{$_} } @{$before};
     return 1;
 }
 
@@ -429,7 +481,7 @@ t/1252-issue595-public-session-revocation.t - pin public non-loopback session ga
 
 =head1 PURPOSE
 
-Starts public C<d2 serve> on a routed non-loopback IPv4 address, proves that an invalid cookie is refused when starting a command subscription, proves a valid cookie can start that subscription, then invokes the public session-revocation command and requires a named revocation refusal, a WebSocket close frame and transport closure on the already-open socket. It separately records the current host-alias policy: the actual bound non-loopback Host is refused, while a trusted loopback Host alias can reach the service over a non-loopback peer connection.
+Starts public C<d2 serve> on a routed non-loopback IPv4 address, proves that an invalid cookie is refused when starting a command subscription, proves a valid cookie can start that subscription from the same explicitly bound local source address stored in the session, then invokes the public session-revocation command and requires a named revocation refusal, a WebSocket close frame and transport closure on the already-open socket. Before shutdown it records a non-empty listener-owner set and afterward requires every original owner to be absent. A TCP connection refusal is supplementary evidence; a replacement listener is accepted only when owner inspection identifies it as distinct from the original set. It separately records the current host-alias policy: the actual bound non-loopback Host is refused, while a trusted loopback Host alias can reach the service over a non-loopback peer connection.
 
 =head1 WHY IT EXISTS
 
@@ -446,8 +498,8 @@ Run this pin when changing the public WebSocket session gate, session revocation
 The test selects the routed local IPv4 address without sending traffic to the route probe, creates a private temporary dashboard home, starts C<d2 serve>, and bounds handshake, payload and shutdown waits with monotonic deadlines. The connection target is the bound non-loopback address. For the session-gate steps it sends the service's currently trusted loopback Host alias because the current host policy rejects a non-loopback Host; a separate assertion pins that rejection. After revocation, the client reads the named C<session_revoked> refusal, reads the server close frame, and confirms the transport has closed. It skips the whole pin only when no routed non-loopback IPv4 source is available.
 
 Failure diagnostics include service-process state and listener owners. Owner
-inspection errors are included as explicit diagnostic text so they cannot
-replace the original host-alias assertion failure.
+inspection errors remain fatal and visible. The post-shutdown checks distinguish
+the original listener process from a new process that may reuse the same port.
 
 =head1 WHAT USES IT
 

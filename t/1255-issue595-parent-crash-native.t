@@ -29,7 +29,7 @@ if ( @ARGV && $ARGV[0] eq '--issue595-parent-driver' ) {
 
 plan skip_all => 'lsof is required to inspect only this fixture listener port'
   if $^O ne 'MSWin32' && !grep { -x File::Spec->catfile( $_, 'lsof' ) } File::Spec->path;
-plan tests => 27;
+plan tests => 28;
 
 my $windows_owner_command = _windows_listener_owners_command(12345);
 like( $windows_owner_command, qr/-ErrorAction Stop/,
@@ -83,11 +83,19 @@ print {$partial_ready_fh} 'READY 12345' or die "cannot write '$ready_file': $!";
 close $partial_ready_fh or die "cannot close '$ready_file': $!";
 is( _wait_for_ready( $ready_file, 0.1 ), undef,
     'a partial readiness record without its newline is not accepted' );
-open my $complete_ready_fh, '>>', $ready_file or die "cannot append '$ready_file': $!";
-print {$complete_ready_fh} "\n" or die "cannot complete '$ready_file': $!";
-close $complete_ready_fh or die "cannot close '$ready_file': $!";
-is( _wait_for_ready( $ready_file, 0.1 ), 'READY 12345',
-    'the complete newline-terminated readiness record is accepted' );
+my $newline_appended = 0;
+my $completed_ready_line = _wait_for_ready( $ready_file, 2, sub {
+    return if $newline_appended;
+    open my $append_ready_fh, '>>', $ready_file
+      or die "cannot append readiness newline to '$ready_file': $!";
+    print {$append_ready_fh} "\n" or die "cannot write readiness newline to '$ready_file': $!";
+    close $append_ready_fh or die "cannot close readiness file '$ready_file': $!";
+    $newline_appended = 1;
+} );
+ok( $newline_appended,
+    'the readiness writer appends only after the poller observes an incomplete record' );
+is( $completed_ready_line, 'READY 12345',
+    'polling accepts the record after its newline arrives between reads' );
 unlink $ready_file or die "cannot remove readiness fixture '$ready_file': $!";
 my $port = _reserve_port();
 
@@ -318,12 +326,13 @@ sub _write_ready {
     return 1;
 }
 
-# _wait_for_ready($path, $seconds)
+# _wait_for_ready($path, $seconds, $after_incomplete)
 # Waits a bounded interval for one complete service-parent readiness result.
 # Inputs are a path and positive timeout; output is a newline-terminated line
 # without its newline, or undef while the record remains incomplete/times out.
+# The optional callback runs after an incomplete record has been read and closed.
 sub _wait_for_ready {
-    my ( $path, $seconds ) = @_;
+    my ( $path, $seconds, $after_incomplete ) = @_;
     my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
     while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
         if ( -f $path ) {
@@ -335,6 +344,7 @@ sub _wait_for_ready {
                 chomp $line;
                 return $line;
             }
+            $after_incomplete->() if defined $line && defined $after_incomplete;
         }
         sleep 0.05;
     }
@@ -413,7 +423,7 @@ sub _process_record {
         return { ppid => 0 + $field[1], generation => $field[19] };
     }
     if ( $^O eq 'MSWin32' ) {
-        my $command = "\$p = Get-CimInstance Win32_Process -Filter 'ProcessId = $pid'; if (\$p) { Write-Output \"\$([int]\$p.ParentProcessId)|\$((Get-Date \$p.CreationDate).ToUniversalTime().ToString('o'))\" }";
+        my $command = "try { \$p = Get-CimInstance Win32_Process -Filter 'ProcessId = $pid' -ErrorAction Stop; if (\$null -ne \$p) { \$created = [datetime]\$p.CreationDate; [Console]::Out.WriteLine(([string][int]\$p.ParentProcessId) + '|' + \$created.ToUniversalTime().Ticks) } } catch { [Console]::Error.WriteLine(\$_); exit 1 }";
         my ( $stdout, $stderr, $exit ) = capture {
             system( 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', $command );
         };
@@ -469,7 +479,12 @@ Run this file while changing companion startup, process identity, control-channe
 
   d2 exec prove -blv t/1255-issue595-parent-crash-native.t
 
-The test starts its own service driver and one unrelated neighbour process. It inspects only the selected listener port and terminates only the exact fixture parent and neighbour PIDs.
+The test first leaves a readiness record incomplete, then uses a test-only
+callback to append the newline only after the poller observes and closes that
+incomplete record. The helper polls again and returns only the complete line.
+It also starts its own service driver and one unrelated neighbour process. It
+inspects only the selected listener port and terminates only its exact fixture
+process IDs.
 Its C<END> cleanup preserves the test runner exit status while it reaps any
 remaining fixture processes and removes temporary directories.
 
