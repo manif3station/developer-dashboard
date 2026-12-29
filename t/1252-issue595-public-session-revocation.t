@@ -26,7 +26,7 @@ my $bind_ip = _routed_non_loopback_ipv4();
 plan skip_all => 'no routed non-loopback IPv4 address is available for the public session-gate pin'
   if !defined $bind_ip;
 
-plan tests => 10;
+plan tests => 14;
 
 my $repo_root = File::Spec->catdir( $Bin, '..' );
 my $dashboard = File::Spec->catfile( $repo_root, 'bin', 'd2' );
@@ -80,10 +80,21 @@ my $serve_pid = spawn(
 ok( $serve_pid, 'the public d2 serve process starts on the selected non-loopback address' );
 
 my ( $bound_host_client, $bound_host_status ) = _wait_for_handshake(
-    $ws_port, $bind_ip, undef, "$bind_ip:$ws_port"
+    $ws_port, $bind_ip, undef, "$bind_ip:$ws_port", 60
 );
 ok( $bound_host_client && ( $bound_host_status // q{} ) =~ /\AHTTP\/1\.1 403\b/,
     'the actual bound non-loopback Host is explicitly refused by the current host-alias policy' );
+if ( !$bound_host_client || ( $bound_host_status // q{} ) !~ /\AHTTP\/1\.1 403\b/ ) {
+    my $loopback_probe = IO::Socket::INET->new(
+        PeerAddr => '127.0.0.1', PeerPort => $ws_port, Proto => 'tcp', Timeout => 0.2,
+    );
+    my $loopback_accepts = $loopback_probe ? 1 : 0;
+    close $loopback_probe if $loopback_probe;
+    diag "bound-host diagnostics: address=$bind_ip web_port=$web_port ws_port=$ws_port "
+      . 'bound_response=' . ( $bound_host_status // 'no response' )
+      . " loopback_tcp_accepts=$loopback_accepts child=" . _process_snapshot($serve_pid)
+      . "\nserve log: " . ( _read_file($log_file) || '(empty)' );
+}
 close $bound_host_client if $bound_host_client;
 
 my ( $invalid_client, $invalid_status ) = _wait_for_handshake(
@@ -101,6 +112,8 @@ my $invalid_refusal = $invalid_client
   : undef;
 ok( defined $invalid_refusal,
     'an invalid session cookie cannot start a command subscription from a non-loopback peer' );
+unlike( _read_file($log_file), qr/WebSocket worker configuration is missing its Config object/,
+    'the companion child hydrates WebSocket configuration before authenticating subscriptions' );
 Local::WebSocketProbe::ws_send_close($invalid_client) if $invalid_client;
 close $invalid_client if $invalid_client;
 
@@ -109,12 +122,22 @@ ok( $valid_client && ( $valid_status // q{} ) =~ /\AHTTP\/1\.1 101\b/,
     'the public WebSocket accepts the independently valid session cookie' )
   or diag "handshake status: " . ( $valid_status // 'no response' )
     . "\nserve log: " . _read_file($log_file);
-if ($valid_client) {
-    Local::WebSocketProbe::ws_send_text( $valid_client, 'ws:cmd@issue595.echo' );
-}
-my $ready = $valid_client ? _wait_for_payload( $valid_client, qr/\Aready\z/, 4 ) : undef;
+my $sent_valid_subscription = $valid_client
+  ? Local::WebSocketProbe::ws_send_text( $valid_client, 'ws:cmd@issue595.echo' )
+  : 0;
+ok( $sent_valid_subscription, 'the valid client writes its command subscription frame' );
+my @subscription_payloads;
+my @subscription_frames;
+my $ready = $valid_client
+  ? _wait_for_payload( $valid_client, qr/\Aready\z/, 10, \@subscription_payloads, \@subscription_frames )
+  : undef;
 my $valid_subscription = defined $ready ? 1 : 0;
 ok( $valid_subscription, 'the valid session starts a live command subscription before revocation' );
+diag 'subscription payloads: ' . join ' | ', @subscription_payloads
+  if !$valid_subscription && @subscription_payloads;
+diag 'subscription frames: ' . join ' | ', @subscription_frames
+  if !$valid_subscription && @subscription_frames;
+diag 'serve log: ' . _read_file($log_file) if !$valid_subscription;
 
 my $revoke_command = join ' ', map { _shell_quote($_) }
   ( $^X, $dashboard, 'auth', 'revoke-sessions', 'issue595-revoke' );
@@ -131,11 +154,32 @@ ok( $revoked, 'the public d2 auth revoke-sessions command returns success for th
   or diag "revoke exit: " . ( defined $revoke_exit ? $revoke_exit : 'undefined' )
     . "\nstdout: $revoke_stdout\nstderr: $revoke_stderr";
 SKIP: {
-    skip 'valid live subscription and successful public revoke command are prerequisites', 1
+    skip 'valid live subscription and successful public revoke command are prerequisites', 3
       if !$valid_subscription || !$revoked;
-    ok( Local::WebSocketProbe::ws_socket_closed( $valid_client, 5 ),
-        'successful public revocation drops the already-open live WebSocket' )
-      or diag "revoke stdout: $revoke_stdout\nrevoke stderr: $revoke_stderr";
+    my ( $refusal_opcode, $refusal_payload ) = Local::WebSocketProbe::ws_recv_frame( $valid_client, 5 );
+    my $refusal = defined $refusal_payload
+      ? eval { JSON::XS->new->allow_nonref->decode($refusal_payload) }
+      : undef;
+    my $has_revocation_refusal = defined $refusal_opcode && $refusal_opcode == 1
+          && ref $refusal eq 'HASH'
+          && ( $refusal->{kind} // q{} ) eq 'refusal'
+          && ( $refusal->{refusal_kind} // q{} ) eq 'session_revoked';
+    ok( $has_revocation_refusal,
+        'successful public revocation sends a named refusal to the already-open live WebSocket' )
+      or diag "revocation frame opcode: " . ( defined $refusal_opcode ? $refusal_opcode : 'none' )
+        . " payload: " . ( defined $refusal_payload ? $refusal_payload : 'none' );
+    SKIP: {
+        skip 'a named revocation refusal is required before the close-frame checks', 2
+          if !$has_revocation_refusal;
+        my ( $close_opcode, $close_payload ) = Local::WebSocketProbe::ws_recv_frame( $valid_client, 5 );
+        ok( defined $close_opcode && $close_opcode == 8,
+            'the session revocation is followed by a WebSocket close frame' )
+          or diag "close frame opcode: " . ( defined $close_opcode ? $close_opcode : 'none' )
+            . " payload: " . ( defined $close_payload ? unpack( 'H*', $close_payload ) : 'none' );
+        ok( Local::WebSocketProbe::ws_socket_closed( $valid_client, 5 ),
+            'the WebSocket server closes the transport after the revocation close frame' )
+          or diag "revoke stdout: $revoke_stdout\nrevoke stderr: $revoke_stderr";
+    }
 }
 Local::WebSocketProbe::ws_send_close($valid_client) if $valid_client;
 close $valid_client if $valid_client;
@@ -196,6 +240,25 @@ sub _read_file {
     return defined $text ? $text : q{};
 }
 
+# _process_snapshot($pid)
+# Reports the exact fixture-owned service process state at a failed readiness
+# probe. Input is the spawned service PID; output is compact command, state and
+# parent data or an unavailable marker when procfs has no entry.
+sub _process_snapshot {
+    my ($pid) = @_;
+    return 'pid unavailable' if !defined $pid || !$pid;
+    my $status = _read_file("/proc/$pid/status");
+    my $command = _read_file("/proc/$pid/cmdline");
+    return 'process entry unavailable' if $status eq q{} && $command eq q{};
+    $command =~ s/\0/ /g;
+    $command =~ s/\s+\z//;
+    my ($state) = $status =~ /^State:\s+(.+)$/m;
+    my ($parent) = $status =~ /^PPid:\s+(\d+)$/m;
+    return 'command=' . ( $command || '(empty)' )
+      . '; state=' . ( $state || 'unknown' )
+      . '; parent=' . ( $parent || 'unknown' );
+}
+
 # _shell_quote($value)
 # Quotes one argument for the POSIX command string required by Capture::Tiny.
 # Input is one scalar argument; output is a POSIX-shell-safe single-quoted value.
@@ -209,8 +272,9 @@ sub _shell_quote {
 # Retries a real WebSocket handshake against one non-loopback local address.
 # Inputs are port, address and optional cookie; output is socket and status.
 sub _wait_for_handshake {
-    my ( $port, $address, $cookie_value, $host_header ) = @_;
-    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
+    my ( $port, $address, $cookie_value, $host_header, $seconds ) = @_;
+    $seconds = 5 if !defined $seconds;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
     my ( $socket, $status );
     while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
         ( $socket, $status ) = Local::WebSocketProbe::ws_handshake(
@@ -242,19 +306,25 @@ sub _wait_for_listener_gone {
     return 1;
 }
 
-# _wait_for_payload($socket, $pattern, $seconds)
+# _wait_for_payload($socket, $pattern, $seconds, $received, $frames)
 # Reads text WebSocket envelopes until one payload matches or the deadline ends.
-# Inputs are a socket, a payload regex and a positive duration; output is payload or undef.
+# Inputs are a socket, payload regex, positive duration and optional scalar array
+# reference and optional frame diagnostic array; output is payload or undef,
+# with observed text payloads and frame summaries appended.
 sub _wait_for_payload {
-    my ( $socket, $pattern, $seconds ) = @_;
+    my ( $socket, $pattern, $seconds, $received, $frames ) = @_;
     my $decoder = JSON::XS->new->allow_nonref;
     my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
     while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
         my ( $opcode, $frame ) = Local::WebSocketProbe::ws_recv_frame($socket, 1);
+        if ( defined $opcode && ref $frames eq 'ARRAY' ) {
+            push @{$frames}, "opcode=$opcode bytes=" . ( defined $frame ? length($frame) : 0 );
+        }
         next if !defined $opcode || $opcode != 1;
         my $envelope = eval { $decoder->decode($frame) };
         next if !$envelope || ref $envelope ne 'HASH' || !exists $envelope->{payload};
         my $payload = $envelope->{payload};
+        push @{$received}, $payload if ref $received eq 'ARRAY' && defined $payload && !ref $payload;
         return $payload if defined $payload && !ref $payload && $payload =~ $pattern;
     }
     return undef;
@@ -293,7 +363,7 @@ t/1252-issue595-public-session-revocation.t - pin public non-loopback session ga
 
 =head1 PURPOSE
 
-Starts public C<d2 serve> on a routed non-loopback IPv4 address, proves that an invalid cookie is refused when starting a command subscription, proves a valid cookie can start that subscription, then invokes the public session-revocation command and requires the already-open socket to close. It separately records the current host-alias policy: the actual bound non-loopback Host is refused, while a trusted loopback Host alias can reach the service over a non-loopback peer connection.
+Starts public C<d2 serve> on a routed non-loopback IPv4 address, proves that an invalid cookie is refused when starting a command subscription, proves a valid cookie can start that subscription, then invokes the public session-revocation command and requires a named revocation refusal, a WebSocket close frame and transport closure on the already-open socket. It separately records the current host-alias policy: the actual bound non-loopback Host is refused, while a trusted loopback Host alias can reach the service over a non-loopback peer connection.
 
 =head1 WHY IT EXISTS
 
@@ -307,7 +377,7 @@ Run this pin when changing the public WebSocket session gate, session revocation
 
   d2 exec prove -blv t/1252-issue595-public-session-revocation.t
 
-The test selects the routed local IPv4 address without sending traffic to the route probe, creates a private temporary dashboard home, starts C<d2 serve>, and bounds handshake, payload and shutdown waits with monotonic deadlines. The connection target is the bound non-loopback address. For the session-gate steps it sends the service's currently trusted loopback Host alias because the current host policy rejects a non-loopback Host; a separate assertion pins that rejection. It skips the whole pin only when no routed non-loopback IPv4 source is available.
+The test selects the routed local IPv4 address without sending traffic to the route probe, creates a private temporary dashboard home, starts C<d2 serve>, and bounds handshake, payload and shutdown waits with monotonic deadlines. The connection target is the bound non-loopback address. For the session-gate steps it sends the service's currently trusted loopback Host alias because the current host policy rejects a non-loopback Host; a separate assertion pins that rejection. After revocation, the client reads the named C<session_revoked> refusal, reads the server close frame, and confirms the transport has closed. It skips the whole pin only when no routed non-loopback IPv4 source is available.
 
 =head1 WHAT USES IT
 

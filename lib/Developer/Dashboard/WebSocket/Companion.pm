@@ -198,6 +198,7 @@ sub run_child {
     }
     require Developer::Dashboard::WebSocket;
     require Developer::Dashboard::PathRegistry;
+    require Developer::Dashboard::Config;
     my $raw = $message->{configuration};
     my $paths = Developer::Dashboard::PathRegistry->new(
         home            => $raw->{paths}{home},
@@ -210,6 +211,7 @@ sub run_child {
     my $id = "ws:companion:$$";
     my %cfg = %{$raw};
     $cfg{paths} = $paths;
+    $cfg{config} = Developer::Dashboard::Config->for_paths($paths);
     $cfg{control_pipe} = 1;
     $cfg{ctx_root} = "$id:root";
     $cfg{ctx_run} = "$id:run";

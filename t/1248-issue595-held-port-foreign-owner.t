@@ -96,7 +96,7 @@ my $paths = Developer::Dashboard::PathRegistry->new(
 my $config = Developer::Dashboard::Config->for_paths($paths);
 make_path( $paths->config_root );
 $config->save_global( { web => { host => '127.0.0.1', websocket_port => $port } } );
-my $server = Developer::Dashboard::WebSocket->new( paths => $paths, setup_seconds => 2 );
+my $server = Developer::Dashboard::WebSocket->new( paths => $paths, setup_seconds => 30 );
 my $start_ok = eval { $server->start; 1 };
 my $start_error = $@;
 ok( !$start_ok,

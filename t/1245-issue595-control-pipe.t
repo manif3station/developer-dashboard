@@ -15,7 +15,7 @@ plan skip_all => 'this pin reads Linux procfs process descriptors'
   if $^O ne 'linux';
 plan skip_all => 'lsof is required to inspect only this fixture listener port'
   if !grep { -x File::Spec->catfile( $_, 'lsof' ) } File::Spec->path;
-plan tests => 14;
+plan tests => 15;
 
 use lib File::Spec->catdir( $Bin, 'lib' );
 use Developer::Dashboard::Config;
@@ -58,6 +58,7 @@ local $ENV{DD_ISSUE595_CONTROL_SECRET_SENTINEL} = $secret_sentinel;
 my $control_owner = Developer::Dashboard::WebSocket::Companion->new;
 my $control_pid = $control_owner->start( { mode => 'control-probe', ready_dir => $paths->temp_root } );
 my $control_fds = defined $control_pid ? _process_fd_targets($control_pid) : [];
+my $control_fd_entries = defined $control_pid ? _process_fd_entries($control_pid) : [];
 my %control_parent_pipes = map { $_ => 1 }
   grep { /\Apipe:\[\d+\]\z/ && !$parent_fds_before{$_} }
   @{ _process_fd_targets($$) };
@@ -70,6 +71,21 @@ ok( defined $control_pid && $control_pid != $$,
     'the control-channel owner is a distinct spawned process' );
 ok( @owned_control_pipes,
     'parent and companion share a private inherited control pipe candidate' );
+my @control_stdin = grep {
+    $_->{fd} == 0
+      && $control_parent_pipes{ $_->{target} }
+      && $_->{target} =~ /\Apipe:\[\d+\]\z/
+      && defined $_->{flags}
+      && ( oct($_->{flags}) & 3 ) == 0
+} @{$control_fd_entries};
+my @control_write_ends = grep {
+    $control_parent_pipes{ $_->{target} }
+      && $_->{target} =~ /\Apipe:\[\d+\]\z/
+      && defined $_->{flags}
+      && ( oct($_->{flags}) & 3 ) != 0
+} @{$control_fd_entries};
+ok( @control_stdin && !@control_write_ends,
+    'child stdin is the read end of the parent control pipe with no child writer to block EOF' );
 ok( index( $control_environ, $secret_sentinel ) < 0,
     'the companion removes the parent sentinel from its environment' );
 my $control_stopped = eval { $control_owner->stop };
@@ -78,7 +94,7 @@ die "unable to stop control-pipe fixture child: " . ( $@ || 'stop returned false
 
 my $server = Developer::Dashboard::WebSocket->new(
     paths         => $paths,
-    setup_seconds => 2,
+    setup_seconds => 30,
 );
 my $start_attempted = 1;
 my $started = eval { $server->start; 1 };
@@ -219,6 +235,43 @@ sub _process_fd_targets {
         }
     }
     return \@targets;
+}
+
+# _process_fd_entries($pid)
+# Reads each visible descriptor target and access mode from procfs.
+# Input is a positive PID; output is entries containing fd, target and flags.
+sub _process_fd_entries {
+    my ($pid) = @_;
+    return [] if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/;
+    my $fd_dir = "/proc/$pid/fd";
+    my $dh;
+    if ( !opendir $dh, $fd_dir ) {
+        push @procfs_visibility_errors, "$fd_dir: $!" if -d $fd_dir;
+        return [];
+    }
+    my @names = grep { /\A\d+\z/ } readdir $dh;
+    closedir $dh or die "cannot close /proc/$pid/fd: $!";
+    my @entries;
+    for my $name (@names) {
+        my $fd_path = "$fd_dir/$name";
+        my $target = readlink $fd_path;
+        if ( !defined $target ) {
+            push @procfs_visibility_errors, "$fd_path: $!" if -e $fd_path || -l $fd_path;
+            next;
+        }
+        my $info_path = "/proc/$pid/fdinfo/$name";
+        open my $info, '<', $info_path or do {
+            push @procfs_visibility_errors, "$info_path: $!" if -e $info_path;
+            next;
+        };
+        my $flags;
+        while ( my $line = <$info> ) {
+            $flags = $1 if $line =~ /\Aflags:\s*([0-7]+)\s*\z/;
+        }
+        close $info or die "cannot close $info_path: $!";
+        push @entries, { fd => 0 + $name, target => $target, flags => $flags };
+    }
+    return \@entries;
 }
 
 # _read_proc_bytes($path)

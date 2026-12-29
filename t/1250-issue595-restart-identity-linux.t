@@ -42,7 +42,7 @@ my $config = Developer::Dashboard::Config->for_paths($paths);
 make_path( $paths->config_root );
 $config->save_global( { web => { host => '127.0.0.1', websocket_port => 0 } } );
 
-my $server = Developer::Dashboard::WebSocket->new( paths => $paths, setup_seconds => 2 );
+my $server = Developer::Dashboard::WebSocket->new( paths => $paths, setup_seconds => 30 );
 my $start_attempted = 1;
 my ( $owner1, $ticks1, $safe1 ) = ( undef, undef, 0 );
 my ( $owner2, $ticks2, $safe2 ) = ( undef, undef, 0 );

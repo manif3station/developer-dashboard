@@ -97,7 +97,7 @@ sub _monotonic_now {
 #        when omitted, the same production window) and optional
 #        setup_seconds (how long start() waits for the serving
 #        routine's first setup outcome before reporting the start
-#        as failed; 5 when omitted) and optional
+#        as failed; 30 when omitted) and optional
 #        liveness_seconds (issue 549: how long an open connection
 #        may receive nothing before it is dropped and its slot
 #        and producers reclaimed; 45 when omitted, the production
@@ -119,7 +119,7 @@ sub new {
     my $handshake = defined $args{handshake_seconds} ? $args{handshake_seconds} : 30;
     die "handshake_seconds must be a non-negative number\n"
       if $handshake !~ /\A\d+(?:\.\d+)?\z/;
-    my $setup = defined $args{setup_seconds} ? $args{setup_seconds} : 5;
+    my $setup = defined $args{setup_seconds} ? $args{setup_seconds} : 30;
     die "setup_seconds must be a non-negative number\n"
       if $setup !~ /\A\d+(?:\.\d+)?\z/;
     my $liveness = defined $args{liveness_seconds} ? $args{liveness_seconds} : 45;
@@ -1277,6 +1277,7 @@ sub _serve {
         }
         die "websocket companion teardown failed: $cfg->{stop_failure}\n"
           if defined $cfg->{stop_failure} && $cfg->{stop_failure} ne '';
+        last if $cfg->{control_pipe} && stdin_eof();
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         Time::HiRes::sleep(0.25);
     }
@@ -5709,7 +5710,7 @@ handshake GUID.
       paths => $paths, %args );
 
 Builds a websocket server over the required paths registry, dying without
-one. Idle_seconds and handshake_seconds default to 30, setup_seconds to 5 and
+one. Idle_seconds and handshake_seconds default to 30, setup_seconds to 30 and
 liveness_seconds to 45; each must be a non-negative number or the
 constructor dies naming it. Liveness_seconds is how long an open
 connection may receive nothing before it is evicted with close code 4001
@@ -5813,7 +5814,7 @@ tools that need a server bound to a fixture home's web settings.
       paths             => $paths,
       idle_seconds      => 30,    # optional; 30 is the production default
       handshake_seconds => 30,    # optional; 30 is the production default
-      setup_seconds     => 5,     # optional; 5 is the production default
+      setup_seconds     => 30,    # optional; 30 is the production default
       liveness_seconds  => 45,    # optional; 45 is the production default
   );
   $server->start;            # binds web_settings' websocket_port

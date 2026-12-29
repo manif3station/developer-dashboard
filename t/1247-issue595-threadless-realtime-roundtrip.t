@@ -68,7 +68,7 @@ my $session = Developer::Dashboard::SessionStore->new( paths => $paths )->create
 );
 my $cookie = 'dashboard_session=' . $session->{session_id};
 
-my $server = Developer::Dashboard::WebSocket->new( paths => $paths, setup_seconds => 2 );
+my $server = Developer::Dashboard::WebSocket->new( paths => $paths, setup_seconds => 30 );
 my $start_attempted = 1;
 my $started = eval { $server->start; 1 };
 my $start_error = $@;

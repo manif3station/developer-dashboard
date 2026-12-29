@@ -18,7 +18,7 @@ plan skip_all => 'this pin reads Linux /proc and uses fork'
   if $^O ne 'linux';
 plan skip_all => 'lsof is required to inspect only this fixture listener port'
   if !grep { -x File::Spec->catfile( $_, 'lsof' ) } File::Spec->path;
-plan tests => 10;
+plan tests => 11;
 
 use lib File::Spec->catdir( $Bin, 'lib' );
 use Developer::Dashboard::Config;
@@ -26,6 +26,9 @@ use Developer::Dashboard::PathRegistry;
 use Local::WebSocketProbe;
 
 require Developer::Dashboard::WebSocket;
+
+ok( !_cleanup_parent_is_current(undef),
+    'cleanup refuses to act before the test parent identity is initialised' );
 
 my $home = tempdir( CLEANUP => 0 );
 my $test_parent_pid = $$;
@@ -62,7 +65,7 @@ if ( !$web_pid ) {
     $config->save_global( { web => { host => '127.0.0.1', websocket_port => $port } } );
     my $server = Developer::Dashboard::WebSocket->new(
         paths         => $paths,
-        setup_seconds => 2,
+        setup_seconds => 30,
     );
     my $ok = eval { $server->start; 1 };
     if ( !$ok ) {
@@ -81,7 +84,7 @@ if ( !$web_pid ) {
 close $ready_writer or die "cannot close readiness writer: $!";
 my $ready_select = IO::Select->new($ready_reader);
 my $ready_line;
-if ( $ready_select->can_read(5) ) {
+if ( $ready_select->can_read(35) ) {
     my $chunk = q{};
     sysread( $ready_reader, $chunk, 512 );
     $ready_line = $chunk;
@@ -152,7 +155,7 @@ if ( defined $neighbour_pid && kill( 0, $neighbour_pid ) ) {
 
 sub _cleanup_test_children {
     local $?;
-    return if $$ != $test_parent_pid;
+    return if !_cleanup_parent_is_current($test_parent_pid);
     if ( defined $web_pid && $web_pid > 0 ) {
         kill 'KILL', $web_pid;
         waitpid( $web_pid, 0 );
@@ -168,6 +171,14 @@ sub _cleanup_test_children {
         waitpid( $neighbour_pid, 0 );
     }
     remove_tree($home) if defined $home && -d $home;
+}
+
+# _cleanup_parent_is_current($owner_pid)
+# Confirms cleanup is running in the recorded test parent. Input is a defined
+# or undefined owner PID; output is true only when it matches the current PID.
+sub _cleanup_parent_is_current {
+    my ($owner_pid) = @_;
+    return defined $owner_pid && $owner_pid =~ /\A[1-9][0-9]*\z/ && $$ == $owner_pid;
 }
 
 END { _cleanup_test_children() }

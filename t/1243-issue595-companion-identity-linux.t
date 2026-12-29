@@ -56,7 +56,7 @@ $config->save_global( { web => { host => '127.0.0.1', websocket_port => 0 } } );
 
 my $server = Developer::Dashboard::WebSocket->new(
     paths         => $paths,
-    setup_seconds => 2,
+    setup_seconds => 30,
 );
 my $start_attempted = 1;
 my $started = eval { $server->start; 1 };

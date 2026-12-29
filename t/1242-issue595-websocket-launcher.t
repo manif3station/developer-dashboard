@@ -8,7 +8,7 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use IO::Socket::INET;
-use Test::More tests => 10;
+use Test::More tests => 13;
 
 use lib File::Spec->catdir( $Bin, 'lib' );
 use Developer::Dashboard::Config;
@@ -44,10 +44,17 @@ my $config = Developer::Dashboard::Config->for_paths($paths);
 make_path( $paths->config_root );
 $config->save_global( { web => { host => '127.0.0.1', websocket_port => 0 } } );
 
+my $default_server = Developer::Dashboard::WebSocket->new( paths => $paths );
+is( $default_server->{setup_seconds}, 30,
+    'the production setup deadline leaves enough time for a cold companion startup' );
+my $override_server = Developer::Dashboard::WebSocket->new( paths => $paths, setup_seconds => 17 );
+is( $override_server->{setup_seconds}, 17,
+    'a caller-provided setup deadline remains honoured' );
+
 my $plain_go_calls = 0;
 my $server = Developer::Dashboard::WebSocket->new(
     paths         => $paths,
-    setup_seconds => 1,
+    setup_seconds => 30,
 );
 my $started = 0;
 END { eval { $server->stop } if $started }
@@ -67,6 +74,7 @@ ok( $started, 'WebSocket startup succeeds without entering a plain GoRoutine cal
 is( $plain_go_calls, 0, 'the WebSocket service does not invoke plain go()' );
 
 my $port = $server->port;
+my $service_pid = $started ? $server->{companion}->pid : undef;
 ok( defined $port && $port =~ /\A\d+\z/ && $port > 0,
     'successful startup reports the listener port assigned by the operating system' );
 
@@ -82,6 +90,8 @@ my $stop_error = $@;
 ok( $started && $stop_result, 'stop returns its documented true success value after a started service' )
   or diag $stop_error;
 $started = 0 if $started && $stop_result;
+ok( $stop_result && defined $service_pid && process_exited($service_pid),
+    'the production companion exits after its parent closes the control pipe' );
 
 my $after_stop = defined $port && $port > 0
   ? IO::Socket::INET->new(

@@ -354,15 +354,20 @@ static char **dd_child_environment(pTHX_ HV *options) {
     size_t count = 0;
     size_t capacity;
 
-    if (slot == NULL && !clear_environment) return environ;
+    /* Perl's %ENV can be scrubbed to an empty environment in the
+       WebSocket companion. Some libc/Perl combinations then expose
+       a NULL environ pointer; preserve normal inheritance when it
+       exists, and otherwise build the empty block below. */
+    if (slot == NULL && !clear_environment && environ != NULL) return environ;
     if (slot != NULL && (!SvROK(*slot) || SvTYPE(SvRV(*slot)) != SVt_PVHV))
         croak("GoRoutine process option 'env' must be a hash reference");
-    if (!clear_environment) while (environ[count] != NULL) ++count;
+    if (!clear_environment && environ != NULL)
+        while (environ[count] != NULL) ++count;
     capacity = count + (slot != NULL ? (size_t)HvTOTALKEYS((HV *)SvRV(*slot)) : 0) + 1;
     result = (char **)calloc(capacity, sizeof(char *));
     if (result == NULL) croak("out of memory copying child environment");
 
-    if (!clear_environment) {
+    if (!clear_environment && environ != NULL) {
         for (size_t i = 0; i < count; ++i) {
             result[i] = strdup(environ[i]);
             if (result[i] == NULL) {

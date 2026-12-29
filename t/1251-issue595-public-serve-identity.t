@@ -59,7 +59,7 @@ my $cookie = 'dashboard_session=' . $session->{session_id};
 my $log_file = File::Spec->catfile( $home, 'issue595-public-serve.log' );
 
 my $neighbour_pid = spawn(
-    [ $^X, '-e', 'sleep 30' ],
+    [ $^X, '-e', 'sleep 120' ],
     { cwd => $home, env => { HOME => $home } },
 );
 my $neighbour_ticks = defined $neighbour_pid ? _process_start_ticks($neighbour_pid) : undef;
@@ -85,22 +85,23 @@ SKIP: {
         'an unrelated live child is outside the serve process group' );
 }
 
-my ( $client, $status ) = _wait_for_handshake( $ws_port );
-ok( $client && ( $status // q{} ) =~ /\AHTTP\/1\.1 101\b/,
-    'the public service exposes a live WebSocket handshake' )
-  or diag 'serve log: ' . _read_file($log_file);
-close $client if $client;
-
-_wait_for_tcp_listener($web_port);
 my $http = LWP::UserAgent->new( timeout => 5, max_redirect => 0 );
-my $http_response = $http->get(
-    "http://127.0.0.1:$web_port/",
-    'Cookie' => $cookie,
+my ( $http_response, $http_attempts ) = _wait_for_http_dashboard(
+    $http, "http://127.0.0.1:$web_port/", $cookie, 60,
 );
 is( $http_response->code, 200,
-    'the threadless-capable public CLI serves the authenticated HTTP dashboard route' );
+    'the public CLI serves the authenticated HTTP dashboard route after app readiness' )
+  or diag "HTTP readiness attempts: $http_attempts; last response: "
+      . $http_response->code . ' ' . $http_response->message;
 like( $http_response->decoded_content, qr/<!doctype\s+html/i,
     'the HTTP response contains the rendered dashboard document' );
+
+my ( $client, $status ) = _wait_for_handshake( $ws_port, undef, 35 );
+ok( $client && ( $status // q{} ) =~ /\AHTTP\/1\.1 101\b/,
+    'the public service exposes a live WebSocket handshake after HTTP readiness' )
+  or diag 'serve log: ' . _read_file($log_file),
+    'serve child snapshot: ' . _process_snapshot($serve_pid);
+close $client if $client;
 
 my ( $authenticated, $authenticated_status ) = _wait_for_handshake( $ws_port, $cookie );
 ok( $authenticated && ( $authenticated_status // q{} ) =~ /\AHTTP\/1\.1 101\b/,
@@ -233,6 +234,25 @@ sub _read_file {
     my $text = do { local $/; <$fh> };
     close $fh or die "cannot close $path: $!";
     return defined $text ? $text : q{};
+}
+
+# _process_snapshot($pid)
+# Captures the exact child state and command line for failed startup
+# diagnostics. Input is a process ID; output is readable procfs state or an
+# explicit unavailable marker on platforms without Linux procfs.
+sub _process_snapshot {
+    my ($pid) = @_;
+    return 'pid unavailable' if !defined $pid || !$pid;
+    return 'procfs unavailable' if $^O ne 'linux';
+    my $status = _read_file("/proc/$pid/status");
+    my $command = _read_file("/proc/$pid/cmdline");
+    $command =~ s/\0/ /g;
+    $command =~ s/\s+\z//;
+    return 'process already exited; status unavailable'
+      if $status eq q{} && $command eq q{};
+    return 'exited=' . ( process_exited($pid) ? 'yes' : 'no' )
+      . '; command=' . ( $command || '(empty)' )
+      . '; status=' . ( $status || '(empty)' );
 }
 
 # _terminate_and_reap_exact($pid)
@@ -405,37 +425,38 @@ sub _process_group_has_members {
 # Retries a real WebSocket handshake until success or a monotonic deadline.
 # Inputs are a port and optional cookie string; output is socket and status.
 sub _wait_for_handshake {
-    my ( $port, $cookie_value ) = @_;
-    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 5;
-    my ( $socket, $response );
+    my ( $port, $cookie_value, $seconds ) = @_;
+    $seconds = 5 if !defined $seconds;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
+    my ( $socket, $response, $attempts ) = ( undef, undef, 0 );
     while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
+        $attempts++;
         ( $socket, $response ) = Local::WebSocketProbe::ws_handshake(
             $port, ( defined $cookie_value ? ( cookie => $cookie_value ) : () )
         );
-        return ( $socket, $response ) if $socket && ( $response // q{} ) =~ /\AHTTP\/1\.1 101\b/;
+        return ( $socket, $response, $attempts ) if $socket && ( $response // q{} ) =~ /\AHTTP\/1\.1 101\b/;
         close $socket if $socket;
         sleep 0.05;
     }
-    return ( undef, $response );
+    return ( undef, $response, $attempts );
 }
 
-# _wait_for_tcp_listener($port)
-# Waits for one fixture port to accept a TCP connection. Input is a positive
-# port; output is true when the listener is reachable before the deadline.
-sub _wait_for_tcp_listener {
-    my ($port) = @_;
-    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 15;
+# _wait_for_http_dashboard($agent, $url, $cookie, $seconds)
+# Waits for the authenticated dashboard route to return HTTP 200, not just for
+# a socket to accept TCP. Input is a user agent, URL, session cookie, and bound;
+# output is the last HTTP response and the number of probes made.
+sub _wait_for_http_dashboard {
+    my ( $agent, $url, $cookie_value, $seconds ) = @_;
+    $seconds = 15 if !defined $seconds;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
+    my ( $response, $attempts ) = ( undef, 0 );
     while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
-        my $socket = IO::Socket::INET->new(
-            PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 0.2,
-        );
-        if ($socket) {
-            close $socket;
-            return 1;
-        }
+        $attempts++;
+        $response = $agent->get( $url, 'Cookie' => $cookie_value );
+        return ( $response, $attempts ) if $response->code == 200;
         sleep 0.05;
     }
-    return 0;
+    return ( $response, $attempts );
 }
 
 # _listener_owner_pid($port)

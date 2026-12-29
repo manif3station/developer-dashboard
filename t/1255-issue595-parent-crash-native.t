@@ -44,7 +44,7 @@ my $driver_pid = spawn(
 ok( defined $driver_pid && $driver_pid > 0,
     'the external WebSocket-owning parent starts as an OS process' );
 
-my $ready_line = _wait_for_ready( $ready_file, 8 );
+my $ready_line = _wait_for_ready( $ready_file, 35 );
 like( $ready_line // q{}, qr/\AREADY \Q$port\E\z/,
     'the parent reports readiness only after its configured listener starts' );
 my $owners = _wait_for_listener($port, 5);
@@ -74,7 +74,7 @@ my $neighbour_pid = spawn(
 );
 ok( defined $neighbour_pid && $neighbour_pid > 0,
     'an unrelated neighbour WebSocket service starts as an OS process' );
-like( _wait_for_ready( $neighbour_ready, 8 ) // q{}, qr/\AREADY \Q$neighbour_port\E\z/,
+like( _wait_for_ready( $neighbour_ready, 35 ) // q{}, qr/\AREADY \Q$neighbour_port\E\z/,
     'the neighbour service reports its own listener ready' );
 my $neighbour_owners = _wait_for_listener( $neighbour_port, 5 );
 is( scalar @{$neighbour_owners}, 1,
@@ -204,7 +204,7 @@ sub _run_parent_driver {
     $config->save_global( { web => { host => '127.0.0.1', websocket_port => $port } } );
     my $server = Developer::Dashboard::WebSocket->new(
         paths         => $paths,
-        setup_seconds => 5,
+        setup_seconds => 30,
     );
     my $started = eval { $server->start; 1 };
     if ( !$started ) {
