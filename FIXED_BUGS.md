@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Issue 573: account rotation, removal, logout and explicit session revocation
+  could leave issued sessions usable across runtime layers or after an
+  unreadable record was skipped. Auth now binds sessions to account epochs,
+  judges every standing copy before maintenance, fails closed on stale and
+  indeterminate state, and reports incomplete bulk revocation. Session-list
+  and sweep diagnostics redact full session identifiers. Session-bound
+  WebSockets recheck the login before sends, detach on revocation, and drain
+  the refusal within a bounded close. A connection already draining keeps its
+  queued close and priority while its deadline is shortened to the revocation
+  bound. `d2 auth` exposes safe account/session inspection and
+  session revocation without printing salts, hashes or full session ids. The
+  HTTP API and functionality Wiki now match the account-preserving logout and
+  rotation/removal behavior. Issue 573 runtime proof runs the focused regression
+  on Linux AMD64, Linux ARM64 and macOS ARM64; Windows AMD64 performs build
+  checks only and skips runtime tests. Hosted Unix runs fail when required
+  non-loopback WebSocket cells would otherwise be skipped. The classifier-stat
+  child probe now runs from a temporary Perl file and matches
+  the target through its resolved parent identity, so Windows command-line
+  handling and symlinked temporary roots cannot skip the injected permission
+  failure. The loop-classifier pin also restores its working directory after
+  a failed tolerant scan.
 - The malformed-collector fallback concatenated retained managed indicators
   before current unmanaged indicators, changing display order when priority
   put an unmanaged row first. It now uses the indicator store's canonical

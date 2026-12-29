@@ -130,9 +130,10 @@ my $expired_cookie = qr/\Adashboard_session=;.*Max-Age=0/;
 }
 
 # ---------------------------------------------------------------------------
-# A loopback client that also holds a helper session keeps the full helper
-# teardown: the session and the throwaway helper account are both removed even
-# though the redirect target is the admin-tier home route.
+# A loopback client that also holds a helper session ends only that session,
+# preserving the account even though the redirect target is the admin-tier
+# home route. Remove the fixture account after the preservation assertion so
+# the following no-account challenge keeps its original premise.
 # ---------------------------------------------------------------------------
 {
     $auth->add_user( username => 'loopback_helper', password => 'loopback-pass-123', role => 'helper' );
@@ -152,7 +153,8 @@ my $expired_cookie = qr/\Adashboard_session=;.*Max-Age=0/;
     is( $headers->{Location}, '/', 'loopback logout with a helper session still lands on the admin-tier home route' );
     like( $headers->{'Set-Cookie'}, $expired_cookie, 'loopback logout with a helper session expires the cookie' );
     ok( !defined $sessions->get( $session->{session_id} ), 'loopback logout deletes the helper session it found' );
-    ok( !defined $auth->get_user('loopback_helper'), 'loopback logout still removes the throwaway helper account' );
+    ok( defined $auth->get_user('loopback_helper'), 'loopback logout preserves the helper account' );
+    $auth->remove_user('loopback_helper');
 }
 
 # ---------------------------------------------------------------------------
@@ -205,7 +207,8 @@ my $expired_cookie = qr/\Adashboard_session=;.*Max-Age=0/;
     is( $headers->{Location}, '/login', 'helper logout still redirects to the login route' );
     like( $headers->{'Set-Cookie'}, $expired_cookie, 'helper logout expires the session cookie' );
     ok( !defined $sessions->get( $session->{session_id} ), 'helper logout deletes the helper session' );
-    ok( !defined $auth->get_user('helper_tier'), 'helper logout removes the helper account' );
+    ok( defined $auth->get_user('helper_tier'), 'helper logout preserves the helper account' );
+    $auth->remove_user('helper_tier');
 
     my ( $sessionless_code, undef, $sessionless_headers ) = request(
         path        => '/logout',
@@ -306,8 +309,9 @@ This test pins the destination contract for the dashboard's two session routes
 across both browser trust tiers. It asserts that C</logout> sends a
 loopback-admin client to C</> and a helper-tier client to C</login>, that an
 already-authorized C<GET /login> redirects home instead of answering 404, that
-the helper login challenge and helper logout teardown are unchanged, and that
-neither destination can be influenced by request-supplied input. A closing block
+the helper login challenge is unchanged, logout ends only the presented session
+while preserving the helper account, and neither destination can be influenced
+by request-supplied input. A closing block
 repeats the two tier outcomes as real PSGI round-trips through the Dancer2 route
 table, because the route layer reaches C<GET /login> only through its authorized
 catch-all and has to agree with the backend contract.

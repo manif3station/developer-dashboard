@@ -147,6 +147,15 @@ At the drain cap, ordinary peer closes cannot displace pending server eviction
 or overflow closes, and an output-loss close keeps its 4002 classification.
 Invalid UTF-8 after an overflow latch also keeps 4002; invalid text without a
 prior output loss still closes with 1007.
+A connection admitted through the helper-session gate is checked about once
+per second and before every command send. Rotation, removal, logout, explicit
+revocation or expiry removes it from producers and starts a bounded drain;
+the \`session\_revoked\` refusal is best effort, while the connection closes
+inside the ten-second bound. An already-draining connection keeps its queued
+close frame and priority; revocation shortens its deadline to the earlier of
+the existing deadline and the remaining bound, capped by a shorter liveness
+setting. An expired budget closes immediately. No later command input or
+producer output is accepted.
 TLS handshakes keep connections registered while OpenSSL reports `WANT_READ`
 or `WANT_WRITE`, comparing the numeric error codes even when their display
 strings differ. Transient `EAGAIN` while reading pending TLS bytes preserves
@@ -762,12 +771,12 @@ whole root for collector and supervisor pidfiles and JSON records, including
 persisted worker PID lists and token maps. Any live or unproven PID, EPERM
 probe, unreadable record, incomplete directory census, or unknown supervisor
 state keeps the root and all its records unchanged. Collector directories are
-inspected even when their names contain `.pid` or `.json`. A torn record is
+inspected even when their names contain \`.pid\` or \`.json\`. A torn record is
 eligible for age-based removal only after the existing age threshold and only
 when the full walk finds no live holder. A collector loop record with an
  active or unknown status and no valid numeric PID also keeps its root.
 complete worker PID array or token map is recovered from a torn loop record
-only when its key is an object member, while a `null` collection means there
+only when its key is an object member, while a \`null\` collection means there
 are no workers. An incomplete worker collection keeps the root because its
 holders cannot be fully inspected. A file read error after partial bytes also keeps the root. A
 live or unproven collector PID that appears after the census is checked again
@@ -1050,14 +1059,41 @@ Create a helper login user:
 
     d2 auth add-user <username> <password>
 
+Inspect helper accounts and their standing browser sessions:
+
+    d2 auth list-users
+    d2 auth list-sessions
+
+Revoke sessions while retaining the helper account:
+
+    d2 auth revoke-sessions <username>
+    d2 auth revoke-sessions --all
+
+The session listing shows only an eight-character session-id prefix. The
+account listing omits password salts and hashes. Bulk revocation attempts
+every account it can reach and exits with a named failure if any account
+could not be judged or updated; restore the affected storage and rerun the
+revoke in the same layer context. To revoke a username literally named
+`help`, use `d2 auth revoke-sessions -- help`.
+
+Session-epoch revocation is enforced only by server processes that check the
+account epoch. Drain every pre-epoch HTTP and WebSocket process sharing these
+account and session roots before relying on session revocation; older binaries
+do not read the epoch and cannot enforce it. Before rolling back to a pre-epoch
+build, stop the epoch-aware readers and isolate or clear retained session files
+across all affected layers before starting the older build.
+
 Remove a helper login user:
 
     d2 auth remove-user helper
 
-Helper sessions show a Logout link in the page chrome. Logging out removes both
-the helper session and that helper account. Helper page views also show the
-helper username in the top-right chrome instead of the local system account.
-Exact-loopback admin requests do not show a Logout link.
+Helper sessions show a Logout link in the page chrome. Logging out ends only
+the presented session and keeps the helper account. Rotating the helper
+password or removing the account invalidates its issued sessions. Other
+sessions for the same account remain valid after one session logs out. Helper
+page views also show the helper username in the top-right chrome instead of
+the local system account. Exact-loopback admin requests do not show a Logout
+link.
 
 # SYSTEM MENU SERVICE ISOLATION
 
@@ -1107,14 +1143,14 @@ The CPAN audit gate checks Perl source in `app.psgi`, `bin`, `lib` and `share`. 
 # TESTING BOUNDARIES
 
 The Issue 547 native WSS proof runs `t/1174-issue547-wss-bridge.t` and
-`t/1179-issue547-steward-owner-watch.t` on Linux AMD64, Linux ARM64, macOS ARM64
-and Windows AMD64. The second file pins bounded harness-owner shutdown after
-the Windows wait hang. The Windows workflow stages Socket with its native XS
-bootstrap, verifies the module in the architecture-specific install directory,
-and activates that path before probing it. The workflow contract pins run in
-Git checkouts and fail if the workflow file is missing. Distribution archives
-omit Git metadata and the workflow file, so those repository-only assertions
-skip there.
+`t/1179-issue547-steward-owner-watch.t` on Linux AMD64, Linux ARM64, macOS
+ARM64 and Windows AMD64. The second file pins bounded harness-owner shutdown
+after the Windows wait hang. The Windows workflow stages Socket with its native
+XS bootstrap, verifies the module in the architecture-specific install
+directory, and activates that path before probing it. The workflow contract
+pins run in Git checkouts and fail if the workflow file is missing. Distribution
+archives omit Git metadata and the workflow file, so those repository-only
+assertions skip there.
 
 The `t/1191-issue612-play-after-typing.t` test extracts the real editor script from the app response and runs it in Node's VM with DOM stubs and a virtual clock. The focused `t/1224-issue634-harness-limits.t` test instead extracts the driver from `t/1191`, supplies an empty page script, and probes the harness itself; it does not test the editor script. The driver can stage scenario-specific confirmation answers and models target-local focus and blur events, including their order, related target, and active element checkpoints. It does not model layout, painting, general event bubbling or capture, browser default actions, real navigation, back-forward cache timing, or live fetch and beacon delivery. Its 64 KiB item describes the cumulative keepalive request-body budget shared by keepalive fetches still in flight and queued beacons; it does not describe browser storage or eviction. Form submissions are replayed by the test rather than bridged to a running application. A passing VM test proves only the behavior its probes drive; it is not evidence for browser behavior the model does not implement. The `t/1224` child runner checks timeout and signal status before JSON decoding, so empty output from a failed child is reported as a child failure; it also enforces a 60-second timeout. The `t/1191` runner captures raw wait status and has no timeout. The two signal-status checks skip on Win32 because its wait statuses do not use POSIX signal encodings. Run `prove -j 10 -b -lv t/1224-issue634-harness-limits.t` from a source checkout; this test and its driver are excluded from release archives.
 

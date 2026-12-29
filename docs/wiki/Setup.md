@@ -361,10 +361,10 @@ before the dashboard is shared, forwarded or bound wider.
 - `d2 auth add-user <username> <password>` creates the first helper login,
   and until one exists outsiders get `401` with no login page at all.
   Passwords are at least 8 characters. `d2 auth remove-user` removes the
-  account record only, blocking new password logins; it does not revoke
-  sessions already issued. Logging out ends that one session and deletes
-  the account record named by it, not any other session. See the session
-  revocation limit in [Access](Access) before sharing a dashboard.
+  account record and revokes its issued sessions. Logging out ends only
+  the presented session and keeps the helper account and its other sessions.
+  See [Access](Access) for the session revocation rules before sharing a
+  dashboard.
 - `d2 serve --ssl` generates the self-signed certificate under the home
   layer's `certs/` (the long or short home name, as above), by running the
   `openssl` binary found on `PATH` - no manifest names the command package,
