@@ -103,7 +103,7 @@ sub _monotonic_now {
 #        and producers reclaimed; 45 when omitted, the production
 #        bound, with both ping and heartbeat at
 #        min(liveness_seconds / 3, 15 seconds)).
-#        as failed; 5 when omitted) and, for issue 547, optional
+#        and, for issue 547, optional
 #        ssl (terminate TLS on the websocket port instead of
 #        serving plain) with optional ssl_cert_file and
 #        ssl_key_file naming another certificate pair; absent,
