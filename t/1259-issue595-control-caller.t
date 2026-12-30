@@ -260,7 +260,7 @@ my @acl_set_calls;
 is_deeply( \@acl_set_calls,
     [
         [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path,
-          '/reset', '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ],
+          '/reset', '/inheritance:r', '/grant:r', 'DOMAIN\\user:F' ],
     ],
     'challenge ACL applies reset, inheritance removal and owner grant in one bounded ACL invocation' );
 my @acl_failed_calls;
@@ -282,7 +282,7 @@ my @acl_failed_calls;
 }
 is_deeply( \@acl_failed_calls,
     [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path,
-        '/reset', '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ] ],
+        '/reset', '/inheritance:r', '/grant:r', 'DOMAIN\\user:F' ] ],
     'a failed ACL operation does not leave a separate reset invocation to expose inherited ACEs' );
 my $requested_acl_path = 'd:/a/runner_temp/challenge.tmp';
 my $rendered_acl_path = 'D:\\A\\RUNNER_TEMP\\CHALLENGE.TMP';
@@ -308,11 +308,12 @@ my ( $canonical_identity_ok, $canonical_identity_reason );
     no warnings qw(redefine once);
     local $ENV{USERNAME} = 'runneradmin';
     local $ENV{USERDOMAIN} = 'ENVIRONMENT-DOMAIN';
+    local $ENV{SystemRoot} = 'C:\\Windows';
     local *Developer::Dashboard::Platform::is_real_windows = sub { 1 };
     local *Developer::Dashboard::Platform::_bounded_acl_capture = sub {
         my ($command) = @_;
-        if ( $command eq 'whoami' ) {
-            push @identity_probe_commands, 'whoami';
+        if ( $command =~ /(?:\\|\/)whoami\.exe\z/i ) {
+            push @identity_probe_commands, $command;
             return ( "CANONICAL\\runneradmin\n", '', 0, 0, 10 );
         }
         return ( "$acl_set_path CANONICAL\\runneradmin:(F)\n", '', 0, 0, 10 );
@@ -322,8 +323,9 @@ my ( $canonical_identity_ok, $canonical_identity_reason );
 }
 is( $canonical_identity_ok, 1,
     'a canonical whoami identity verifies the owner when the environment domain alias differs' );
-is_deeply( \@identity_probe_commands, ['whoami'],
-    'the owner identity fallback invokes bounded whoami only after a principal mismatch' );
+is_deeply( \@identity_probe_commands,
+    [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'whoami.exe' ) ],
+    'the owner identity fallback invokes the absolute System32 whoami only after a principal mismatch' );
 
 my $acl_reason_cases = [
     [ undef, [ [ 'DOMAIN\\user', '(F)' ] ], 'identity-unavailable', 'missing owner identity' ],

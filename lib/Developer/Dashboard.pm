@@ -438,9 +438,10 @@ the saved exit result lets a later stop retry cleanup without waiting on the
 same pid again. A serving-loop exception triggers explicit producer, client,
 listener, and registry cleanup before a replacement generation starts;
 cleanup failures stop the supervisor. A Windows registry replacement race
-keeps the last complete producer snapshot for the next read. A failed
-companion startup leaves plain HTTP pages available, with live streams
-unavailable.
+keeps the last complete producer snapshot for the next read. A companion
+startup failure that permits degraded serving leaves plain HTTP pages
+available, with live streams unavailable. A WebSocket bind failure aborts
+background startup, stops the web child, and raises an error.
 Windows challenge-file ACL verification retries an account-name mismatch with
 the canonical identity from bounded C<whoami> and keeps the fail-closed result
 if the identities still do not match. The owner-only challenge ACL combines

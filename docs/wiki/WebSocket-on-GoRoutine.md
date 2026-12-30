@@ -117,9 +117,10 @@ Lifecycle follows the web, including on a Perl without ithreads.
 Starting the web service starts the stream server on its companion
 port (7531 by default, the web's host setting, loopback by default);
 stopping the web closes the control pipe and waits for the companion
-to release the listener. If companion startup fails while serving plain
-HTTP, the failure is logged and HTTP pages continue to work without live
-streams. The stream service still has no separate daemon, unit file, or
+to release the listener. A companion startup failure that permits degraded
+serving leaves plain HTTP pages available without live streams. A WebSocket
+bind failure aborts background HTTP startup, stops the web child, and raises
+an error. The stream service still has no separate daemon, unit file, or
 independent release version to manage.
 
 ## Identity is the product

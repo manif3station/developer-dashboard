@@ -10,8 +10,9 @@ Unreleased
     The Issue 595 control and process-identity pins cover these paths.
   - The Issue 595 setup and architecture guides now distinguish the
     threadless WebSocket companion from plain GoRoutine callbacks and show
-    browser traffic reaching the companion directly. Plain HTTP remains
-    available if companion startup fails, with live streams unavailable.
+    browser traffic reaching the companion directly. A startup failure that
+    permits degraded serving leaves plain HTTP available, with live streams
+    unavailable; a WebSocket bind failure aborts background startup.
   - Windows owner-only challenge ACL setup now runs reset, inheritance
     removal, and the owner grant in one bounded icacls invocation, so a
     separate failed grant cannot leave the reset parent ACL in place. The

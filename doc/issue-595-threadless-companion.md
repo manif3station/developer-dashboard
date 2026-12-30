@@ -61,9 +61,10 @@ The companion applies the existing bind, authentication, session-revocation,
 and WebSocket protocol rules at the listener. TLS mode validates and uses the
 configured dashboard certificate before binding. Control frames are bounded,
 malformed frames fail explicitly, and producer state is reported to the web
-parent through the registry snapshot file. If companion startup fails while
-serving plain HTTP, the failure is logged and HTTP pages continue to work
-without live streams.
+parent through the registry snapshot file. A companion startup failure that
+permits degraded serving leaves plain HTTP pages available without live
+streams. A WebSocket bind failure aborts background HTTP startup, stops the
+web child, and raises an error.
 
 ## Ticket-specific verification
 

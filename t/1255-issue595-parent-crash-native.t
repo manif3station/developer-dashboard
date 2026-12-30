@@ -312,7 +312,10 @@ while ( defined $driver_pid && !process_exited($driver_pid)
     sleep 0.05;
 }
 my $driver_reaped = defined $driver_pid && process_exited($driver_pid) ? 1 : 0;
-wait_process($driver_pid) if $driver_reaped;
+if ($driver_reaped) {
+    wait_process($driver_pid);
+    $driver_pid = undef;
+}
 ok( $killed && $driver_reaped,
     'the test forcibly terminates and reaps the exact service parent' );
 
@@ -349,7 +352,10 @@ if ( defined $neighbour_pid && !process_exited($neighbour_pid) ) {
     while ( !process_exited($neighbour_pid) && clock_gettime(CLOCK_MONOTONIC) < $neighbour_deadline ) {
         sleep 0.05;
     }
-    wait_process($neighbour_pid) if process_exited($neighbour_pid);
+    if ( process_exited($neighbour_pid) ) {
+        wait_process($neighbour_pid);
+        $neighbour_pid = undef;
+    }
 }
 if ( defined $owner_pid && defined $owner_generation ) {
     _terminate_generation_matched_process(

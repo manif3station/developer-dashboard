@@ -78,9 +78,23 @@ use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
 use lib "$Bin/lib";
 
+use Developer::Dashboard::Platform ();
 use Local::BoundedCommand qw(run_bounded);
 
 local $ENV{SystemRoot} = 'C:\\Windows';
+is( Developer::Dashboard::Platform::_windows_system32_whoami(),
+    'C:\\Windows\\System32\\whoami.exe',
+    'the whoami fallback resolves the operating-system executable absolutely' );
+my $whoami_without_system_root;
+{
+    local $ENV{SystemRoot};
+    $whoami_without_system_root = eval {
+        Developer::Dashboard::Platform::_windows_system32_whoami();
+        1;
+    };
+}
+ok( !$whoami_without_system_root && $@ =~ /Missing Windows SystemRoot for whoami/,
+    'the whoami fallback fails closed when SystemRoot is missing' );
 
 my $work = tempdir( CLEANUP => 1 );
 # Windows constructed, not guessed (June attack, 20 Dec):
@@ -171,7 +185,7 @@ if ( $mode eq 'crlf' ) {
     print "$path DOM\\user:(OI)(CI)(F)\r\nSuccessfully processed 1 files\r\n";
     exit 0;
 }
-if ( $command eq 'whoami' ) {
+if ( $command =~ /(?:\A|[\\\/])whoami\.exe\z/i ) {
     print "dom\\user\n";
     exit 0;
 }
@@ -179,7 +193,7 @@ if ( $mode eq 'fail' ) {
     print STDERR "icacls781 refused\n";
     exit 3;
 }
-if ( grep { $_ eq '/reset' || $_ eq '/inheritancelevel:r' } @argv ) {
+if ( grep { $_ eq '/reset' || $_ eq '/inheritance:r' } @argv ) {
     print "Successfully processed 1 files\n";
     exit 0;
 }
@@ -376,14 +390,16 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
     my $run = drive( seat => 'whoami', paths => [$dir], mode => 'ok', no_user => 1 );
     like( $run->{result}, qr/answer=user=dom\\user/, 'control: the whoami fallback still answers the identity' )
       or diag diag_run($run);
+    like( $run->{marker_text}, qr/\t\Q$ENV{SystemRoot}\E\\System32\\whoami\.exe(?:\t|\n)/,
+        'the whoami fallback spawns the absolute System32 executable' ) or diag diag_run($run);
     is( $run->{err_text}, '', 'control: the happy whoami adds no output' );
 }
 {
     my $run = drive( seat => 'set', paths => [$dir], mode => 'ok' );
     like( $run->{result}, qr/answer=set=\Q$dir\E/, 'control: the set succeeds and answers the path' )
       or diag diag_run($run);
-    like( $run->{marker_text}, qr/\t\Q$ENV{SystemRoot}\E\\System32\\icacls\.exe\t\Q$dir\E\t\/reset\n\d+\t\Q$ENV{SystemRoot}\E\\System32\\icacls\.exe\t\Q$dir\E\t\/inheritancelevel:r\t\/grant:r\tDOM\\user:\(OI\)\(CI\)F\n/,
-        'control: reset and owner-only grant use separate valid icacls argument forms' ) or diag diag_run($run);
+    like( $run->{marker_text}, qr/\t\Q$ENV{SystemRoot}\E\\System32\\icacls\.exe\t\Q$dir\E\t\/reset\t\/inheritance:r\t\/grant:r\tDOM\\user:\(OI\)\(CI\)F\n/,
+        'control: reset and owner-only grant use one icacls invocation' ) or diag diag_run($run);
     is( $run->{err_text}, '', 'control: the happy set adds no output' );
 }
 {
@@ -465,7 +481,7 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
 # so the path concerned is a real one ---
 {
     my $run = drive( seat => 'set', paths => [$dir], mode => 'hang', no_user => 1 );
-    ok( $run->{marker_text} =~ /\twhoami(?:\t|\n)/, 'premise: the unanswering whoami really was spawned' )
+    ok( $run->{marker_text} =~ /\t(?:[^\r\n]*[\\\/])?whoami\.exe(?:\t|\r?\n)/i, 'premise: the unanswering whoami really was spawned' )
       or diag diag_run($run);
     ok( at_timeout($run),
         'an unanswering whoami stops at the named timeout' )
@@ -561,6 +577,34 @@ SKIP: {
           && names_timeout( $hung, $dir, 'icacls' ),
         'Windows: a timed-out public check is undef with the path named, never verified' )
       or diag diag_run($hung);
+}
+
+SKIP: {
+    skip 'native owner-only ACL validation runs on Windows CI', 4 if $^O ne 'MSWin32';
+    local $ENV{DD_TEST_MODE};
+    my $native_dir = File::Spec->catdir( $work, 'native-owner-only-dir' );
+    make_path($native_dir);
+    my $native_file = write_file( File::Spec->catfile( $work, 'native-owner-only-file.txt' ), "acl check\n" );
+
+    my $file_set = eval {
+        Developer::Dashboard::Platform::windows_acl_set_owner_only($native_file);
+        1;
+    };
+    my $file_set_error = $@;
+    ok( $file_set, 'the combined icacls command sets an owner-only file DACL' ) or diag $file_set_error;
+    my ( $file_owner_only, $file_reason ) = Developer::Dashboard::Platform::windows_acl_is_owner_only($native_file);
+    is( $file_owner_only, 1, 'the native file DACL is owner-only after the combined command' )
+      or diag $file_reason // 'the native file DACL was not proven owner-only';
+
+    my $dir_set = eval {
+        Developer::Dashboard::Platform::windows_acl_set_owner_only($native_dir);
+        1;
+    };
+    my $dir_set_error = $@;
+    ok( $dir_set, 'the combined icacls command sets an owner-only directory DACL' ) or diag $dir_set_error;
+    my ( $dir_owner_only, $dir_reason ) = Developer::Dashboard::Platform::windows_acl_is_owner_only($native_dir);
+    is( $dir_owner_only, 1, 'the native directory DACL is owner-only after the combined command' )
+      or diag $dir_reason // 'the native directory DACL was not proven owner-only';
 }
 
 done_testing();

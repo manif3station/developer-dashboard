@@ -246,11 +246,13 @@ SKIP: {
 }
 SKIP: {
     skip 'process-group membership proof uses Linux procfs', 2 if $^O ne 'linux';
+    my $neighbour_group = defined $neighbour_pid ? _process_group_id($neighbour_pid) : undef;
     ok( defined $neighbour_pid && !process_exited($neighbour_pid)
           && defined $serve_pid && _process_group_id($neighbour_pid) != $serve_pid,
         'an unrelated live child is outside the serve process group' );
-    ok( defined $serve_pid && !_process_group_has_members( $serve_pid, $serve_pid ),
-        'a live child in the same session but a different process group is not counted as a serve-group member' );
+    ok( defined $neighbour_group && defined $serve_pid
+          && _process_group_has_members( $neighbour_group, $serve_pid ),
+        'a live child is counted in its distinct process group without constraining legitimate serve workers' );
 }
 
 my $http = LWP::UserAgent->new( timeout => 5, max_redirect => 0 );

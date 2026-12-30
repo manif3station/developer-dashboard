@@ -21,7 +21,7 @@ use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::WebSocket;
 use Local::WebSocketProbe;
 
-plan tests => 18;
+plan tests => 20;
 
 # Classify one nonblocking socket write result. Positive bytes mean progress,
 # EAGAIN/EWOULDBLOCK prove backpressure, and all other outcomes are failures.
@@ -39,6 +39,44 @@ sub _classify_staging_write {
       if $error == EAGAIN || $error == EWOULDBLOCK;
     die "unexpected TCP staging write failure (errno $error)\n";
 }
+
+# _is_retryable_bind_collision($error)
+# Identifies the one startup failure caused by another parallel pin winning
+# the free-port race. Input is the companion startup error; output is a boolean.
+sub _is_retryable_bind_collision {
+    my ($error) = @_;
+    return defined $error
+      && $error =~ /Unable to bind the websocket listener on 127\.0\.0\.1:\d+: Address already in use/
+      ? 1
+      : 0;
+}
+
+# _start_companion_with_free_port($paths, $config)
+# Starts a production companion on a probed loopback port, retrying only an
+# explicit address-in-use collision from another parallel test. Inputs are
+# the isolated path and config objects. Outputs are (server, started, error).
+sub _start_companion_with_free_port {
+    my ( $paths, $config ) = @_;
+    my ( $server, $last_error );
+    for ( 1 .. 5 ) {
+        Local::WebSocketProbe::set_web_config( $config,
+            { websocket_port => Local::WebSocketProbe::free_port() } );
+        $server = Developer::Dashboard::WebSocket->new(
+            paths => $paths, idle_seconds => 2, liveness_seconds => 6 );
+        my $started = eval { $server->start; 1 };
+        return ( $server, 1, undef ) if $started;
+        $last_error = $@ || 'WebSocket companion startup failed without an error message';
+        last if !_is_retryable_bind_collision($last_error);
+    }
+    return ( $server, 0, $last_error );
+}
+
+is( _is_retryable_bind_collision(
+        'WebSocket companion startup failed: Unable to bind the websocket listener on 127.0.0.1:34547: Address already in use' ),
+    1, 'an exact local WebSocket port collision may select a fresh test port' );
+is( _is_retryable_bind_collision(
+        'WebSocket companion startup failed: Unable to bind the websocket listener on 127.0.0.1:34547: Permission denied' ),
+    0, 'a non-collision startup failure is never retried as a port race' );
 
 is( _classify_staging_write( 8192, 0 ), 'written',
     'a successful staging write is not mistaken for backpressure' );
@@ -62,8 +100,6 @@ ok( !$zero_write && $@ =~ /zero-byte TCP staging write/,
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
-my $port = Local::WebSocketProbe::free_port();
-Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
 
 my $name = 'ws.issue595.backpressure';
 my $collector = Developer::Dashboard::Collector->new( paths => $paths );
@@ -82,11 +118,9 @@ print {$combined_fh} encode_utf8($line) . "\n"
 close $combined_fh
   or die "cannot close collector output '$combined': $!";
 
-my $server = Developer::Dashboard::WebSocket->new(
-    paths => $paths, idle_seconds => 2, liveness_seconds => 6 );
-my $started = eval { $server->start; 1 };
+my ( $server, $started, $startup_error ) = _start_companion_with_free_port( $paths, $config );
 ok( $started, 'the production companion starts for the backpressure round trip' )
-  or diag $@ || 'unknown companion startup error';
+  or diag $startup_error || 'unknown companion startup error';
 
 my ( $socket, $status ) = $started
   ? Local::WebSocketProbe::ws_handshake( $server->port )
@@ -168,7 +202,7 @@ SKIP: {
             }
         }
     }
-    skip 'platform did not allow a full nonblocking TCP send queue', 5 if !$staged;
+    skip 'platform did not allow a full nonblocking TCP send queue', 6 if !$staged;
 
     ok( $staged, 'the test socket reaches a proven full kernel send queue' );
     my $fd = fileno $server_socket;
@@ -283,7 +317,9 @@ second set of assertions. Startup, handshake, socket-option, subscription,
 delivery, duplicate, or teardown failures remain visible as test failures.
 Only EAGAIN or EWOULDBLOCK counts as a full send queue. A zero-byte write or
 an unrelated socket error fails the staging proof instead of being counted as
-backpressure.
+backpressure. Startup retries only an explicit loopback "Address already in
+use" collision, which can happen while this pin runs alongside other tests;
+permission, socket, protocol, and other startup errors fail immediately.
 
 =head1 EXAMPLES
 

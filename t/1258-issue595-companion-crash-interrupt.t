@@ -335,7 +335,10 @@ while ( defined $term_driver_pid && !process_exited($term_driver_pid)
     sleep 0.05;
 }
 my $parent_exited = defined $term_driver_pid && process_exited($term_driver_pid) ? 1 : 0;
-wait_process($term_driver_pid) if $parent_exited;
+if ($parent_exited) {
+    wait_process($term_driver_pid);
+    $term_driver_pid = undef;
+}
 ok( $parent_exited, 'the exact signal-path parent exits and is reaped' );
 
 my $term_cleanup_deadline = clock_gettime(CLOCK_MONOTONIC) + 10;
@@ -405,7 +408,10 @@ SKIP: {
         sleep 0.05;
     }
     my $interrupt_parent_exited = defined $interrupt_driver_pid && process_exited($interrupt_driver_pid) ? 1 : 0;
-    wait_process($interrupt_driver_pid) if $interrupt_parent_exited;
+    if ($interrupt_parent_exited) {
+        wait_process($interrupt_driver_pid);
+        $interrupt_driver_pid = undef;
+    }
     ok( $interrupt_parent_exited, 'the exact SIGINT-path parent exits and is reaped' );
 
     my $interrupt_cleanup_deadline = clock_gettime(CLOCK_MONOTONIC) + 10;

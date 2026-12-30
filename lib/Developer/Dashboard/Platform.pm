@@ -417,6 +417,19 @@ sub _windows_system32_icacls {
     return File::Spec::Win32->catfile( $system_root, 'System32', 'icacls.exe' );
 }
 
+# _windows_system32_whoami()
+# Resolves whoami from the operating-system directory so an executable in the
+# application or current directory cannot replace the identity probe.
+# Input: none; uses the native SystemRoot environment value.
+# Output: absolute path to System32\\whoami.exe. Dies when SystemRoot is
+# missing or invalid rather than falling back to PATH lookup.
+sub _windows_system32_whoami {
+    my $system_root = $ENV{SystemRoot};
+    die "Missing Windows SystemRoot for whoami\n"
+      if !defined $system_root || $system_root eq '' || !File::Spec::Win32->file_name_is_absolute($system_root);
+    return File::Spec::Win32->catfile( $system_root, 'System32', 'whoami.exe' );
+}
+
 # _collect_acl_spawn($pid)
 # Collects one ACL spawn when it has ended and answers its
 # raw wait status explicitly, under its own local $? so the
@@ -509,7 +522,7 @@ sub _windows_current_user {
     if ( !$force_whoami && defined $ENV{USERNAME} && $ENV{USERNAME} ne '' ) {
         return defined $ENV{USERDOMAIN} && $ENV{USERDOMAIN} ne '' ? "$ENV{USERDOMAIN}\\$ENV{USERNAME}" : $ENV{USERNAME};
     }
-    my ( $out, undef, $rc, $timed_out, $ms ) = _bounded_acl_capture('whoami');
+    my ( $out, undef, $rc, $timed_out, $ms ) = _bounded_acl_capture(_windows_system32_whoami());
     if ($timed_out) {
         warn 'whoami timed out after ' . $ms . ' ms for ' . ( defined $path && $path ne '' ? $path : 'the current user' ) . "\n";
         return;
@@ -680,7 +693,7 @@ sub windows_acl_set_owner_only {
     die "Unable to determine the current Windows user for owner-only ACL on $path\n" if !defined $user;
     my $grant = -d $path ? "$user:(OI)(CI)F" : "$user:F";
     my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture(
-        _windows_system32_icacls(), $path, '/reset', '/inheritancelevel:r', '/grant:r', $grant );
+        _windows_system32_icacls(), $path, '/reset', '/inheritance:r', '/grant:r', $grant );
     die "Unable to set owner-only ACL on $path: icacls timed out after $ms ms\n" if $timed_out;
     die sprintf "Unable to set owner-only ACL on %s: icacls exited %d: %s%s\n", $path, $rc, $out, $err if $rc != 0;
     return $path;

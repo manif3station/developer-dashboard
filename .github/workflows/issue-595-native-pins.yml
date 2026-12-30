@@ -35,6 +35,7 @@ on:
       - 't/1270-issue595-companion-unicode-collector.t'
       - 't/1271-issue595-goroutine-export-compat.t'
       - 't/1272-issue595-companion-delta-backpressure.t'
+      - 't/1283-issue781-icacls-timeout.t'
   push:
     branches: [codex/issue-595]
   workflow_dispatch:
@@ -194,5 +195,6 @@ jobs:
             t/1262-issue595-websocket-source-port.t `
             t/1270-issue595-companion-unicode-collector.t `
             t/1271-issue595-goroutine-export-compat.t `
-            t/1272-issue595-companion-delta-backpressure.t
+            t/1272-issue595-companion-delta-backpressure.t `
+            t/1283-issue781-icacls-timeout.t
           if ($LASTEXITCODE -ne 0) { throw 'Windows Issue 595 pin tests failed' }
