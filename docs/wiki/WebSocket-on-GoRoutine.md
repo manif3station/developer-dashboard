@@ -1,4 +1,4 @@
-<!-- verified-at: cdf579729e1ebc447b4efce60ac4f194222feaa3 -->
+<!-- verified-at: 666a4106cdb4e55277795d80fa06969b1f790adf -->
 # WebSocket on GoRoutine
 
 > Authored in the repository under docs/wiki. Verified from the code
@@ -15,19 +15,17 @@
 
 Here is the claim, stated exactly as far as the code supports it:
 
-**On a Perl built with interpreter threads (ithreads), Developer
-Dashboard adds live, bidirectional WebSocket streaming of real
-commands and logs to a synchronous Perl web application -
-Starman pre-forking its workers off Windows where more than the
-default one worker is asked for, Standalone on Windows - with the
-stream companion in the web's master process, not in a worker, its
-own code loading no extra CPAN event loop and no
-CPAN WebSocket module (what a dependency tree loads is not
-claimed), no second service to deploy, and with the
-process-tree supervision, identity and reconnect semantics built in
-rather than left to you. Without ithreads the companion, a plain
-`go` Perl callback, fails to start and pages serve with no live
-streams.**
+**Developer Dashboard adds live, bidirectional WebSocket streaming
+of commands and logs to its synchronous Perl web application -
+Starman pre-forking its workers off Windows when asked, Standalone
+on Windows - by starting the WebSocket service in a dedicated
+companion process. The parent and companion use a bounded framed
+control pipe; the companion owns its listener, clients, producers
+and service loop. The product stream works on Perl built without
+interpreter threads. The general GoRoutine `go` callback API still
+requires ithreads. This adds no separate service to deploy and
+keeps process-tree supervision, identity and reconnect semantics
+inside the product.**
 
 Other Perl stacks do WebSockets very well, and a later section says
 so plainly. What none of them hands you off the shelf is that
@@ -45,19 +43,17 @@ family when nobody is listening.
 ## The shape at a glance
 
 ```
-  Browser page                 The web process
-  ------------                 -------------------------------------
-  D2WS bridge  -- one socket-> companion routine (one go routine)
-  (/js/websocket.js)            RFC 6455 handshake and framing
-                                 core sockets, IO::Select slices
-  handlers per identity          one owner of all stream state
-                                       |              |
-                              channels |              | spawn
-                                       v              v
-                                 web application   command processes
-                                 (registry         (process groups,
-                                  snapshots)        followed trees)
-                                 context + waitgroup for shutdown
+  Browser page                    Web process          Companion process
+  ------------                    ------------          -----------------
+  D2WS bridge  -- WebSocket -------------------------> listener and clients
+  (/js/websocket.js)                                      service loop
+                                                           |
+  web lifecycle  -- framed control pipe ------------> startup / shutdown
+  registry reads <--------- registry file ----------- producer snapshots
+                                                           |
+                                                          spawn
+                                                           v
+                                                     command trees
 ```
 
 The transport is Perl core only: `IO::Socket::INET`, `IO::Select`,
@@ -68,73 +64,64 @@ read, the control-frame rules beyond ping, pong and close are not
 enforced, no extension is negotiated, and a binary frame is routed
 as text. A general-purpose WebSocket library does those; this
 companion speaks to its own bridge and to raw clients that stay
-inside that shape, and the page should not imply more. The
-companion's own concurrency comes from the GoRoutine family - the
-web server around it still pre-forks Starman workers off Windows
-where asked:
-`go` for the companion, named channels for state crossing between
-interpreters, a context for cancellation, a waitgroup for shutdown,
-and `spawn` plus the native process API for commands. The
-companion's own code makes no direct `fork` and loads no Perl
-`threads` module and no CPAN WebSocket or event-loop module; what a
-dependency tree loads is not claimed here. Not loading `threads` is not
-threadless: the companion is a plain `go` Perl callback, so it needs
-a Perl built with interpreter threads (ithreads), and without them
-it fails to start while pages serve with no live streams.
+inside that shape, and the page should not imply more. The companion
+is started with GoRoutine's native process API, then runs the
+serving loop directly in its own Perl process. Its pipe carries the
+initial framed configuration and signals shutdown with EOF; readiness
+reports the bound port only after the listener is live. The registry
+snapshot file carries producer state to the web parent. The companion
+does not call plain `go`, does not load Perl `threads`, and does not
+need an ithreads Perl. The general plain `go` API remains ithreads-only.
+The companion makes no direct `fork` and loads no CPAN WebSocket or
+event-loop module; what a dependency tree loads is not claimed here.
 
-## One companion routine, on purpose
+## One companion process, on purpose
 
-It would be easy to write the fashionable version of this page -
-"a routine per connection" - and it would not be true. The server
-runs as **one** plain `go` routine inside the web process, and that
-choice is where much of the correctness comes from.
+The server runs as **one** dedicated companion process, not as a
+plain `go` callback in the web process. That process owns every
+client, producer and identity, so stream state remains a single
+sequential state machine.
 
-A plain GoRoutine runs genuinely in parallel on the C engine, on its
-own interpreter, so the companion blocks nothing in the web
-application and the web application blocks nothing in it. Inside the
-routine, serving is a straight-line loop in short select slices:
+A process boundary keeps the web application responsive while the
+companion serves its sockets. Inside the child, serving is a
+straight-line loop in short select slices:
 accept, read, flush, tick producers, reap idle identities, reap
 stalled handshakes, send liveness beats, publish the registry if it
 changed. Each step is guarded on its own, so an error thrown while
 accepting, reading, writing or ticking a producer is logged with the
 step that failed and serving carries on with the next step. If the
 loop ever exits for any reason other than the web stopping, a
-supervisor in the same routine starts it again after a short pause,
+supervisor in the companion process starts it again after a short pause,
 with bounded retries on a throwing setup. The full lifecycle,
 including its named limits, is in [Live Streams over
 WebSocket](WebSocket).
 
-Because one routine owns every client, every producer and every
-identity, there are no locks over stream state (the C registries
-underneath keep their own), no shared variables and no cross-thread
-races over that state. Replacement, attach, idle reaping and
-fan-out are ordinary sequential Perl over ordinary hashes. That is
-the quiet superpower of the foundation: GoRoutine supplies the
-parallelism at the boundary - companion beside web process, commands
-as real parallel processes - so the hard state machine in the middle
-never has to be concurrent at all. Callback soup is avoided the same
-way. There is no web of closures registered per socket, per timer
-and per child; there is a loop you can read top to bottom, and the
-state it touches is all in one place. (The browser side still uses
+Because one process owns every client, every producer and every
+identity, there are no locks over stream state and no cross-process
+mutable Perl data. Replacement, attach, idle reaping and fan-out are
+ordinary sequential Perl over ordinary hashes. The native process
+boundary separates the web parent from the loop; commands remain
+separate processes supervised by the companion. The state machine
+does not need concurrent Perl callbacks. (The browser side still uses
 handlers, naturally: a page registers one handler per identity.)
 
-State that must cross between the companion's interpreter and the
-caller's does so over named channels, by value: a setup-outcome
-channel per start generation, so `start` knows whether serving
-really came up before it returns, and a buffered registry channel
-carrying producer snapshots. A snapshot the channel cannot accept is
-not lost; the dirty flag stays set and the next pass publishes the
-current state. Shutdown is a context cancellation drained by a
-waitgroup, with a fresh context per generation so a restarted server
-never inherits the previous run's cancellation.
+The startup configuration crosses the pipe as one bounded frame.
+The companion publishes a framed readiness result only after setup
+and listener bind succeed; the parent records that exact port. The
+registry file reports producer snapshots to the parent. Shutdown
+closes the control pipe, and the child observes EOF, tears down its
+listener and producer families, then exits. Restart creates a new
+child and fresh runtime state.
 
-Lifecycle follows the web, on an ithreads Perl. Starting the web
-service starts the stream server on its companion port (7531 by
-default, the web's host setting, loopback by default); stopping the
-web releases the listener. Without ithreads there is no companion
-to start: the failure is a warning, pages serve, streams do not. There is no separate daemon, unit file, port to babysit in
-another tool, or version skew between the page server and the stream
-server.
+Lifecycle follows the web, including on a Perl without ithreads.
+Starting the web service starts the stream server on its companion
+port (7531 by default, the web's host setting, loopback by default);
+stopping the web closes the control pipe and waits for the companion
+to release the listener. A companion startup failure that permits degraded
+serving leaves plain HTTP pages available without live streams. A WebSocket
+bind failure aborts background HTTP startup, stops the web child, and raises
+an error. The stream service still has no separate daemon, unit file, or
+independent release version to manage.
 
 ## Identity is the product
 
@@ -309,7 +296,7 @@ Bounds are in the code, not in a roadmap:
   before upgrade, too. That is an open defect at this commit, to be
   rewritten from the landed fix, not before it. The cap itself is a deliberate local
   scale, not an internet fan-out tier, and it is the honest boundary
-  of the design: one routine, select slices and file-tailed producers
+  of the design: one companion process, select slices and file-tailed producers
   are built for a developer's machine and team, not for a hundred
   thousand sockets.
 - **Whole output:** a final piece of output with no newline is still
@@ -334,25 +321,24 @@ that cannot be loaded means the command is not started. Read
 [Live Streams over WebSocket](WebSocket) before widening a bind; this
 paragraph is a summary, not the contract.
 
-Browser source checks also judge the actual public web serving port. A
+TLS follows the web setting. Under `d2 serve --ssl`, the companion
+validates and uses the dashboard certificate pair before binding its
+listener, then accepts the secure WebSocket connection requested by
+the page bridge. The native threadless HTTPS pin covers that service
+path as well as the ordinary web endpoint.
+
+Browser source checks judge the actual public web serving port. A
 trusted local Origin, or Referer when Origin is absent, must use that port;
 RuntimeManager passes it explicitly, including an overridden `--port` and
 the SSL front-proxy. The shared authority parser applies the HTTP/WebSocket
-defaults 80 and the HTTPS/WebSocket Secure defaults 443. An explicit Host
-port must equal the bound WebSocket listener port. Optional HTTP whitespace
-at the outer edges of a Host field is trimmed; whitespace inside the authority
-remains invalid, and explicit port spellings must use ASCII decimal digits.
-An absent or empty Host skips only that Host check; it does not make a
-cross-port browser source trusted. Duplicate Host, Origin or Referer headers are refused rather than
-letting a later value hide an earlier authority.
-
-One gap belongs here plainly. The companion is plain sockets, with no
-TLS and no proxy in front of it, while the page bridge picks `wss:`
-whenever the page itself was served over HTTPS. So under
-`d2 serve --ssl` the bridge asks for a secure socket the companion
-does not speak, and live streams do not work there as far as the code
-shows. That is a defect, named as one, not a configuration you have
-missed.
+default ports 80 and the HTTPS/WebSocket Secure default 443. An explicit
+Host port must equal the bound WebSocket listener port. Optional HTTP
+whitespace at the outer edges of a Host field is trimmed; whitespace inside
+the authority remains invalid, and explicit port spellings must use ASCII
+decimal digits. An absent or empty Host skips only that Host check; it does
+not make a cross-port browser source trusted. Duplicate Host, Origin or
+Referer headers are refused rather than letting a later value hide an earlier
+authority.
 
 ## Using it
 
@@ -426,11 +412,11 @@ handshake: HTTP/1.1 101 Switching Protocols
 }
 ```
 
-Three things to notice. The server is in the host process, not beside
-it. A refusal is typed data naming the identity it answers, and the
-connection carries on to the next subscription. And the server can
-describe itself over its own protocol, because the status producer
-lives where the state lives.
+Three things to notice. The listener belongs to the companion child,
+not the web parent. A refusal is typed data naming the identity it
+answers, and the connection carries on to the next subscription. The
+server can describe itself over its own protocol because the status
+producer lives beside the other stream state.
 
 ## The fair comparison
 
@@ -440,7 +426,7 @@ lives where the state lives.
 | AnyEvent, with a WebSocket module | A long-lived, fast event-loop abstraction with a large ecosystem, condition variables, and RFC 6455 server and client modules | You adopt the loop and write in callbacks, keep connection objects alive yourself, and build everything above the message: subscriptions, sharing, reconnect semantics, supervision, lifecycle |
 | IO::Async, with Net::Async::WebSocket | A principled design - notifiers, futures, streams, child processes, timers and signals in one coherent model, with adapters to other loops | The same adoption cost in a different idiom: the loop owns the program's shape, and the dashboard layer above the socket is still yours |
 | Perl threads | Core, genuinely parallel, no extra distribution | Interpreter cloning and shared-variable discipline, plus every other layer from framing to supervision. Parallelism alone is the smallest part of this problem |
-| GoRoutine companion | Live streaming embedded in a synchronous Perl application without taking over the process, its own code loading no extra CPAN event loop or WebSocket module, one state owner, channels and contexts at the boundaries, and supervision integrated with the product's own process API | Local scale by design (64 clients, one routine, select slices), plain sockets on the companion port with the web's bind and session shape, no command-output replay, and an ithreads Perl is required for the companion, and the GoRoutine XS engine ships with the product rather than being core Perl |
+| GoRoutine companion | Live streaming embedded in a synchronous Perl application, a dedicated process with one state owner, a bounded control pipe, and supervision integrated with the product's process API; no extra CPAN event loop or WebSocket module | Local scale by design (64 clients, one process, select slices), the companion port follows the web bind and session rules, no command-output replay, and the GoRoutine XS engine ships with the product rather than being core Perl; the product service runs without ithreads |
 
 So the proud claim is also the narrow one. This is not a faster
 Mojolicious and does not try to be; at internet scale, or for a
@@ -448,21 +434,21 @@ green-field real-time service, choose the framework built for that.
 The win is embedding. An existing synchronous Perl application - the
 kind most teams actually have, with blocking code, a worker model it
 already chose and no appetite for a rewrite around an event loop -
-gains, on an ithreads Perl, a live streaming companion in its master process, and the parts that are usually
+gains a live streaming companion process, including on Perl built without
+ithreads, and the parts that are usually
 the long tail of the project (who owns a run, what a reconnect means,
 when work may be killed, how a daemonised grandchild is found, why a
 log line cannot end a stream) arrive already decided, bounded and
 tested.
 
-That is what a foundation is for. On an ithreads Perl, `go` put the
-companion beside the web application with no fork and no thread
-object in application code - a native thread and a cloned
-interpreter underneath, owned by the C engine. Channels moved state
-between interpreters by value, with no shared Perl variables. A context and
-a waitgroup made shutdown a protocol instead of a hope. `spawn` and
-the process API made commands first-class, supervisable citizens on
-three operating systems. The WebSocket server is the proof that those
-pieces compose into a real subsystem, not a concurrency demo. See
+That is what a foundation is for. The companion uses GoRoutine's
+native process API, not a plain `go` callback, so product WebSocket
+service does not depend on Perl interpreter threads. A bounded pipe
+frame carries startup configuration, EOF requests shutdown, and the
+readiness frame reports the listener only after it is serving. `spawn`
+and the process API supervise command children on the supported
+platforms. The WebSocket server is the proof that those pieces compose
+into a real subsystem, not a concurrency demo. See
 [GoRoutine in Perl](GoRoutine-in-Perl) for the foundation itself.
 
 ## See also

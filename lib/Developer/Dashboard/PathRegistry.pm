@@ -2276,14 +2276,11 @@ sub _apply_file_mode {
 }
 
 # _apply_dir_mode_degrading($path)
-# The securing-path wrapper around _apply_dir_mode (R566, Michael's
-# ruling): on a real Windows machine whose ACL call itself fails - the
-# icacls 13312 shape seen on CPAN testers - one un-lockable folder must
-# not kill init, so the failure degrades to a loud warning naming the
-# folder and securing carries on. The setter's own fail-closed death
-# stands untouched for direct callers; only this securing path
-# degrades, and only on the Windows branch - a POSIX chmod failure
-# still dies, exactly as before.
+# The securing-path wrapper around _apply_dir_mode (R566): on a real
+# Windows machine whose ACL call fails, preserve init only when a fresh
+# ACL read proves the directory is already owner-only. A failure that
+# leaves inherited or unknown permissions is fatal, so children cannot
+# be created under an unverified DACL. POSIX chmod failures still die.
 # Input: directory path string.
 # Output: directory path string.
 sub _apply_dir_mode_degrading {
@@ -2293,22 +2290,18 @@ sub _apply_dir_mode_degrading {
     return $path if $ok;
     my $error = $@;
     die $error if !is_real_windows();
+    die $error if !windows_acl_is_owner_only($path);
     chomp $error;
-    warn "Warning: folder could not be locked to owner-only: $path ($error)\n";
+    warn "Warning: folder ACL update failed but owner-only access was verified: $path ($error)\n";
     return $path;
 }
 
 # _apply_file_mode_degrading($path, $mode)
-# The file-securing counterpart of _apply_dir_mode_degrading (Task 3):
-# the R566 degrade covered directories, but the file path never got
-# the wrapper, so on a real Windows machine whose ACL call fails -
-# the icacls 13312 shape in the 6.38 CPAN Testers reports - securing
-# a file died fail-closed and killed init at its config and state
-# writes. Here the failure degrades the same way: a loud warning
-# naming the file, and securing carries on. The setter's own
-# fail-closed death stands untouched for direct callers; only the
-# securing paths degrade, and only on the Windows branch - a POSIX
-# chmod failure still dies, exactly as before.
+# The file-securing counterpart of _apply_dir_mode_degrading: a failed
+# Windows ACL update is tolerated only if a fresh ACL read proves the
+# file is owner-only. Unverified permissions remain a fatal error, so
+# secret-bearing files cannot be used with inherited access. POSIX
+# chmod failures still die.
 # Input: file path string and target permission mode integer.
 # Output: file path string.
 sub _apply_file_mode_degrading {
@@ -2318,8 +2311,9 @@ sub _apply_file_mode_degrading {
     return $path if $ok;
     my $error = $@;
     die $error if !is_real_windows();
+    die $error if !windows_acl_is_owner_only($path);
     chomp $error;
-    warn "Warning: file could not be locked to owner-only: $path ($error)\n";
+    warn "Warning: file ACL update failed but owner-only access was verified: $path ($error)\n";
     return $path;
 }
 

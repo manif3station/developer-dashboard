@@ -31,16 +31,13 @@ use warnings;
 # calls _apply_dir_mode directly for directories, not the degrading
 # wrapper, as well as _apply_file_mode for files.
 #
-# THE BEHAVIOUR PINNED: when owner-only locking fails on a real
-# Windows machine, securing a file completes with the same loud
-# warning the directory path gives (naming the path), on every
-# securing path - secure_file_permissions, atomic_write_secure and
-# secure_path_permissions (file and directory branches) - so init
-# completes and its config and state files land. Where the lock CAN
-# be set it is applied as today, with no warning. The setter itself
-# still dies when called directly (t/1012 half (b) stands); the
-# POSIX branches are untouched, exactly as the R566 wrapper leaves
-# them.
+# THE BEHAVIOUR PINNED: when an owner-only ACL update fails on a
+# real Windows machine, securing paths continues only if a fresh ACL
+# read proves the file or directory is already owner-only. That safe
+# case keeps a loud warning naming the path. Broad or unreadable ACLs
+# still fail closed before the path is accepted. A working setter
+# applies the lock without a warning, and the POSIX branches retain
+# their existing chmod failure behaviour.
 #
 # THE SEAM: the Windows branch is driven the way t/1012 drives it -
 # the Platform helpers PathRegistry imported are replaced
@@ -56,7 +53,7 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use Test::More;
 
-plan tests => 15;
+plan tests => 20;
 
 require Developer::Dashboard::PathRegistry;
 
@@ -114,7 +111,8 @@ sub _slurp {
     {
         local $SIG{__WARN__} = sub { push @warnings, $_[0] };
         local *Developer::Dashboard::PathRegistry::is_real_windows = sub { return 1 };
-        local *Developer::Dashboard::PathRegistry::windows_acl_is_owner_only = sub { return 0 };
+        my $acl_reads = 0;
+        local *Developer::Dashboard::PathRegistry::windows_acl_is_owner_only = sub { return ++$acl_reads == 1 ? 0 : 1 };
         local *Developer::Dashboard::PathRegistry::windows_acl_set_owner_only = sub {
             $setter_calls++;
             _die_like_the_reports( $_[0] );
@@ -125,7 +123,7 @@ sub _slurp {
     is( $returned, $file, 'file degrade: securing returns the file, so the write that secured it completes' );
     ok( $setter_calls >= 1, 'file degrade: the Windows lock was really attempted (the branch was driven)' );
     my $warning_text = join( "\n", @warnings );
-    like( $warning_text, qr/could not be locked/i, 'file degrade: the warning names that the file could not be locked' );
+    like( $warning_text, qr/owner-only access was verified/i, 'file degrade: the warning records the verified safe ACL after setter failure' );
     like( $warning_text, qr/\Q$file\E/, 'file degrade: the warning names the file that could not be locked' );
 }
 
@@ -143,7 +141,8 @@ sub _slurp {
     {
         local $SIG{__WARN__} = sub { push @warnings, $_[0] };
         local *Developer::Dashboard::PathRegistry::is_real_windows = sub { return 1 };
-        local *Developer::Dashboard::PathRegistry::windows_acl_is_owner_only = sub { return 0 };
+        my $acl_reads = 0;
+        local *Developer::Dashboard::PathRegistry::windows_acl_is_owner_only = sub { return ++$acl_reads == 1 ? 0 : 1 };
         local *Developer::Dashboard::PathRegistry::windows_acl_set_owner_only = sub {
             _die_like_the_reports( $_[0] );
         };
@@ -153,7 +152,7 @@ sub _slurp {
     is( $returned, $dest, 'state-write degrade: the write returns its destination' );
     is( _slurp($dest), "{\"state\":1}\n", 'state-write degrade: the destination lands with its content intact' );
     my $warning_text = join( "\n", @warnings );
-    like( $warning_text, qr/could not be locked/i, 'state-write degrade: the warning names that the file could not be locked' );
+    like( $warning_text, qr/owner-only access was verified/i, 'state-write degrade: the warning records the verified safe ACL' );
 }
 
 # The doctor path: secure_path_permissions takes the raw mechanisms
@@ -168,7 +167,8 @@ sub _slurp {
     {
         local $SIG{__WARN__} = sub { push @warnings, $_[0] };
         local *Developer::Dashboard::PathRegistry::is_real_windows = sub { return 1 };
-        local *Developer::Dashboard::PathRegistry::windows_acl_is_owner_only = sub { return 0 };
+        my $acl_reads = 0;
+        local *Developer::Dashboard::PathRegistry::windows_acl_is_owner_only = sub { return ++$acl_reads % 2 ? 0 : 1 };
         local *Developer::Dashboard::PathRegistry::windows_acl_set_owner_only = sub {
             _die_like_the_reports( $_[0] );
         };
@@ -178,7 +178,40 @@ sub _slurp {
     ok( $file_lived, 'doctor degrade: securing a file through the doctor path lives when the lock call fails' );
     ok( $dir_lived, 'doctor degrade: securing a directory through the doctor path lives when the lock call fails' );
     my $warning_text = join( "\n", @warnings );
-    like( $warning_text, qr/could not be locked/i, 'doctor degrade: the warning names that a path could not be locked' );
+    like( $warning_text, qr/owner-only access was verified/i, 'doctor degrade: each warning records a verified safe ACL' );
+}
+
+# A setter failure with a still-broad or unreadable ACL must remain
+# fatal, including before a secret-bearing file is accepted for use.
+{
+    my $home = tempdir( CLEANUP => 1 );
+    my ( $reg, $root, $leaf ) = _registry_with_leaf($home);
+    my $file = _write_file( File::Spec->catfile( $leaf, 'unsafe.json' ), "secret\n" );
+    my @warnings;
+    my $acl_reads = 0;
+    my $error;
+    {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        local *Developer::Dashboard::PathRegistry::is_real_windows = sub { return 1 };
+        local *Developer::Dashboard::PathRegistry::windows_acl_is_owner_only = sub { ++$acl_reads; return 0 };
+        local *Developer::Dashboard::PathRegistry::windows_acl_set_owner_only = sub { _die_like_the_reports( $_[0] ) };
+        eval { $reg->secure_file_permissions($file); 1 };
+        $error = $@;
+    }
+    like( $error, qr/icacls exited 13312/, 'unsafe ACL: failed owner-only update remains fatal' );
+    is( $acl_reads, 2, 'unsafe ACL: permissions are checked again after setter failure' );
+    is( scalar @warnings, 0, 'unsafe ACL: no warning claims success for an unverified DACL' );
+
+    my $dir_acl_reads = 0;
+    {
+        local *Developer::Dashboard::PathRegistry::is_real_windows = sub { return 1 };
+        local *Developer::Dashboard::PathRegistry::windows_acl_is_owner_only = sub { ++$dir_acl_reads; return 0 };
+        local *Developer::Dashboard::PathRegistry::windows_acl_set_owner_only = sub { _die_like_the_reports( $_[0] ) };
+        eval { $reg->secure_dir_permissions($leaf); 1 };
+        $error = $@;
+    }
+    like( $error, qr/icacls exited 13312/, 'unsafe directory ACL: failed owner-only update remains fatal' );
+    is( $dir_acl_reads, 2, 'unsafe directory ACL: permissions are checked again before children can be created' );
 }
 
 # The control: where the lock CAN be set, the file path applies it
@@ -219,24 +252,19 @@ Windows owner-only ACL lock failure (Task 3).
 
 =head1 PURPOSE
 
-Pin that when owner-only locking fails on a real Windows machine
-(the icacls 13312 shape in the CPAN Testers reports for 6.38),
-securing a FILE completes with the loud could-not-be-locked warning
-the directory path already gives under R566, on every securing
-path: secure_file_permissions, atomic_write_secure and the doctor's
-secure_path_permissions (both its file and directory branches).
-Where the lock can be set, it is applied as today with no warning.
+Pin that a failed owner-only ACL update is tolerated only when a
+fresh ACL read confirms the path is already owner-only. Secure file,
+atomic write and doctor paths retain a visible warning for that safe
+case; a broad or unverifiable DACL remains fatal. A successful lock
+still applies normally without a warning.
 
 =head1 WHY IT EXISTS
 
-The 6.38 CPAN reports show d2 init exiting 255 on a real Windows
-machine: the directory securing degrades to a warning (R566), but
-the file securing never got the wrapper, so the setter's
-fail-closed death propagates - visible bare on the state file in
-the reports, and fatal to init's config write, which secures its
-temp file before the rename, so the config is never created. The
-R566 ruling's intent (one un-lockable path must not kill init) is
-only half carried; this file pins the other half.
+The 6.38 CPAN reports show icacls failing while init secures runtime
+paths. A warning alone cannot establish that a file holding secrets
+is safe. This test preserves startup only when the resulting ACL is
+independently verified as owner-only, and pins a fatal result when
+the ACL remains broad or cannot be verified.
 
 =head1 WHEN TO USE
 
@@ -252,9 +280,9 @@ doctor's repair path changes how it secures paths.
 The file drives the Windows branch through the same seam t/1012
 uses: the Platform helpers PathRegistry imported are replaced, the
 setter dies with the reports' own death text, and each securing
-path is exercised for whether it lives, returns its path, lands
-its content and warns. A control block pins that a working lock is
-still applied silently.
+path is exercised with a post-failure ACL check. It pins both the
+verified-owner-only warning case and the fatal unverified case. A
+control block pins that a working lock is still applied silently.
 
 =head1 WHAT USES IT
 
@@ -275,15 +303,13 @@ Example 2:
 
   prove -Ilib t/1012-test-mode-acl-gate.t t/1041-init-acl-file-degrade.t
 
-Run the ACL gate and the file degrade together: the setter stays
-fail-closed for direct callers while the securing paths degrade.
+Run the ACL gate and file-security contract together: direct setter
+failures and unverified DACLs stay fail-closed.
 
 =head1 EXPECTED STATE
 
-RED at the branch base (26abfd60): the file, state-write and doctor
-blocks die with the setter's death, because no file-securing path
-degrades yet; the control block passes. GREEN once the degrade
-covers the file-securing paths the way R566 covered the directory
-path. Update this section when the expected state changes.
+GREEN on the tested branch: verified owner-only ACLs remain usable
+with a warning after setter failure, unverified ACLs fail closed,
+and a successful setter remains warning-free.
 
 =cut

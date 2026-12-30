@@ -315,10 +315,46 @@ The Unix bootstrap accepts an existing host Perl from `5.40.5`
 distribution's own `5.40.0` floor, which is a floor and never a pin. The
 isolated perlbrew fallback is Linux only: on Alpine, Debian, Ubuntu, or
 Fedora, a host Perl below that minimum makes it install
-`perlbrew --notest install` of that Perl, with no threads flag, so whether
-the WebSocket streams start under it depends on how that Perl was built -
-streams need interpreter threads, and a Perl without them serves pages
-with no streams. When the all-collectors stream is available, each tab gets
+`perlbrew --notest install` of that Perl, with no threads flag. The product
+WebSocket service runs in a dedicated companion process and works without
+interpreter threads; plain GoRoutine `go` callbacks still require an
+ithreads Perl. Check `perl -V:useithreads` rather than assuming how a Perl
+was built. The WebSocket runtime calls GoRoutine's stdin-EOF helper by its
+fully qualified name, so loading either WebSocket module does not depend on
+that helper being exported. The companion receives an allowlisted runtime
+environment for layered path setup and the same checker filter as the parent,
+plus a separate full parent environment snapshot for command launches. Skill
+and runtime layers update this command snapshot without losing unchanged
+values. POSIX companions run in a separate process group so terminal-directed
+SIGINT does not signal both the web parent and companion. If shutdown does not
+complete after the control pipe closes, the owner keeps the child pid and
+permits a later stop retry instead of killing a process that may still own
+command producers. Companion shutdown uses the earlier of its two-second wait
+limit and any inherited shared stop deadline. If the child has exited but readiness-file cleanup fails,
+the saved exit result lets a later stop retry cleanup without waiting on the
+same pid again. A serving-loop exception triggers explicit producer, client,
+listener, and registry cleanup before a replacement generation starts;
+cleanup failures stop the supervisor. A Windows registry replacement race
+keeps the last complete producer snapshot for the next read. A companion
+startup failure that permits degraded serving leaves plain HTTP pages
+available, with live streams unavailable. A WebSocket bind failure aborts
+background startup, stops the web child, and raises an error.
+Windows challenge-file ACL verification retries an account-name mismatch with
+the canonical identity from bounded `whoami` and keeps the fail-closed result
+if the identities still do not match. The owner-only challenge ACL uses
+Windows PowerShell ACL APIs in one bounded invocation to remove inherited and
+explicit entries before granting the current user full control. Path and
+identity travel as encoded data, not PowerShell source. Unflagged native paths
+and account components are decoded separately with the active Windows ANSI
+code page before UTF-8 encoding; redirected `icacls` and `whoami` output uses
+the OEM code page only when Encode supports that page. Already-decoded Unicode
+is preserved. The bounded Windows PowerShell 5.1 child receives its system
+module directory and safe optional program-wide and user directories, excluding
+inherited PowerShell 7 paths and unsafe optional roots.
+If a Windows ACL update reports failure, a fresh ACL read must
+still prove the path is owner-only before startup can continue; broad or
+unreadable ACLs fail closed so runtime secrets are not used with inherited
+access. When the all-collectors stream is available, each tab gets
 its own status snapshot and later collector changes reach every open tab on
 the next tick. A temporary empty builder result does not wipe tabs; a valid
 empty projection from deleted collectors or collectors hidden with
@@ -1181,6 +1217,10 @@ Printing a rendered page uses a print-only style: the product background becomes
 
 Security-sensitive changes require an OWASP ASVS review and a cross-check against the OWASP Top 10, alongside repository security checks. The repository checklist still lists the fourteen ASVS 4.0 chapters; OWASP ASVS 5.0.0 has seventeen, and the remap of the checklist and its evidence to those chapters is still owed, so full ASVS 5.0 coverage is not claimed.
 
+On Windows, owner-only ACL setup decodes native paths and account identity components separately with the active ANSI code page and decodes redirected `icacls` and `whoami` output with the active OEM code page after confirming Encode supports that page. Already-decoded Unicode is preserved. The bounded Windows PowerShell 5.1 child receives its system module directory and safe optional program-wide and user directories, excluding inherited PowerShell 7 paths and unsafe optional roots. Broad or unreadable ACLs remain fatal; startup can continue after a setter failure only when a fresh ACL read confirms owner-only access. Cross-platform ACL fixtures provide code-page stubs so their fakes do not load Windows-only APIs.
+
+WebSocket companion shutdown uses the earlier of its two-second wait limit and the absolute shared stop deadline when one is active. A companion that does not exit remains owned for a later stop retry.
+
 The CPAN audit gate checks Perl source in `app.psgi`, `bin`, `lib` and `share`. Its disposition guards ignore POD, text after `__END__` or `__DATA__`, comments and JavaScript, while retaining the executable Dancer2, XSendfile and File::Temp activation forms. Source symlinks and scan errors stop the gate explicitly rather than being followed or ignored.
 
 # TESTING BOUNDARIES
@@ -1203,7 +1243,7 @@ The deep topics live in their own guides:
 
 - [Developer::Dashboard::Guide::Pages](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3APages) - creating and working with saved pages
 - [Developer::Dashboard::Guide::Collectors](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3ACollectors) - working with collectors
-- [Developer::Dashboard::Guide::WebSocket](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3AWebSocket) - live streams over WebSocket; browser sources are checked against the actual public serving port, including SSL front-proxy and overridden `--port` runs, explicit ASCII Host ports must match the WebSocket listener, outer optional Host whitespace is trimmed, and duplicate authority headers are refused
+- [Developer::Dashboard::Guide::WebSocket](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3AWebSocket) - live streams over WebSocket; browser sources are checked against the actual public serving port, including SSL front-proxy and overridden `--port` runs; invalid explicit serving ports remain unknown and fail the origin check; explicit ASCII Host ports must match the WebSocket listener, outer optional Host whitespace is trimmed, and duplicate authority headers are refused
 - [Developer::Dashboard::Guide::Docker](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3ADocker) - Docker Compose workflows
 - [Developer::Dashboard::Guide::Prompt](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3APrompt) - prompt integration
 - [Developer::Dashboard::Guide::Access](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3AAccess) - browser access model and API keys

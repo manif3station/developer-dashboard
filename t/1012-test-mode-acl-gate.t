@@ -54,13 +54,14 @@ use FindBin qw($Bin);
 use lib "$Bin/../lib";
 
 use Capture::Tiny qw(capture);
+use Cwd qw(getcwd);
 use Developer::Dashboard::Platform ();
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use Test::More;
 
-plan tests => 30;
+plan tests => 31;
 
 # The simulated ACL-incapable environment is in force for the whole
 # file, the way a test file on such a machine would set the switch
@@ -100,6 +101,8 @@ sub _genuinely_acl_capable_windows {
 sub _run_init {
     my ( $home, $test_mode ) = @_;
     my $d2 = File::Spec->catfile( $Bin, '..', 'bin', 'd2' );
+    my $original_cwd = getcwd();
+    chdir $home or die "Unable to chdir to isolated init home $home: $!";
     my ( $stdout, $stderr, $exit ) = capture {
         local $ENV{HOME}                = $home;
         local $ENV{DD_TEST_WINDOWS_ACL} = '0';
@@ -112,6 +115,7 @@ sub _run_init {
         }
         return $? >> 8;
     };
+    chdir $original_cwd or die "Unable to restore working directory $original_cwd: $!";
     return $exit;
 }
 
@@ -136,6 +140,8 @@ sub _run_init {
   SKIP: {
         skip 'this Windows host can genuinely set owner-only ACLs, so the fail-closed death does not occur here', 2
           if _genuinely_acl_capable_windows();
+        local $ENV{SystemRoot} = 'C:\\Windows';
+        local $ENV{USERNAME} = 'issue595-test-user';
         local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;  # 781
         my $lived = eval { _secure_dir_like_init($dir); 1 };
         my $err   = $@;
@@ -178,13 +184,12 @@ sub _run_init {
         'test-mode: d2 init creates the config without DD_TEST_MODE' );
 }
 
-# R566 (Michael's ruling, 4 Dec 2026): the degrade. Outside test mode,
-# when the lock call itself fails - the icacls 13312 shape from the
-# CPAN machines - securing a runtime directory (the PathRegistry call
-# init makes for every directory it creates) no longer dies: init
-# carries on, and a loud warning names the folder that could not be
-# locked. The setter itself still dies when called directly (half (b)
-# above stands unchanged); the degrade sits in the securing path.
+# R566's runtime-path fallback is fail-closed. Outside test mode, when
+# the lock call fails, PathRegistry permits continuation only after a
+# fresh ACL read proves the path is already owner-only. A broad or
+# unavailable ACL remains fatal. The setter itself always dies when
+# called directly; this pin checks the securing path's post-failure
+# verification for both runtime and state directories.
 # The Windows branch is driven by replacing the Platform helpers
 # PathRegistry imported, the same simulation limit the rest of this
 # file works under: is_real_windows is true, the DACL never reads
@@ -202,7 +207,7 @@ sub _run_init {
     $reg->secure_dir_permissions($leaf);
 
     my @warnings;
-    my ( $lived, $returned );
+    my ( $lived, $returned, $error );
     {
         local $SIG{__WARN__} = sub { push @warnings, $_[0] };
         local *Developer::Dashboard::PathRegistry::is_real_windows = sub { return 1 };
@@ -212,12 +217,14 @@ sub _run_init {
             die "Unable to set owner-only ACL on $path: icacls exited 13312: Access is denied\n";
         };
         $lived = eval { $returned = $reg->secure_dir_permissions($leaf); 1 };
+        $error = $@;
     }
-    ok( $lived, 'degrade: securing a runtime dir lives when the lock call fails (icacls 13312 shape)' );
-    is( $returned, $leaf, 'degrade: securing returns the directory, so the rest of init completes' );
+    ok( !$lived, 'an unverified runtime-dir ACL remains fatal when the owner-only setter fails' );
+    is( $returned, undef, 'an unverified runtime directory is not returned as secured' );
+    like( $error, qr/Unable to set owner-only ACL.*Access is denied/s,
+        'the runtime-dir failure keeps the original ACL setter diagnostic' );
     my $warning_text = join( "\n", @warnings );
-    like( $warning_text, qr/could not be locked/i, 'degrade: the warning names that the folder could not be locked' );
-    like( $warning_text, qr/\Q$root\E/, 'degrade: the warning names the folder that could not be locked' );
+    is( $warning_text, q{}, 'an unverified runtime-dir ACL is not downgraded to a warning' );
 }
 
 # The degrade control: where the lock CAN be set, it is applied as
@@ -265,15 +272,15 @@ sub _run_init {
 # Same simulation as the degrade blocks above: the Platform helpers
 # PathRegistry imported are replaced, the setter dies with the CPAN
 # death, and the state root is a fresh path under the temp home, so
-# the first call takes the create branch; the second call re-opens
-# the mode so the existing-directory branch is entered as well.
+# the first call takes the create branch; a fresh registry on the second
+# call enters the existing-directory branch even when the first call died.
 {
     my $home = tempdir( CLEANUP => 1 );
     my $reg  = Developer::Dashboard::PathRegistry->new( home => $home );
     my $root = File::Spec->catdir( $home, 'dashboard-state-root' );
 
     my @warnings;
-    my ( $lived, $returned, $lived_again );
+    my ( $lived, $returned, $lived_again, $error, $error_again );
     {
         local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $root;
         local $SIG{__WARN__} = sub { push @warnings, $_[0] };
@@ -284,17 +291,21 @@ sub _run_init {
             die "Unable to set owner-only ACL on $path: icacls exited 13312: Access is denied\n";
         };
         $lived = eval { $returned = $reg->state_base_root; 1 };
-        if ($lived) {
-            chmod 0755, $root;
-            $lived_again = eval { $reg->state_base_root; 1 };
-        }
+        $error = $@;
+        chmod 0755, $root if -d $root;
+        my $existing_reg = Developer::Dashboard::PathRegistry->new( home => $home );
+        $lived_again = eval { $existing_reg->state_base_root; 1 };
+        $error_again = $@;
     }
-    ok( $lived, 'state-dir degrade: securing the state dir lives when the lock call fails (icacls 13312 shape)' );
-    is( $returned, $root, 'state-dir degrade: the state root is returned, so init completes' );
+    ok( !$lived, 'an unverified state-dir ACL remains fatal when the owner-only setter fails' );
+    is( $returned, undef, 'an unverified state directory is not returned as secured' );
+    like( $error, qr/Unable to set owner-only ACL.*Access is denied/s,
+        'the state-dir failure keeps the original ACL setter diagnostic' );
+    like( $error_again, qr/Unable to set owner-only ACL.*Access is denied/s,
+        'the existing state-dir failure keeps the ACL setter diagnostic too' );
     my $warning_text = join( "\n", @warnings );
-    like( $warning_text, qr/could not be locked/i, 'state-dir degrade: the warning names that the folder could not be locked' );
-    like( $warning_text, qr/\Q$root\E/, 'state-dir degrade: the warning names the state dir that could not be locked' );
-    ok( $lived_again, 'state-dir degrade: an existing state dir also lives when the lock call fails' );
+    is( $warning_text, q{}, 'an unverified state-dir ACL is not downgraded to a warning' );
+    ok( !$lived_again, 'an existing state dir also fails closed when its ACL remains unverified' );
 }
 
 # The state-dir degrade control: where the lock CAN be set, the
@@ -378,11 +389,10 @@ directory succeeds in the same incapable environment.
 block (ok true, with a reason that names test mode), so
 probe-guarded tests run instead of skipping (R403).
 
-=item * R566 degrade: outside test mode, when the lock call fails
-(the icacls 13312 shape), securing a runtime directory carries on
-and warns loudly that the folder could not be locked, instead of
-dying; when the lock can be set it is applied as today, with no
-warning.
+=item * R566 runtime-path ACL fallback: after a setter failure,
+continuation is allowed only if a fresh check proves the path is
+already owner-only. A broad or unreadable ACL remains fatal; a
+successful setter applies the lock without warning.
 
 =back
 

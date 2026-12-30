@@ -31,6 +31,7 @@ our @EXPORT = qw(
     wait_process
     write_stdin
     close_stdin
+    stdin_eof
     terminate_process
 );
 
@@ -91,7 +92,9 @@ sub _keep_spawn_handle {
 # option (it has no environment-block builder), so the overrides are merged
 # into the parent environment for the duration of the spawn, because a
 # CreateProcess child inherits a copy of its parent environment at creation
-# time. Input: argument array reference and options hash reference.
+# time. clear_env instead uses a temporary environment containing only
+# SystemRoot, WINDIR and explicitly supplied child overrides.
+# Input: argument array reference and options hash reference.
 # Output: child process id integer.
 sub _spawn_wrapper ($$) {
     my ( $argv, $options ) = @_;
@@ -103,6 +106,31 @@ sub _spawn_wrapper ($$) {
         die "GoRoutine spawn options 'stdin' and 'stdin_pipe' are alternatives; give only one\n";
     }
     if (   $^O eq 'MSWin32'
+        && ref($options) eq 'HASH'
+        && $options->{clear_env} )
+    {
+        die "GoRoutine process option 'clear_env' must be a scalar\n"
+          if ref $options->{clear_env};
+        my $overrides = $options->{env};
+        die "GoRoutine process option 'env' must be a hash reference\n"
+          if defined $overrides && ref($overrides) ne 'HASH';
+        my %child_env = map { $_ => $ENV{$_} }
+          grep { defined $ENV{$_} } qw(SystemRoot WINDIR);
+        if ( ref($overrides) eq 'HASH' ) {
+            for my $key ( keys %{$overrides} ) {
+                die "GoRoutine child environment keys must be non-empty and contain no '=' or NUL\n"
+                  if $key eq '' || $key =~ /=/ || $key =~ /\0/;
+                die "GoRoutine child environment values must be defined scalars\n"
+                  if !defined $overrides->{$key} || ref $overrides->{$key};
+                die "GoRoutine child environment values must not contain NUL\n"
+                  if $overrides->{$key} =~ /\0/;
+                $child_env{$key} = $overrides->{$key};
+            }
+        }
+        local %ENV = %child_env;
+        $pid = $_XS_SPAWN->( $argv, $options );
+    }
+    elsif (   $^O eq 'MSWin32'
         && ref($options) eq 'HASH'
         && ref( $options->{env} ) eq 'HASH'
         && %{ $options->{env} } )
@@ -3150,23 +3178,25 @@ process id alone.
 Takes: an array reference of literal argument strings, run without a
 shell, and an options hash reference. The options are C<cwd> (the
 child's working directory), C<env> (a hash reference of environment
-overrides), C<stdin>, C<stdout> and C<stderr> (stream redirection),
-C<stdin_pipe> (a true value gives the child a pipe for its stdin
-instead of a C<stdin> path; the two are alternatives and giving
-both is an error), and C<process_group> (a true value puts the
-child in its own process group).
+overrides), C<clear_env> (a true value starts the child with an empty
+environment before applying C<env>), C<stdin>, C<stdout> and C<stderr>
+(stream redirection), C<stdin_pipe> (a true value gives the child a
+pipe for its stdin instead of a C<stdin> path; the two are alternatives
+and giving both is an error), and C<process_group> (a true value puts
+the child in its own process group).
 
 With C<stdin_pipe>, the parent keeps the pipe's write end, held
 against the child's process id: L</write_stdin> writes to it and
 L</close_stdin> closes it to deliver end of input. The write end
-is never inherited by any child.
+is never inherited by any child. C<clear_env> prevents inherited
+parent environment values from crossing the process boundary; explicitly
+listed C<env> entries are still passed. Windows retains only its process
+bootstrap keys C<SystemRoot> and C<WINDIR> before applying those entries.
 
 Returns: the child's positive process id.
 
-Throws: on Windows the environment overrides are validated before
-the child starts, because the native layer merges them into the
-parent environment for the duration of the spawn: C<GoRoutine child
-environment keys must be non-empty and contain no '=' or NUL>,
+Throws: environment overrides are validated before the child starts:
+C<GoRoutine child environment keys must be non-empty and contain no '=' or NUL>,
 C<GoRoutine child environment values must be defined scalars>, and
 C<GoRoutine child environment values must not contain NUL>. Invalid
 identifiers and operating system errors from the native layer are
@@ -3271,6 +3301,24 @@ written.
 Takes: a process id. Returns: 1 when this call closed an open
 pipe, and 0 when the pid had no open stdin pipe. Throws: nothing;
 calling it twice is safe.
+
+=head2 stdin_eof
+
+Exported. Checks whether the current process's stdin control pipe has reached
+end of input. The WebSocket companion polls this after it has consumed its
+startup frame so parent shutdown and parent crash both release the companion
+without a TCP control listener.
+
+Takes: no arguments. Returns: 1 when the parent has closed the pipe and no
+unexpected bytes remain, and 0 while the pipe remains open. Throws when stdin
+cannot be inspected or when data arrives after the startup frame; unexpected
+data is a protocol error and is never reported as ordinary EOF.
+
+Example:
+
+  while (!Developer::Dashboard::GoRoutine::stdin_eof()) {
+      sleep 0.01;
+  }
 
 =head2 reap_child
 

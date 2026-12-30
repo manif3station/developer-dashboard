@@ -20,6 +20,7 @@ use Developer::Dashboard::TimeUtils qw(_now_iso8601);
 use Developer::Dashboard::InternalCLI ();
 use Developer::Dashboard::JSON qw(json_decode json_decode_stored json_decode_stored_state json_encode_stored);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
+use Developer::Dashboard::Web::Source qw(valid_port);
 use Developer::Dashboard::ProcessSupervision qw(
     _current_perl_command
     _perl_library_args
@@ -347,16 +348,14 @@ sub start_web {
 # Starts the item 80 WebSocket server (Developer::Dashboard::WebSocket)
 # alongside the foreground web service, so the websocket lifecycle
 # follows the web: it starts with the web, on the web settings'
-# websocket port, and its listener is released when the web stops. The
-# actual public serving port is passed explicitly so an overridden --port
-# and an SSL front-proxy use the same value for handshake source checks.
+# websocket port, and its listener is released when the web stops.
 # A companion that cannot start is reported as a warning for a
 # plain web serve. Under an SSL serve, every companion start
 # failure is fatal: the web must not be recorded as running when
 # its required wss endpoint is unavailable. A retained companion
 # is asked to start again so its own lifecycle check can detect a
 # retired serving loop and restart that generation.
-# Input: actual public serving port selected by start_web.
+# Input: actual public HTTP or HTTPS serving port.
 # Output: true when the companion is running, false when it is not.
 sub _start_websocket_companion {
     my ( $self, $serving_port ) = @_;
@@ -365,11 +364,16 @@ sub _start_websocket_companion {
         my $server = $self->{websocket_server};
         if ( !$server ) {
             require Developer::Dashboard::WebSocket;
-            $server = Developer::Dashboard::WebSocket->new(
-                paths        => $self->{paths},
-                serving_port => $serving_port,
-                ssl          => $ssl,
+            my %websocket_args = (
+                paths => $self->{paths},
+                ssl   => $ssl,
             );
+            my $public_port = defined $serving_port
+              ? valid_port($serving_port)
+              : valid_port( $ENV{DEVELOPER_DASHBOARD_WEB_PORT} );
+            $websocket_args{serving_port} = $public_port
+              if defined $serving_port || defined $public_port;
+            $server = Developer::Dashboard::WebSocket->new(%websocket_args);
             # Issue 343, arm one: register this process's
             # companion teardown as the web server's close hook,
             # so a signal-driven close of the serve - whose
@@ -541,7 +545,7 @@ sub _companion_bind_failure_for {
 # releasing its listener. A no-op when this process holds none (the
 # usual case for a control process stopping a background web child:
 # the companion lives and dies inside the web process itself).
-# Input: none.
+# Input: none; forwards the current absolute stop deadline when set.
 # Output: true value, or dies naming what the companion's
 # own stop was not proven to have stopped. Issue 479: the
 # object leaves this process only on a clean stop. Deleting
@@ -556,7 +560,7 @@ sub _stop_websocket_companion {
     my ($self) = @_;
     my $server = $self->{websocket_server};
     return 1 if !$server;
-    $server->stop;
+    $server->stop($Developer::Dashboard::ProcessSupervision::STOP_DEADLINE);
     delete $self->{websocket_server};
     return 1;
 }

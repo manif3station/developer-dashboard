@@ -3542,10 +3542,11 @@ sub _find_running_loop {
         # never equal $title (a non-empty string), so skipping it here costs
         # nothing correct and removes the pathological cost entirely. Only a
         # genuinely UNREADABLE cmdline (undef - the process vanished between
-        # readdir and this read) still falls through to the ps fallback below,
-        # which is the race _read_process_title's own fallback exists for.
+        # readdir and this read) cannot identify a live process either. Skip it
+        # here instead of calling _read_process_title: that fallback starts ps,
+        # which can spend seconds searching PATH for a PID that no longer exists.
         my $cmdline = $self->_read_proc_file("$PROCFS_ROOT/$pid/cmdline");
-        next if defined $cmdline && $cmdline eq '';
+        next if !defined $cmdline || $cmdline eq '';
 
         my $running = $self->_read_process_title($pid);
         next if !defined $running || $running eq '';

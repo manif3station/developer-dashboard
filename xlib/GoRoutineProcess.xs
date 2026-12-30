@@ -207,6 +207,13 @@ close_stdin(pid)
     RETVAL
 
 int
+stdin_eof()
+  CODE:
+    RETVAL = dd_stdin_eof(aTHX);
+  OUTPUT:
+    RETVAL
+
+int
 close_job(pid)
     UV pid
   CODE:

@@ -69,6 +69,8 @@ use Config;
 use Errno qw(EAGAIN);
 use File::Spec;
 use File::Temp qw(tempdir tempfile);
+use Encode qw(decode);
+use MIME::Base64 qw(decode_base64);
 use FindBin qw($Bin);
 # R202 (proof #222): IO::Select must load at the top of the file.
 # _m7_wait_readable calls IO::Select->new, and test 172 (block 3f)
@@ -88,6 +90,11 @@ use Developer::Dashboard::GoRoutine ();
 require_ok('Developer::Dashboard::Platform');
 
 my $IS_WINDOWS = $^O eq 'MSWin32';
+if ( !$IS_WINDOWS ) {
+    no warnings 'redefine';
+    *Developer::Dashboard::Platform::_windows_native_encoding = sub { return 'UTF-8' };
+    *Developer::Dashboard::Platform::_windows_oem_encoding = sub { return 'UTF-8' };
+}
 my $REPO_ROOT  = File::Spec->catdir( $Bin, '..' );
 
 # _child_perl5lib($repo_root): the PERL5LIB a spawned child perl
@@ -338,6 +345,7 @@ sub _m7_acl_spawns {
 # real whoami runs.
 {
     my $dir = tempdir( CLEANUP => 1 );
+    local $ENV{SystemRoot} = 'C:\\Windows';
     {
         local $ENV{USERNAME}   = 'jsmith';
         local $ENV{USERDOMAIN} = 'ACME';
@@ -365,7 +373,8 @@ sub _m7_acl_spawns {
         local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), 'ACME\jsmith',
             'current user: whoami fallback when USERNAME is empty' );
-        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+        is_deeply( _m7_acl_spawns($acl_testimony),
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'whoami.exe' ) ] ],
             'current user: the whoami fake process itself testified (whoami fallback when USERNAME is empty)' );
     }
     {
@@ -376,7 +385,8 @@ sub _m7_acl_spawns {
         local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), 'ACME\jsmith',
             'current user: whoami fallback when USERNAME is unset' );
-        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+        is_deeply( _m7_acl_spawns($acl_testimony),
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'whoami.exe' ) ] ],
             'current user: the whoami fake process itself testified (whoami fallback when USERNAME is unset)' );
     }
     {
@@ -387,7 +397,8 @@ sub _m7_acl_spawns {
         local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), undef,
             'current user: undef when whoami fails' );
-        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+        is_deeply( _m7_acl_spawns($acl_testimony),
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'whoami.exe' ) ] ],
             'current user: the whoami fake process itself testified (undef when whoami fails)' );
     }
     {
@@ -398,7 +409,8 @@ sub _m7_acl_spawns {
         local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), undef,
             'current user: undef when whoami prints nothing' );
-        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+        is_deeply( _m7_acl_spawns($acl_testimony),
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'whoami.exe' ) ] ],
             'current user: the whoami fake process itself testified (undef when whoami prints nothing)' );
     }
     {
@@ -409,7 +421,8 @@ sub _m7_acl_spawns {
         local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), undef,
             'current user: undef when whoami prints only whitespace' );
-        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+        is_deeply( _m7_acl_spawns($acl_testimony),
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'whoami.exe' ) ] ],
             'current user: the whoami fake process itself testified (undef when whoami prints only whitespace)' );
     }
 }
@@ -419,6 +432,7 @@ sub _m7_acl_spawns {
 # line, a non-ACE trailer line, and an inherited ACE.
 {
     my $dir  = tempdir( CLEANUP => 1 );
+    local $ENV{SystemRoot} = 'C:\\Windows';
     my $path = File::Spec->catfile( $dir, 'file.txt' );
     open my $fh, '>', $path or die "Unable to write $path: $!";
     print $fh "x" or die "Unable to write $path: $!";
@@ -441,7 +455,8 @@ sub _m7_acl_spawns {
         ],
         'icacls aces: parses the path-prefixed, plain and inherited lines, skips the rest'
     );
-    is_deeply( _m7_acl_spawns($acl_testimony), [ [ 'icacls', $path ] ],
+    is_deeply( _m7_acl_spawns($acl_testimony),
+        [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $path ] ],
         'icacls aces: the icacls fake process itself testified its argv' );
     {
         my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( '', 1 );
@@ -449,7 +464,8 @@ sub _m7_acl_spawns {
         local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_icacls_aces($path), undef,
             'icacls aces: undef when icacls fails' );
-        is_deeply( _m7_acl_spawns($acl_testimony), [ [ 'icacls', $path ] ],
+        is_deeply( _m7_acl_spawns($acl_testimony),
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $path ] ],
             'icacls aces: the failing fake process itself testified' );
     }
 }
@@ -483,7 +499,15 @@ sub _m7_acl_spawns {
 # with a real icacls argv fake. The __ANON__ capture closure at line 289
 # runs through _capture on every call below.
 {
+    no warnings 'redefine';
+    my $native_encoding = \&Developer::Dashboard::Platform::_windows_native_encoding;
+    my $oem_encoding = \&Developer::Dashboard::Platform::_windows_oem_encoding;
+    local *Developer::Dashboard::Platform::_windows_native_encoding = $IS_WINDOWS
+      ? $native_encoding : sub { return 'UTF-8' };
+    local *Developer::Dashboard::Platform::_windows_oem_encoding = $IS_WINDOWS
+      ? $oem_encoding : sub { return 'UTF-8' };
     my $dir = tempdir( CLEANUP => 1 );
+    local $ENV{SystemRoot} = 'C:\\Windows';
     my ( $stub_ok, $seen, $set_testimony ) = _m7_acl_fake( "Successfully processed 1 files\n", 0 );
     {
         local $ENV{USERNAME}   = 'jsmith';
@@ -495,17 +519,25 @@ sub _m7_acl_spawns {
         close $fh or die "Unable to write $file: $!";
         is( Developer::Dashboard::Platform::windows_acl_set_owner_only($file), $file,
             'acl set owner only: file returns its path' );
-        is( $seen->[-1][4], 'ACME\jsmith:F', 'acl set owner only: file grant has no inherit flags' );
+        is( $seen->[-1][0], File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' ),
+            'acl set owner only: file uses the absolute PowerShell executable' );
+        my $file_acl_script = decode( 'UTF-16LE', decode_base64( $seen->[-1][5] ) );
+        like( $file_acl_script, qr/InheritanceFlags\]::None/,
+            'acl set owner only: file grant has no inherit flags' );
         my $subdir = File::Spec->catdir( $dir, 'sub' );
         mkdir $subdir or die "Unable to mkdir $subdir: $!";
         is( Developer::Dashboard::Platform::windows_acl_set_owner_only($subdir), $subdir,
             'acl set owner only: directory returns its path' );
-        is( $seen->[-1][4], 'ACME\jsmith:(OI)(CI)F', 'acl set owner only: directory grant carries OI and CI' );
+        my $dir_acl_script = decode( 'UTF-16LE', decode_base64( $seen->[-1][5] ) );
+        like( $dir_acl_script, qr/InheritanceFlags\]::ContainerInherit.*InheritanceFlags\]::ObjectInherit/s,
+            'acl set owner only: directory grant carries container and object inheritance' );
         is_deeply(
             _m7_acl_spawns($set_testimony),
-            [ [ 'icacls', $file, '/inheritance:r', '/grant:r', 'ACME\jsmith:F' ],
-              [ 'icacls', $subdir, '/inheritance:r', '/grant:r', 'ACME\jsmith:(OI)(CI)F' ] ],
-            'acl set owner only: the icacls fake process itself testified both exact argvs' );
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' ),
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $seen->[0][5] ],
+              [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' ),
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $seen->[1][5] ] ],
+            'acl set owner only: the PowerShell fake testified both bounded argvs' );
     }
     my $died = eval { Developer::Dashboard::Platform::windows_acl_set_owner_only(undef); 1 };
     ok( !$died, 'acl set owner only: undef path dies' );
@@ -525,7 +557,8 @@ sub _m7_acl_spawns {
         };
         ok( !$died, 'acl set owner only: unknown user dies' );
         like( $@, qr/Unable to determine the current Windows user/, 'acl set owner only: unknown user die message' );
-        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+        is_deeply( _m7_acl_spawns($acl_testimony),
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'whoami.exe' ) ] ],
             'acl set owner only: the failing whoami fake itself testified' );
     }
     {
@@ -538,11 +571,12 @@ sub _m7_acl_spawns {
             Developer::Dashboard::Platform::windows_acl_set_owner_only( File::Spec->catfile( $dir, 'file.txt' ) );
             1;
         };
-        ok( !$died, 'acl set owner only: failing icacls dies' );
-        like( $@, qr/Unable to set owner-only ACL/, 'acl set owner only: failing icacls die message' );
+        ok( !$died, 'acl set owner only: failing PowerShell ACL update dies' );
+        like( $@, qr/Unable to set owner-only ACL/, 'acl set owner only: failing PowerShell die message' );
         is_deeply( _m7_acl_spawns($acl_testimony),
-            [ [ 'icacls', File::Spec->catfile( $dir, 'file.txt' ), '/inheritance:r', '/grant:r', 'ACME\jsmith:F' ] ],
-            'acl set owner only: the failing icacls fake itself testified its exact argv' );
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' ),
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $acl_seen->[0][5] ] ],
+            'acl set owner only: the failed atomic ACL fake testified its complete argv' );
     }
 }
 
@@ -553,13 +587,15 @@ sub _m7_acl_spawns {
     local $ENV{TMPDIR} = $quoted;
     local $ENV{TMP} = $quoted;
     local $ENV{TEMP} = $quoted;
+    local $ENV{SystemRoot} = 'C:\\Windows';
     delete local $ENV{USERNAME};
     my ( $seam, $seen, $testimony ) = _m7_acl_fake( "ACME\\jsmith\n", 0 );
     local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $seam;
     local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
     is( Developer::Dashboard::Platform::_windows_current_user(), 'ACME\jsmith',
         'acl fake under a quoted tempdir still runs and answers' );
-    is_deeply( _m7_acl_spawns($testimony), [ ['whoami'] ],
+    is_deeply( _m7_acl_spawns($testimony),
+        [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'whoami.exe' ) ] ],
         'acl fake under a quoted tempdir itself testified' );
 }
 
@@ -580,7 +616,7 @@ sub _m7_acl_spawns {
         local $ENV{DD_TEST_WINDOWS_ACL} = '0';
         my ( $ok, $reason ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
         is( $ok, 0, 'acl probe: env 0 is incapable in list context' );
-        like( $reason, qr/icacls/, 'acl probe: env 0 reason names icacls' );
+        like( $reason, qr/PowerShell/, 'acl probe: env 0 reason names PowerShell' );
         is( scalar Developer::Dashboard::Platform::windows_acl_can_set_owner_only(), 0,
             'acl probe: env 0 is incapable in scalar context' );
     }
@@ -2695,34 +2731,24 @@ sub _m7_win32_fake_dir {
 # queue, an internal of the retired object surface.
 
 {
-    # 3a. _keep_spawn_handle: the Windows registry path, driven
-    # with a fake Win32::Process and a localised $^O. Four calls:
-    # ok (installs CLONE_SKIP, Open succeeds), dirty (Open
-    # succeeds with $@ set), fail (Open fails, the or-die fires),
-    # ok again (CLONE_SKIP already defined, skipped).
+    # 3a. _keep_spawn_handle records the Windows child PID in its
+    # private registry. Repeated calls remain idempotent even when
+    # the test's stale error state is set.
     my $faked   = _m7_win32_fake_dir();
     my $reg_pid = _m7_spawn_sleep();
     {
         local @INC = ( $faked, @INC );
         local $^O  = 'MSWin32';
-        $Win32::Process::M7_OPEN_MODE = 'ok';
         Developer::Dashboard::GoRoutine::_keep_spawn_handle($reg_pid);
-        ok( defined &Win32::Process::CLONE_SKIP,
-            'keep_spawn_handle: first call installs the CLONE_SKIP stub' );
         is( Developer::Dashboard::GoRoutine::_process_running_wrapper($reg_pid),
-            1, 'keep_spawn_handle: the registered pid reads as running on Windows' );
+            1, 'keep_spawn_handle: first call records the pid as running on Windows' );
         $Win32::Process::M7_OPEN_MODE = 'dirty';
         Developer::Dashboard::GoRoutine::_keep_spawn_handle($reg_pid);
         is( Developer::Dashboard::GoRoutine::_process_running_wrapper($reg_pid),
             1, 'keep_spawn_handle: a dirty dollar does not stop the registry entry' );
-        $Win32::Process::M7_OPEN_MODE = 'fail';
         Developer::Dashboard::GoRoutine::_keep_spawn_handle($reg_pid);
         is( Developer::Dashboard::GoRoutine::_process_running_wrapper($reg_pid),
-            1, 'keep_spawn_handle: a failed Open still records the pid' );
-        $Win32::Process::M7_OPEN_MODE = 'ok';
-        Developer::Dashboard::GoRoutine::_keep_spawn_handle($reg_pid);
-        is( Developer::Dashboard::GoRoutine::_process_running_wrapper($reg_pid),
-            1, 'keep_spawn_handle: a second call skips the installed CLONE_SKIP stub' );
+            1, 'keep_spawn_handle: repeated registration leaves the pid running' );
         Developer::Dashboard::GoRoutine::_keep_spawn_handle(undef);
         ok( 1, 'keep_spawn_handle: an undefined pid returns at once' );
     }
@@ -8727,7 +8753,9 @@ then keep it green under C<prove -lr t> before release. It runs
 in-process only: no child process counts toward coverage, so every
 cell is driven inside the test process with localised variables,
 stubbed subs, fake executables on a prepended PATH, and temp
-directories. The local run recipe is C<perl -Ilib -Iblib/lib
+directories. The cross-platform owner-only ACL fake also supplies a
+UTF-8 native-code-page stub, so Unix coverage does not load the Windows-only
+C<Win32::API> lookup. The local run recipe is C<perl -Ilib -Iblib/lib
 -Iblib/arch t/1011-m7-tail.t> with PERL5LIB holding both the user
 CPAN lib and the checkout local lib. The local cover recipe is
 C<PERL5OPT=-MDevel::Cover PERL5LIB=&lt;repo&gt;/local/lib/perl5 perl

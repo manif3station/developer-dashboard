@@ -1,4 +1,4 @@
-# Issue 781 pins: bound the icacls and whoami spawns.
+# Issue 781 pins: bound icacls reads, PowerShell ACL updates, and whoami spawns.
 #
 # Mapped on master faa010c41a19, not done in any part: the
 # icacls read (Platform.pm _windows_icacls_aces), the icacls
@@ -48,8 +48,8 @@
 #   death; whoami answers no user. Each diagnostic names
 #   the path concerned, the spawn and the timeout. The
 #   spawned subtree is terminated, nothing left behind.
-# - The happy path is unchanged and silent: same parse,
-#   same set argv, same whoami identity, no new output.
+# - The happy path is unchanged and silent: same ACL parse,
+#   verified PowerShell update, same whoami identity, no new output.
 #
 # Every seat call runs in its own driver child under
 # Local::BoundedCommand, so on master a hanging seat reds
@@ -70,6 +70,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
+use Capture::Tiny qw(capture);
 use Test::More;
 use Time::HiRes ();
 
@@ -78,7 +79,24 @@ use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
 use lib "$Bin/lib";
 
+use Developer::Dashboard::Platform ();
 use Local::BoundedCommand qw(run_bounded);
+
+my $native_system_root = $ENV{SystemRoot};
+local $ENV{SystemRoot} = 'C:\\Windows';
+is( Developer::Dashboard::Platform::_windows_system32_whoami(),
+    'C:\\Windows\\System32\\whoami.exe',
+    'the whoami fallback resolves the operating-system executable absolutely' );
+my $whoami_without_system_root;
+{
+    local $ENV{SystemRoot};
+    $whoami_without_system_root = eval {
+        Developer::Dashboard::Platform::_windows_system32_whoami();
+        1;
+    };
+}
+ok( !$whoami_without_system_root && $@ =~ /Missing Windows SystemRoot for whoami/,
+    'the whoami fallback fails closed when SystemRoot is missing' );
 
 my $work = tempdir( CLEANUP => 1 );
 # Windows constructed, not guessed (June attack, 20 Dec):
@@ -131,6 +149,38 @@ my $fake = write_file(
     <<'FAKE'
 use strict;
 use warnings;
+use Encode qw(encode decode FB_CROAK);
+
+# code_page_encoding($api_name)
+# Resolves an ANSI or OEM Windows code-page API to an Encode name. Input: the
+# kernel32 query name. Output: a supported Encode name, or a clear error.
+sub code_page_encoding {
+    my ($api_name) = @_;
+    return 'UTF-8' if $^O ne 'MSWin32';
+    require Win32::API;
+    my $api = Win32::API->new( 'kernel32', $api_name, '', 'N' )
+      or die "Unable to resolve $api_name for fake ACL output\n";
+    my $code_page = $api->Call();
+    die "$api_name returned an unreadable code page for fake ACL output\n"
+      if !defined $code_page || $code_page !~ /\A\d+\z/ || $code_page < 1;
+    return 'UTF-8' if $code_page == 65001;
+    my $name = "cp$code_page";
+    die "$api_name code page $code_page has no Encode mapping for fake ACL output\n"
+      if !Encode::find_encoding($name);
+    return $name;
+}
+
+my $ansi_encoding = code_page_encoding('GetACP');
+my $oem_encoding = code_page_encoding('GetOEMCP');
+# output_oem($text)
+# Writes fake command output as redirected console bytes. Input: Unicode text.
+# Output: encoded bytes on stdout using the active OEM code page.
+sub output_oem {
+    my ($text) = @_;
+    binmode STDOUT;
+    print encode( $oem_encoding, $text, FB_CROAK );
+}
+
 my ( $command, @argv ) = @ARGV;
 my $mode = $ENV{DD781_MODE} || 'ok';
 if ( my $marker = $ENV{DD781_MARKER} ) {
@@ -164,27 +214,37 @@ if ( $mode eq 'bytes' ) {
     exit 0;
 }
 if ( $mode eq 'crlf' ) {
-    binmode STDOUT;
     my ($path) = @argv;
-    print "$path DOM\\user:(OI)(CI)(F)\r\nSuccessfully processed 1 files\r\n";
+    my $path_text = decode( $ansi_encoding, $path, FB_CROAK );
+    output_oem("$path_text DOM\\user:(OI)(CI)(F)\r\nSuccessfully processed 1 files\r\n");
     exit 0;
 }
-if ( $command eq 'whoami' ) {
-    print "dom\\user\n";
+if ( $command =~ /(?:\A|[\\\/])whoami\.exe\z/i ) {
+    output_oem("dom\\user\n");
+    exit 0;
+}
+if ( $command =~ /(?:\A|[\\\/])powershell\.exe\z/i ) {
+    if ( $mode eq 'fail' ) {
+        print STDERR "powershell781 refused\n";
+        exit 3;
+    }
+    print "owner-only ACL applied\n";
     exit 0;
 }
 if ( $mode eq 'fail' ) {
     print STDERR "icacls781 refused\n";
     exit 3;
 }
-if ( grep { $_ eq '/inheritance:r' } @argv ) {
-    print "Successfully processed 1 files\n";
-    exit 0;
+my ( $path, @acl_args ) = @argv;
+if (@acl_args) {
+    print STDERR "icacls781 refuses unexpected setter arguments\n";
+    exit 87;
 }
-my ($path) = @argv;
-print "$path DOM\\user:(OI)(CI)(F)\n";
-print "    DOM\\other:(F)\n" if $mode eq 'other';
-print "Successfully processed 1 files; Failed processing 0 files\n";
+my $path_text = decode( $ansi_encoding, $path, FB_CROAK );
+my $output = "$path_text DOM\\user:(OI)(CI)(F)\n";
+$output .= "    DOM\\other:(F)\n" if $mode eq 'other';
+$output .= "Successfully processed 1 files; Failed processing 0 files\n";
+output_oem($output);
 exit 0;
 FAKE
 );
@@ -215,6 +275,11 @@ my ( $seat, @paths ) = @ARGV;
 delete $ENV{DD_TEST_MODE};
 open STDERR, '>:raw', $ENV{DD781_ERR} or die $!;
 require Developer::Dashboard::Platform;
+if ( $^O ne 'MSWin32' ) {
+    no warnings 'redefine';
+    *Developer::Dashboard::Platform::_windows_native_encoding = sub { return 'UTF-8' };
+    *Developer::Dashboard::Platform::_windows_oem_encoding = sub { return 'UTF-8' };
+}
 my $fake = $ENV{DD781_FAKE};
 no warnings 'once';
 $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = $ENV{DD781_TIMEOUT_MS};
@@ -374,14 +439,16 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
     my $run = drive( seat => 'whoami', paths => [$dir], mode => 'ok', no_user => 1 );
     like( $run->{result}, qr/answer=user=dom\\user/, 'control: the whoami fallback still answers the identity' )
       or diag diag_run($run);
+    like( $run->{marker_text}, qr/\t\Q$ENV{SystemRoot}\E\\System32\\whoami\.exe(?:\t|\n)/,
+        'the whoami fallback spawns the absolute System32 executable' ) or diag diag_run($run);
     is( $run->{err_text}, '', 'control: the happy whoami adds no output' );
 }
 {
     my $run = drive( seat => 'set', paths => [$dir], mode => 'ok' );
     like( $run->{result}, qr/answer=set=\Q$dir\E/, 'control: the set succeeds and answers the path' )
       or diag diag_run($run);
-    like( $run->{marker_text}, qr/\ticacls\t\Q$dir\E\t\/inheritance:r\t\/grant:r\tDOM\\user:\(OI\)\(CI\)F\n/,
-        'control: the set argv is exactly the standing icacls grant' ) or diag diag_run($run);
+    like( $run->{marker_text}, qr/\t\Q$ENV{SystemRoot}\E\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe\t-NoLogo\t-NoProfile\t-NonInteractive\t-EncodedCommand\t[A-Za-z0-9+\/=]+\n/,
+        'control: owner-only grant uses one bounded noninteractive PowerShell operation' ) or diag diag_run($run);
     is( $run->{err_text}, '', 'control: the happy set adds no output' );
 }
 {
@@ -430,7 +497,7 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
 # --- The read that never answers ---
 {
     my $run = drive( seat => 'read', paths => [$dir], mode => 'hang' );
-    ok( $run->{marker_text} =~ /\ticacls\t\Q$dir\E/, 'premise: the unanswering icacls really was spawned' )
+    ok( $run->{marker_text} =~ /icacls(?:\.exe)?\t\Q$dir\E/, 'premise: the unanswering icacls really was spawned' )
       or diag diag_run($run);
     ok( at_timeout($run),
         'an unanswering icacls read returns at the named timeout, not the redirector' )
@@ -446,15 +513,16 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
 # --- The set that never answers ---
 {
     my $run = drive( seat => 'set', paths => [$dir], mode => 'hang' );
-    ok( $run->{marker_text} =~ /\/inheritance:r/, 'premise: the unanswering icacls set really was spawned' )
+    ok( $run->{marker_text} =~ /powershell\.exe\t-NoLogo\t-NoProfile\t-NonInteractive\t-EncodedCommand\t[A-Za-z0-9+\/=]+/i,
+        'premise: the unanswering PowerShell ACL command really was spawned' )
       or diag diag_run($run);
     ok( at_timeout($run),
-        'an unanswering icacls set stops at the named timeout' )
+        'an unanswering PowerShell ACL update stops at the named timeout' )
       or diag diag_run($run);
     like( $run->{result}, qr/error=/, 'a timed-out set keeps the fail-closed death, never a silent success' )
       or diag diag_run($run);
-    ok( names_timeout( $run, $dir, 'icacls' ),
-        'the set timeout diagnostic names the path, icacls and the timeout' )
+    ok( names_timeout( $run, $dir, 'PowerShell' ),
+        'the set timeout diagnostic names the path, PowerShell and the timeout' )
       or diag diag_run($run);
 }
 
@@ -462,7 +530,7 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
 # so the path concerned is a real one ---
 {
     my $run = drive( seat => 'set', paths => [$dir], mode => 'hang', no_user => 1 );
-    ok( $run->{marker_text} =~ /\twhoami(?:\t|\n)/, 'premise: the unanswering whoami really was spawned' )
+    ok( $run->{marker_text} =~ /\t(?:[^\r\n]*[\\\/])?whoami\.exe(?:\t|\r?\n)/i, 'premise: the unanswering whoami really was spawned' )
       or diag diag_run($run);
     ok( at_timeout($run),
         'an unanswering whoami stops at the named timeout' )
@@ -560,6 +628,40 @@ SKIP: {
       or diag diag_run($hung);
 }
 
+SKIP: {
+    skip 'native owner-only ACL validation runs on Windows CI', 4 if $^O ne 'MSWin32';
+    local $ENV{SystemRoot} = $native_system_root;
+    local $ENV{DD_TEST_MODE};
+    my $icacls = Developer::Dashboard::Platform::_windows_system32_icacls();
+    my ( $help, $help_error, $help_exit ) = capture {
+        system {$icacls} $icacls, '/?';
+    };
+    diag "native icacls help (exit $help_exit):\n$help$help_error";
+    my $native_dir = File::Spec->catdir( $work, 'native-owner-only-dir' );
+    make_path($native_dir);
+    my $native_file = write_file( File::Spec->catfile( $work, 'native-owner-only-file.txt' ), "acl check\n" );
+
+    my $file_set = eval {
+        Developer::Dashboard::Platform::windows_acl_set_owner_only($native_file);
+        1;
+    };
+    my $file_set_error = $@;
+    ok( $file_set, 'the bounded PowerShell operation sets an owner-only file DACL' ) or diag $file_set_error;
+    my ( $file_owner_only, $file_reason ) = Developer::Dashboard::Platform::windows_acl_is_owner_only($native_file);
+    is( $file_owner_only, 1, 'the native file DACL is owner-only after the combined operation' )
+      or diag $file_reason // 'the native file DACL was not proven owner-only';
+
+    my $dir_set = eval {
+        Developer::Dashboard::Platform::windows_acl_set_owner_only($native_dir);
+        1;
+    };
+    my $dir_set_error = $@;
+    ok( $dir_set, 'the bounded PowerShell operation sets an owner-only directory DACL' ) or diag $dir_set_error;
+    my ( $dir_owner_only, $dir_reason ) = Developer::Dashboard::Platform::windows_acl_is_owner_only($native_dir);
+    is( $dir_owner_only, 1, 'the native directory DACL is owner-only after the combined operation' )
+      or diag $dir_reason // 'the native directory DACL was not proven owner-only';
+}
+
 done_testing();
 
 __END__
@@ -571,12 +673,12 @@ t/1283-issue781-icacls-timeout.t - icacls and whoami spawns are bounded
 =head1 PURPOSE
 
 Pins issue 781 on master faa010c41a19: the icacls read, the
-icacls set and the whoami fallback in Platform.pm each stop
+PowerShell ACL update and the whoami fallback in Platform.pm each stop
 at one named timeout when the spawn never answers, the
 diagnostic names the path, the spawn and the timeout, a
 timed-out read degrades undef exactly as an icacls failure
-and never verifies a path owner-only, the set keeps its
-fail-closed death, the spawned subtree is terminated, a
+and never verifies a path owner-only, the PowerShell setter keeps
+its fail-closed death, the spawned subtree is terminated, a
 serial chain of three directories finishes bounded with
 each path named, and the happy path parses, grants and
 identifies exactly as before with no new output. The named
@@ -587,11 +689,14 @@ netstat and git seats are out of scope.
 
 =head1 WHY IT EXISTS
 
-The read runs first for every directory in every ensure_dir
+The ACL reader runs first for every directory in every ensure_dir
 chain and every secured file, synchronously and unbounded,
 so a home on a dead UNC share was a silent hang per path
-with nothing named and Ctrl-C the only way out. The
-degrading wrappers catch a failure, never a hang.
+with nothing named and Ctrl-C the only way out. The ACL
+setter and identity fallback had the same unbounded process
+risk. The timeout now bounds all three spawns, while failed
+ACL reads degrade to unverifiable and failed setters remain
+fatal.
 
 =head1 WHEN TO USE
 
@@ -607,7 +712,11 @@ child against a fake command that testifies before it hangs,
 so no share, server or network is needed and a hanging seat
 reds its cells instead of the file. The public
 windows_acl_is_owner_only cells skip by name off real
-Windows; a skip is never a pass.
+Windows; a skip is never a pass. The generated driver uses a UTF-8
+native-code-page stub so cross-platform ACL seats do not load the
+Windows-only C<Win32::API> lookup. The fake decodes native path arguments with
+the active ANSI page, then emits both LF and CRLF ACL output shapes with the
+OEM page to match redirected Windows tool output.
 
 =head1 WHAT USES IT
 

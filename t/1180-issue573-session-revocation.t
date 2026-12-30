@@ -4108,7 +4108,6 @@ sub lan_ip {
         # Every word below is unique to its case, so one marker
         # serves them all.
         my $echo_input = File::Spec->catfile( $home, 'echo-input-573.txt' );
-        local $ENV{ISSUE_573_ECHO_INPUT} = $echo_input;
 
         # input_reached($word) - true when the echo command
         # recorded that exact line in its marker.
@@ -4121,8 +4120,11 @@ sub lan_ip {
             return ( grep { $_ eq $word } @lines ) ? 1 : 0;
         };
         {
-            my $cli_dir = File::Spec->catdir( $paths->skill_root('wsfixture'), 'cli' );
+            my $skill_root = $paths->skill_root('wsfixture');
+            my $cli_dir = File::Spec->catdir( $skill_root, 'cli' );
             make_path($cli_dir);
+            wfile( File::Spec->catfile( $skill_root, '.env' ),
+                "ISSUE_573_ECHO_INPUT=$echo_input\n" );
             my $lines = File::Spec->catfile( $cli_dir, 'lines' );
             wfile( $lines,
                   "#!$^X\nuse strict; use warnings;\n\$| = 1;\n"

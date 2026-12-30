@@ -1,5 +1,45 @@
 Unreleased
 
+  - A failed Windows owner-only ACL update now permits runtime startup to
+    continue only after a fresh ACL read verifies the path is already
+    owner-only; broad and unreadable ACLs remain fatal. WebSocket companion
+    stop now inherits the shared absolute stop deadline while preserving its
+    two-second private maximum. An invalid explicit public port stays unknown
+    for WebSocket origin checks. Issue 595 pins cover the ACL failure policy,
+    native Windows ACL invocation, and production companion-stop deadline.
+
+  - The WebSocket companion now receives the dashboard checker filter through
+    the same shared runtime allowlist as the parent, and command launches get
+    the complete merged parent and skill environment, including unchanged
+    values. POSIX companions start in a separate process group so terminal
+    SIGINT does not strike both parent and child. Producer-registry reads keep
+    the last complete snapshot across Windows replacement races; shutdown
+    retries reuse the already-reaped exit result after readiness cleanup fails.
+    The Issue 595 control and process-identity pins cover these paths.
+  - The Issue 595 setup and architecture guides now distinguish the
+    threadless WebSocket companion from plain GoRoutine callbacks and show
+    browser traffic reaching the companion directly. A startup failure that
+    permits degraded serving leaves plain HTTP available, with live streams
+    unavailable; a WebSocket bind failure aborts background startup.
+  - Windows owner-only challenge ACL setup now uses Windows PowerShell ACL APIs
+    to remove inherited and explicit entries and grant the current user full
+    control in one bounded invocation. Native byte paths and identities are
+    decoded separately with the active Windows ANSI code page before UTF-8
+    encoding, while redirected icacls and whoami output is decoded with the
+    active OEM code page only when Encode supports that page; already-decoded
+    Unicode values are preserved. Windows PowerShell receives its system
+    module directory and safe optional program/user directories, excluding
+    inherited PowerShell 7 paths and unsafe optional roots. The Issue 595
+    caller pin covers byte and Unicode ACL inputs, filtered child environment,
+    supported and unsupported OEM pages, successful and failed updates, and
+    bounded child waits that never treat forced cleanup as a successful
+    startup refusal. Cross-platform ACL fixtures stub native and OEM encoding
+    lookups; the Issue 781 fake decodes native paths with ANSI and emits OEM
+    bytes for both ACL output shapes.
+  - The WebSocket runtime now checks the GoRoutine stdin-EOF helper by its
+    fully qualified name, so loading the runtime does not depend on that
+    helper appearing in the export list. The Issue 595 compatibility pin
+    covers both WebSocket modules.
   - Skill action links now preserve the explicit dashboard route when legacy
     /app bookmarks handling would resolve the alias to a different dashboard.
     Custom routes keep their own destination when a conflicting /app alias

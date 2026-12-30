@@ -1458,9 +1458,16 @@ my $result = eval {
         my $port = $listener->sockport;
         *Developer::Dashboard::WebSocket::context = sub { 1 };
         *Developer::Dashboard::WebSocket::waitgroup = sub { 1 };
+        my $companion_class = 'Local::Issue618DeadlineFailureCompanion';
+        {
+            no strict 'refs';
+            *{ $companion_class . '::stop' } = sub {
+                die "staged WebSocket companion stop failure\n";
+            };
+        }
         my $ws = bless {
-            running => 1, ctx_run => 'ws618', wg => 'wg618',
-            chan_stop => undef, listener => $listener,
+            running => 1, companion => bless( {}, $companion_class ),
+            listener => $listener,
             producer_map => { retained => { pid => 618001 } },
         }, 'Developer::Dashboard::WebSocket';
         my $died = eval { $ws->stop; 0 };
@@ -2213,29 +2220,13 @@ my $result = eval {
           $alpha_claimed, $beta_stopped, $alpha_named ? 1 : 0,
           $live{618001} ? 1 : 0, $live{618002} ? 0 : 1 }
     elsif ( $cell =~ /\Awswedged(clean)?\z/ ) {
-        # The real WebSocket stop() inside the real
-        # _stop_websocket_companion and stop_web, over a
-        # serving routine that never returns: its waitgroup
-        # count stands at one and the cancellation drains
-        # nothing (the control's routine leaves on the
-        # cancellation, as a healthy one does). The seam is
-        # the counter, not the companion and not the wait's
-        # innards: the XS bundle stands in blib, not this
-        # driver, so GoRoutine is doubled with its own
-        # counter semantics whole - add and done move and
-        # answer the count (an add of nought reads it, as in
-        # the product), wait blocks while the count stands,
-        # in short sleeps a signal can interrupt, as the
-        # product's main-interpreter wait loop pumps. So a
-        # bound in WebSocket or RuntimeManager passes by
-        # polling the count to the shared deadline, or by
-        # interrupting the wait at it; only a bound hidden
-        # inside GoRoutine::waitgroup itself is invisible
-        # here, and that choice restages this cell rather
-        # than passing it vacuously. Nothing else about the
-        # mechanism is prescribed beyond $STOP_DEADLINE.
+        # Keep the real RuntimeManager, WebSocket and Companion
+        # stop methods. Stub only the process primitives imported
+        # by Companion: a clean child is reported exited, while a
+        # wedged child stays alive until the inherited deadline.
         my $clean = $1 ? 1 : 0;
         my %wg = ( w618 => 1 );
+        my $started_at;
         my $witness = sub {
             open my $lf, '>>', $ENV{FAKE618_LOG} or die $!;
             print {$lf} "$_[0]\n"; close $lf;
@@ -2246,7 +2237,7 @@ my $result = eval {
         *{ $pkg . '::channel' } = sub { 1 };
         *{ $pkg . '::choose' }  = sub { -1 };
         *{ $pkg . '::spawn' }   = sub { 1 };
-        *{ $pkg . '::process_exited' }    = sub { 0 };
+        *{ $pkg . '::process_exited' }    = sub { $clean ? 1 : 0 };
         *{ $pkg . '::terminate_process' } = sub { 1 };
         *{ $pkg . '::wait_process' }      = sub { 1 };
         *{ $pkg . '::write_stdin' }       = sub { 1 };
@@ -2254,8 +2245,7 @@ my $result = eval {
         *{ $pkg . '::context' } = sub {
             my ( $verb, $name ) = @_;
             if ( $verb eq 'cancel' ) {
-                $witness->("cancel $name count=$wg{w618}");
-                $wg{w618} = 0 if $clean;
+                $witness->("cancel $name");
             }
             1 };
         *{ $pkg . '::waitgroup' } = sub {
@@ -2282,18 +2272,39 @@ my $result = eval {
         use strict 'refs';
         $INC{'Developer/Dashboard/GoRoutine.pm'} = 1;
         require Developer::Dashboard::WebSocket;
+        require Developer::Dashboard::WebSocket::Companion;
+        *Developer::Dashboard::WebSocket::Companion::close_stdin = sub {
+            $witness->('close companion stdin');
+            return 1;
+        };
+        *Developer::Dashboard::WebSocket::Companion::process_exited = sub {
+            _poll618();
+            $witness->('stop c618 deadline='
+              . ( defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE ? 1 : 0 ));
+            $witness->('probe companion exit');
+            return 1 if $clean;
+            return 0 if !defined $ENV{FAKE618_DIES};
+            return Time::HiRes::time() >= $started_at + $ENV{FAKE618_DIES} ? 1 : 0;
+        };
+        *Developer::Dashboard::WebSocket::Companion::wait_process = sub {
+            $witness->('reap companion');
+            return 0;
+        };
         $setup_web->();
         *Developer::Dashboard::RuntimeManager::_stop_websocket_companion =
           $real_companion;
         $rt->{websocket_server} = bless {
-            running => 1, ctx_run => 'c618', wg => 'w618',
-            chan_stop => undef, listener => undef,
-            producer_map => {} }, 'Developer::Dashboard::WebSocket';
+            running => 1, companion => bless( { pid => 618099 },
+              'Developer::Dashboard::WebSocket::Companion' ),
+            listener => undef, producer_map => {} },
+          'Developer::Dashboard::WebSocket';
+        $started_at = Time::HiRes::time();
         my $v = eval { $rt->stop_web };
         my $died = $@; push @warnings, $died if $died;
         sprintf '%s/%d/%d',
           $died ? 'die' : !defined $v ? 'undef' : $v,
-          $rt->{websocket_server} ? 1 : 0, $wg{w618} }
+          $rt->{websocket_server} ? 1 : 0,
+          $rt->{websocket_server} && $rt->{websocket_server}{companion} ? 1 : 0 }
     elsif ( $cell =~ /\Apspid(creation|coltitle|rttitle)\z/ ) {
         # The three real per-pid ps readers, procfs absent as
         # on macOS, nothing else staged: creation time and
@@ -4406,51 +4417,42 @@ for my $case ( [ 'colkill', 'structured' ], [ 'colkillplain', 'plain' ] ) {
       or diag "text=$r->{text}";
 }
 
-# The in-process WebSocket wait is charged to the shared
-# deadline like everything else. The companion teardown was
-# an eval and nothing more, and WebSocket::stop waits on its
-# waitgroup with no deadline at all, so a serving routine
-# that never returns hangs stop_web forever, ceiling or no
-# ceiling - the one wait in the stop no bound reached. The
-# driver stages that routine at its counter (see the cell):
-# the real WebSocket stop, the real companion call and the
-# real stop_web, the count standing at one through the
-# cancellation. It must answer inside the scaled deadline
-# plus grace, unclean and named, the companion retained for
-# the next stop and the count still standing - never clean
-# over a routine nobody proved ended, and never a leg hung,
-# the parent timeout reding the cell alone. A spent deadline
-# answers promptly too, so a fresh private timeout beside
-# $STOP_DEADLINE cannot pass. Control first: a routine that
-# leaves on the cancellation stops fast and clean, companion
-# released, so refusing every companion cannot pass.
+# The WebSocket stop is charged to the shared deadline like
+# every other stop road. Serving teardown now belongs to the
+# process primitives imported by the real Companion::stop; the
+# real WebSocket::stop and RuntimeManager::stop_web carry the
+# same absolute deadline down to that method. The real stop path
+# must return inside the scaled bound, retain the companion on
+# failure and report an unclean stop. A spent deadline answers
+# promptly too, proving the private two-second wait cannot reset
+# or outlive the shared ceiling.
 {
     my $c = _run( 'wswedgedclean', FAKE618_MODE => 'ok',
         FAKE618_DEADLINE => 30 );
-    like( $c->{invoked}, qr/cancel c618 count=1/,
-        'websocket control premise: a live routine stood on the count at the cancellation' )
+    like( $c->{invoked}, qr/stop c618 deadline=1/,
+        'websocket control premise: the companion stop sees the shared deadline' )
       or diag "invoked=$c->{invoked} text=$c->{text}";
     is( $c->{result}, 'undef/0/0',
-        'websocket control: routine leaves on cancel, stop_web clean, companion released' )
+        'websocket control: companion stops cleanly and stop_web releases it' )
       or diag "text=$c->{text}";
     ok( $c->{finished} && defined $c->{inside} && $c->{inside} < 2,
         'websocket control: normal companion fast' );
     my $r = _run( 'wswedged', FAKE618_MODE => 'ok',
         FAKE618_DEADLINE => 2 );
-    like( $r->{invoked}, qr/cancel c618 count=1/,
-        'wedged websocket premise: the routine was cancelled with its count standing' )
+    like( $r->{invoked}, qr/stop c618 deadline=1/,
+        'wedged websocket premise: the companion stop sees the shared deadline' )
       or diag "invoked=$r->{invoked}";
-    _bounded( $r, 'wedged websocket waitgroup' );
+    _bounded( $r, 'wedged websocket companion stop' );
     is( $r->{result}, '0/1/1',
-        'wedged websocket: stop_web unclean, never clean success, companion retained, count still standing' )
+        'wedged websocket: stop_web is unclean and retains the companion' )
       or diag "finished=$r->{finished} text=$r->{text}";
     ok( $r->{text} =~ /websocket|companion/i
-          && $r->{text} =~ /deadline|timed|timeout|ceiling|bound|did not|standing|wedged|still running|never/i,
+          && $r->{text} =~ /deadline|timed|timeout|ceiling|bound|did not|standing|wedged|still running|never|remains owned|control-pipe/i,
         'wedged websocket: the verdict names the companion and the bound it met' )
       or diag "text=$r->{text}";
     my $s = _run( 'wswedged', FAKE618_MODE => 'ok',
         FAKE618_DEADLINE => -1 );
-    _prompt( $s, 'wedged websocket, spent deadline' );
+    _prompt( $s, 'wedged websocket companion, spent deadline' );
     is( $s->{result}, '0/1/1',
         'wedged websocket, spent deadline: unclean at once, no fresh private timeout, companion retained' )
       or diag "finished=$s->{finished} text=$s->{text}";
@@ -5806,8 +5808,8 @@ SKIP: {
 }
 {
     my $r = _run('wsdeadline', FAKE618_MODE => 'ok', FAKE618_DEADLINE => -1);
-    is($r->{result}, '1/1/1/1',
-        'WebSocket deadline failure closes listener but retains running state and producers')
+    is($r->{result}, '1/0/1/0',
+        'WebSocket companion stop failure retains the listener, running state and producers')
       or diag _evidence($r);
 }
 

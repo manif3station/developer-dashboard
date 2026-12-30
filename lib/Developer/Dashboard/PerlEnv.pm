@@ -69,15 +69,16 @@ sub current_shell_bin_dir {
 }
 
 # core_inc_paths()
-# Returns the stable core/site/vendor Perl library directories for the active
-# interpreter in an order that keeps core dual-life modules ahead of user-local
-# shadow copies.
+# Returns the stable site/vendor/core Perl library directories for the active
+# interpreter in their configured precedence, keeping the installed module and
+# native XS paths together while placing all runtime libraries ahead of
+# inherited user-local shadow copies.
 # Input: none.
 # Output: ordered list of existing Perl library directory paths.
 sub core_inc_paths {
     my @paths;
     my %seen;
-    for my $key (qw(archlibexp privlibexp sitearchexp sitelibexp vendorarchexp vendorlibexp)) {
+    for my $key (qw(sitearchexp sitelibexp vendorarchexp vendorlibexp archlibexp privlibexp)) {
         my $path = $Config::Config{$key} || '';
         next if $path eq '';
         next if !-d $path;
@@ -347,8 +348,10 @@ Returns the platform-specific separator used by C<PERL5LIB>.
 
 =head2 core_inc_paths
 
-Returns the ordered core, site, and vendor Perl library directories for the
-active interpreter.
+Returns the active interpreter's site, vendor, and core Perl library
+directories in configured precedence. Each architecture directory stays beside
+its matching library directory so a site-installed module and native XS object
+are selected as a pair before inherited user-local libraries.
 
 =head2 perl5lib_list
 

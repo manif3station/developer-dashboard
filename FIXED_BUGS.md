@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+- Issue 595: Windows owner-only ACL requests encoded unflagged native path and
+  account bytes as Latin-1, changing characters outside ASCII before
+  PowerShell read them, and redirected icacls and whoami output was parsed as
+  UTF-8 regardless of the console code page. ACL inputs now decode using the
+  active Windows ANSI code page, with domain and account components decoded
+  separately, and command output uses the active OEM code page after checking
+  that Encode supports it. Already-decoded Unicode is preserved. The bounded
+  PowerShell child filters inherited PowerShell 7 module directories and
+  excludes unsafe optional module roots without refusing ACL setup. The
+  control-caller pin
+  covers Unicode path and identity parsing, the child environment, bounded
+  waits before reaping refusal children, and forced cleanup as a failed
+  refusal check.
+
+- Issue 595: A failed Windows owner-only ACL update could leave runtime files
+  with inherited permissions while startup continued. The securing path now
+  requires a fresh owner-only ACL verification after setter failure and fails
+  closed when that check is false or unavailable. WebSocket companion shutdown
+  also now receives the caller's shared stop deadline, so its private wait
+  cannot outlive a stop already in progress.
+
+- Issue 595: An invalid explicit public serving port could be omitted from the
+  WebSocket handoff and replaced with saved configuration. The runtime now
+  preserves that value as unknown, so browser-origin checks fail closed.
+
+- Issue 595: WebSocket command launches lost unchanged parent variables when
+  the companion started from a scrubbed environment, and the checker filter
+  was absent from its runtime allowlist. Command overlays now include the full
+  merged parent and skill environment, while parent and companion share one
+  explicit runtime allowlist. POSIX companions use a separate process group so
+  terminal interrupts do not signal both processes. A registry file replaced
+  between existence check and open now preserves the last complete snapshot,
+  and readiness cleanup retries reuse the saved child exit status. Windows
+  challenge-file ACL update now uses Windows PowerShell ACL APIs in one bounded
+  invocation to remove inherited and explicit entries before granting the
+  current user full control.
+- Issue 595: WebSocket module loading could fail when the GoRoutine facade
+  exposed `stdin_eof` for qualified calls but did not list it as an export.
+  Both WebSocket modules now call the helper by its fully qualified name, and
+  t/1271 pins compatibility for both modules.
 - A provider-owned rendered-page alias hid Edit from a skill page even though
   the editor route still resolved to that same skill. The alias check now
   distinguishes a provider collision from a saved bookmark. Nested skill
