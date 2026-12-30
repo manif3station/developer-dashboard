@@ -10,9 +10,11 @@ use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use IO::Select;
 use IO::Socket::INET;
+use IO::Socket::IP;
 use IO::Socket::SSL ();
 use JSON::XS;
 use POSIX qw(WNOHANG);
+use Socket qw(SOCK_STREAM);
 use Test::More;
 use Time::HiRes qw(CLOCK_MONOTONIC clock_gettime sleep);
 
@@ -170,8 +172,9 @@ sub _reserve_distinct_ports {
 sub _tcp_accepts {
     my ($port) = @_;
     return 0 if !defined $port;
-    my $socket = IO::Socket::INET->new(
-        PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 0.2,
+    my $socket = IO::Socket::IP->new(
+        PeerHost => '127.0.0.1', PeerPort => $port,
+        Type => SOCK_STREAM, Proto => 'tcp', Timeout => 0.2,
     );
     return 0 if !$socket;
     close $socket or die "cannot close HTTPS fixture probe: $!";
@@ -185,8 +188,9 @@ sub _wait_for_http {
     my ($port) = @_;
     my $deadline = clock_gettime(CLOCK_MONOTONIC) + 25;
     while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
-        my $socket = IO::Socket::INET->new(
-            PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 0.5,
+        my $socket = IO::Socket::IP->new(
+            PeerHost => '127.0.0.1', PeerPort => $port,
+            Type => SOCK_STREAM, Proto => 'tcp', Timeout => 0.5,
         );
         if ($socket) {
             print {$socket} "GET / HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n"
@@ -424,8 +428,10 @@ Run this pin on the native macOS threadless Perl lane when changing service star
 The test uses a temporary home, distinct operating-system-selected loopback ports, a local echo collector, the product CLI, a TLS HTTP client, and a TLS WebSocket client. It does not contact external services.
 
 The plain HTTP probe applies a separate monotonic response-read deadline after
-connect. A silent accepted connection reports a deadline diagnostic rather than
-blocking the integration pin indefinitely.
+connect. It uses IO::Socket::IP for timed TCP connections so a socket is only
+used after the connection result has been checked. A silent accepted connection
+reports a deadline diagnostic rather than blocking the integration pin
+indefinitely. The listener-closure check uses the same bounded connection API.
 
 After the HTTPS request, the test forks a short-lived child and verifies that its inherited END hook cannot stop the service owned by the test parent.
 

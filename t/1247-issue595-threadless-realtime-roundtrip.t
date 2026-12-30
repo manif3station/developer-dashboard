@@ -9,7 +9,9 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use IO::Socket::INET;
+use IO::Socket::IP;
 use JSON::XS;
+use Socket qw(SOCK_STREAM);
 use Test::More;
 use Time::HiRes qw(CLOCK_MONOTONIC clock_gettime);
 
@@ -120,9 +122,10 @@ ok( $stop_result, 'the same runtime confirms stop after the command roundtrip' )
   or diag $stop_error;
 $started = 0 if $stop_result;
 $start_attempted = 0 if $stop_result;
-my $after_stop = defined $port ? IO::Socket::INET->new(
-    PeerAddr => '127.0.0.1',
+my $after_stop = defined $port ? IO::Socket::IP->new(
+    PeerHost => '127.0.0.1',
     PeerPort => $port,
+    Type     => SOCK_STREAM,
     Proto    => 'tcp',
     Timeout  => 1,
 ) : undef;
