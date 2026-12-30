@@ -260,7 +260,7 @@ my @acl_set_calls;
 is_deeply( \@acl_set_calls,
     [
         [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path,
-          '/reset', '/inheritance:r', '/grant:r', 'DOMAIN\\user:F' ],
+          '/reset', '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ],
     ],
     'challenge ACL applies reset, inheritance removal and owner grant in one bounded ACL invocation' );
 my @acl_failed_calls;
@@ -282,7 +282,7 @@ my @acl_failed_calls;
 }
 is_deeply( \@acl_failed_calls,
     [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path,
-        '/reset', '/inheritance:r', '/grant:r', 'DOMAIN\\user:F' ] ],
+        '/reset', '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ] ],
     'a failed ACL operation does not leave a separate reset invocation to expose inherited ACEs' );
 my $requested_acl_path = 'd:/a/runner_temp/challenge.tmp';
 my $rendered_acl_path = 'D:\\A\\RUNNER_TEMP\\CHALLENGE.TMP';

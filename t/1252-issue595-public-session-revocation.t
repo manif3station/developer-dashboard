@@ -760,7 +760,9 @@ sub _wait_for_handshake {
 
 # _public_login_cookie($address, $port, $source, $username, $password)
 # Posts credentials to the public login route from one explicitly bound IPv4
-# address and extracts the session cookie returned by the running service.
+# address and extracts the session cookie returned by the running service. The
+# loopback Host keeps the login redirect inside the server's host allowlist;
+# source-address binding remains independent and exercises the non-loopback gate.
 # Input: service address, HTTP port, local source address, username and password.
 # Output: HTTP status, dashboard cookie or undef, observed local source and raw
 #        response text.
@@ -787,7 +789,7 @@ sub _public_login_cookie {
     my $observed_source = $socket->sockhost;
     my $request = join "\r\n",
       "POST /login HTTP/1.1",
-      "Host: $address:$port",
+      "Host: 127.0.0.1:$port",
       'Content-Type: application/x-www-form-urlencoded',
       'Content-Length: ' . length($body),
       'Connection: close',
