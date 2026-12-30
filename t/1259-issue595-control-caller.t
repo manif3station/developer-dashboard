@@ -5,8 +5,10 @@ use warnings;
 
 use File::Spec;
 use File::Temp qw(tempdir);
+use Encode qw(decode);
+use MIME::Base64 qw(decode_base64);
 use FindBin qw($Bin);
-use Test::More tests => 103;
+use Test::More tests => 109;
 use Errno qw(EACCES ENOENT);
 use Time::HiRes qw(time sleep);
 
@@ -259,10 +261,25 @@ my @acl_set_calls;
 }
 is_deeply( \@acl_set_calls,
     [
-        [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path,
-          '/reset', '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ],
+        [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' ),
+          '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $acl_set_calls[0][5] ],
     ],
-    'challenge ACL applies reset, inheritance removal and owner grant in one bounded invocation' );
+    'challenge ACL uses one bounded PowerShell ACL invocation' );
+my $acl_script = decode( 'UTF-16LE', decode_base64( $acl_set_calls[0][5] ) );
+my @acl_data = $acl_script =~ /FromBase64String\('([A-Za-z0-9+\/=]+)'\)/g;
+is_deeply( [ map { decode( 'UTF-8', decode_base64($_) ) } @acl_data ],
+    [ $acl_set_path, 'DOMAIN\\user' ],
+    'challenge ACL passes the path and Windows identity as encoded data' );
+unlike( $acl_script, qr/\Q$acl_set_path\E|DOMAIN\\user/,
+    'challenge ACL does not interpolate path or identity into PowerShell source' );
+like( $acl_script, qr/SetAccessRuleProtection\(\$true,\s*\$false\)/,
+    'challenge ACL disables inheritance and discards inherited ACEs' );
+like( $acl_script, qr/RemoveAccessRuleSpecific/,
+    'challenge ACL removes pre-existing explicit ACEs' );
+like( $acl_script, qr/FileSystemAccessRule/,
+    'challenge ACL adds an explicit owner access rule' );
+like( $acl_script, qr/Set-Acl -LiteralPath \$path -AclObject \$acl/,
+    'challenge ACL writes the protected ACL to the literal path' );
 my @acl_failed_calls;
 {
     no warnings 'redefine';
@@ -281,9 +298,9 @@ my @acl_failed_calls;
     like( $@, qr/Unable to set owner-only ACL/, 'the ACL failure names the failed operation' );
 }
 is_deeply( \@acl_failed_calls,
-    [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path,
-        '/reset', '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ] ],
-    'a failed owner-only ACL call is surfaced without splitting reset and grant' );
+    [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' ),
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $acl_failed_calls[0][5] ] ],
+    'a failed owner-only ACL call is surfaced without partial continuation' );
 my @acl_grant_failed_calls;
 {
     no warnings 'redefine';
@@ -299,15 +316,15 @@ my @acl_grant_failed_calls;
         1;
     };
     ok( !$acl_grant_failed, 'a failed owner-only grant remains fatal after reset succeeds' );
-    like( $@, qr/icacls exited 1: injected grant failure/,
+    like( $@, qr/PowerShell exited 1: injected grant failure/,
         'a failed ACL operation preserves its grant failure diagnostic' );
 }
 is_deeply( \@acl_grant_failed_calls,
     [
-        [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path,
-          '/reset', '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ],
+        [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' ),
+          '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $acl_grant_failed_calls[0][5] ],
     ],
-    'a failed owner-only grant remains part of the single bounded ACL invocation' );
+    'a failed owner-only grant remains in the single bounded ACL invocation' );
 my $requested_acl_path = 'd:/a/runner_temp/challenge.tmp';
 my $rendered_acl_path = 'D:\\A\\RUNNER_TEMP\\CHALLENGE.TMP';
 my $rendered_acl_output = "$rendered_acl_path DOMAIN\\user:(F)\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n";
@@ -786,10 +803,12 @@ fixture also changes drive-letter case and slash spelling, while asserting
 that the parsed identity and flags remain unchanged. A second raw-output
 fixture places an unparsed ACE-like line after a valid owner entry and requires
 the verifier to report the ACL as unverifiable rather than accepting the
-partial parse. The setter pin requires one bounded C<icacls> operation that
-resets the ACL, removes inherited entries, and grants full control to the
-current user. A failure remains visible and is never split into a partially
-applied sequence.
+partial parse. The setter pin requires one bounded Windows PowerShell
+operation that gets the ACL by literal path, removes inherited and explicit
+entries, and grants full control to the current user. Path and identity are
+encoded as data in a UTF-16LE command; they are not interpolated into
+PowerShell source. A failure remains visible and is never split into a
+partially applied sequence.
 The environment probe uses the same exported key allowlist as both production
 startup paths. The command overlay fixture checks inherited values alongside
 skill and runtime-layer changes. Registry and readiness cleanup races are

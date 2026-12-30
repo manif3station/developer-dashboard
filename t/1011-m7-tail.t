@@ -69,6 +69,8 @@ use Config;
 use Errno qw(EAGAIN);
 use File::Spec;
 use File::Temp qw(tempdir tempfile);
+use Encode qw(decode);
+use MIME::Base64 qw(decode_base64);
 use FindBin qw($Bin);
 # R202 (proof #222): IO::Select must load at the top of the file.
 # _m7_wait_readable calls IO::Select->new, and test 172 (block 3f)
@@ -505,19 +507,25 @@ sub _m7_acl_spawns {
         close $fh or die "Unable to write $file: $!";
         is( Developer::Dashboard::Platform::windows_acl_set_owner_only($file), $file,
             'acl set owner only: file returns its path' );
-        is( $seen->[-1][5], 'ACME\jsmith:F', 'acl set owner only: file grant has no inherit flags' );
+        is( $seen->[-1][0], File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' ),
+            'acl set owner only: file uses the absolute PowerShell executable' );
+        my $file_acl_script = decode( 'UTF-16LE', decode_base64( $seen->[-1][5] ) );
+        like( $file_acl_script, qr/InheritanceFlags\]::None/,
+            'acl set owner only: file grant has no inherit flags' );
         my $subdir = File::Spec->catdir( $dir, 'sub' );
         mkdir $subdir or die "Unable to mkdir $subdir: $!";
         is( Developer::Dashboard::Platform::windows_acl_set_owner_only($subdir), $subdir,
             'acl set owner only: directory returns its path' );
-        is( $seen->[-1][5], 'ACME\jsmith:(OI)(CI)F', 'acl set owner only: directory grant carries OI and CI' );
+        my $dir_acl_script = decode( 'UTF-16LE', decode_base64( $seen->[-1][5] ) );
+        like( $dir_acl_script, qr/InheritanceFlags\]::ContainerInherit.*InheritanceFlags\]::ObjectInherit/s,
+            'acl set owner only: directory grant carries container and object inheritance' );
         is_deeply(
             _m7_acl_spawns($set_testimony),
-            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $file,
-                '/reset', '/inheritancelevel:r', '/grant:r', 'ACME\jsmith:F' ],
-              [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $subdir,
-                '/reset', '/inheritancelevel:r', '/grant:r', 'ACME\jsmith:(OI)(CI)F' ] ],
-            'acl set owner only: the icacls fake process testified both exact argvs' );
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' ),
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $seen->[0][5] ],
+              [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' ),
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $seen->[1][5] ] ],
+            'acl set owner only: the PowerShell fake testified both bounded argvs' );
     }
     my $died = eval { Developer::Dashboard::Platform::windows_acl_set_owner_only(undef); 1 };
     ok( !$died, 'acl set owner only: undef path dies' );
@@ -551,12 +559,11 @@ sub _m7_acl_spawns {
             Developer::Dashboard::Platform::windows_acl_set_owner_only( File::Spec->catfile( $dir, 'file.txt' ) );
             1;
         };
-        ok( !$died, 'acl set owner only: failing icacls dies' );
-        like( $@, qr/Unable to set owner-only ACL/, 'acl set owner only: failing icacls die message' );
+        ok( !$died, 'acl set owner only: failing PowerShell ACL update dies' );
+        like( $@, qr/Unable to set owner-only ACL/, 'acl set owner only: failing PowerShell die message' );
         is_deeply( _m7_acl_spawns($acl_testimony),
-            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ),
-                File::Spec->catfile( $dir, 'file.txt' ), '/reset', '/inheritancelevel:r',
-                '/grant:r', 'ACME\jsmith:F' ] ],
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' ),
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $acl_seen->[0][5] ] ],
             'acl set owner only: the failed atomic ACL fake testified its complete argv' );
     }
 }
@@ -597,7 +604,7 @@ sub _m7_acl_spawns {
         local $ENV{DD_TEST_WINDOWS_ACL} = '0';
         my ( $ok, $reason ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
         is( $ok, 0, 'acl probe: env 0 is incapable in list context' );
-        like( $reason, qr/icacls/, 'acl probe: env 0 reason names icacls' );
+        like( $reason, qr/PowerShell/, 'acl probe: env 0 reason names PowerShell' );
         is( scalar Developer::Dashboard::Platform::windows_acl_can_set_owner_only(), 0,
             'acl probe: env 0 is incapable in scalar context' );
     }

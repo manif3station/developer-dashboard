@@ -71,6 +71,17 @@ ok( !$unclean_start_result && $@ =~ /failed-start cleanup was not confirmed/,
     'an unconfirmed occupied-port cleanup prevents retry' );
 is( $unclean_start_server->{stop_calls}, 1,
     'the cleanup failure is surfaced without retrying the stop check' );
+my $stopped_companion = bless { pid => 41003 }, 'Local::Issue595::Companion';
+my $clearing_start_server = bless { companion => $stopped_companion }, 'Local::Issue595::ClearingStart';
+my $captured_failed_pid = eval { _stop_failed_companion_start($clearing_start_server) };
+is( $captured_failed_pid, 41003,
+    'failed-start cleanup returns the companion PID captured before controller stop' );
+ok( !defined $clearing_start_server->{companion},
+    'the confirmed failed-start stop clears its companion reference' );
+my $false_start_server = bless {}, 'Local::Issue595::FalseStart';
+my $false_start_result = eval { _stop_failed_companion_start($false_start_server); 1 };
+ok( !$false_start_result && $@ =~ /stop returned false without an error message/,
+    'a false stop result prevents replacing the failed controller' );
 
 my $requested_bind_error =
   'Unable to bind the websocket listener on 127.0.0.1:54321: Address already in use';
@@ -112,6 +123,11 @@ ok( !_retry_is_exact_occupied_port_collision(
         $requested_windows_bind_error, '127.0.0.1', 54321, [ 41001, 41002 ], 41001,
     ),
     'Windows access-denied output with multiple listener owners does not permit retry' );
+ok( !_retry_is_exact_occupied_port_collision(
+        $requested_bind_error . "\nWebSocket startup cleanup also failed: companion still running\n",
+        '127.0.0.1', 54321, [ 41001 ], 41001,
+    ),
+    'an occupied-port bind error with failed startup cleanup does not permit retry' );
 
 my $repo_root = File::Spec->catdir( $Bin, '..' );
 my $home = tempdir( CLEANUP => 1 );
@@ -587,9 +603,7 @@ sub _run_term_driver {
           if !_retry_is_exact_occupied_port_collision(
             $start_error, '127.0.0.1', $port, $owners, $expected_owner,
           );
-        _stop_failed_companion_start($server);
-        my $failed_companion = $server->{companion};
-        my $failed_pid = $failed_companion ? $failed_companion->pid : undef;
+        my $failed_pid = _stop_failed_companion_start($server);
         die "occupied-port startup left its failed companion alive\n"
           if defined $failed_pid && !process_exited($failed_pid);
         $paths = _paths_for( $home_path, 0 );
@@ -603,13 +617,16 @@ sub _run_term_driver {
 sub _stop_failed_companion_start {
     # Confirms the failed controller cleaned its companion and registry before
     # the occupied-port fixture replaces that controller. Input is the failed
-    # WebSocket controller; output is true or a visible cleanup exception.
+    # WebSocket controller; output is its captured companion PID, or a visible
+    # cleanup exception when the controller did not stop cleanly.
     my ($server) = @_;
-    my $stopped = eval { $server->stop; 1 };
+    my $companion = $server->{companion};
+    my $failed_pid = $companion ? $companion->pid : undef;
+    my $stopped = eval { $server->stop };
     die "occupied-port startup cleanup failed: "
       . ( $@ || 'stop returned false without an error message' )
       if !$stopped;
-    return 1;
+    return $failed_pid;
 }
 
 sub _retry_is_exact_occupied_port_collision {
@@ -621,6 +638,7 @@ sub _retry_is_exact_occupied_port_collision {
     # is true only for that exact occupied-port case.
     my ( $error, $host, $port, $owners, $expected_owner ) = @_;
     return 0 if !defined $error || ref $error || !defined $host || ref $host;
+    return 0 if $error =~ /startup cleanup also failed:/i;
     return 0 if !defined $port || $port !~ /\A[1-9][0-9]*\z/;
     return 0 if !defined $expected_owner || $expected_owner !~ /\A[1-9][0-9]*\z/;
     return 0 if ref($owners) ne 'ARRAY' || @{$owners} != 1;
@@ -695,6 +713,21 @@ sub stop {
     $self->{stop_calls}++;
     die "failed-start cleanup was not confirmed\n" if $self->{fail_stop};
     return 1;
+}
+package Local::Issue595::Companion;
+sub pid {
+    my ($self) = @_;
+    return $self->{pid};
+}
+package Local::Issue595::ClearingStart;
+sub stop {
+    my ($self) = @_;
+    delete $self->{companion};
+    return 1;
+}
+package Local::Issue595::FalseStart;
+sub stop {
+    return 0;
 }
 package main;
 

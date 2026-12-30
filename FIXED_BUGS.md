@@ -21,8 +21,9 @@
   terminal interrupts do not signal both processes. A registry file replaced
   between existence check and open now preserves the last complete snapshot,
   and readiness cleanup retries reuse the saved child exit status. Windows
-  challenge-file ACL reset, inheritance removal and owner grant now use the
-  supported /inheritancelevel:r switch in one bounded invocation.
+  challenge-file ACL update now uses Windows PowerShell ACL APIs in one bounded
+  invocation to remove inherited and explicit entries before granting the
+  current user full control.
 - Issue 595: WebSocket module loading could fail when the GoRoutine facade
   exposed `stdin_eof` for qualified calls but did not list it as an export.
   Both WebSocket modules now call the helper by its fully qualified name, and

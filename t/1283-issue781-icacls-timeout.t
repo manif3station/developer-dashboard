@@ -1,4 +1,4 @@
-# Issue 781 pins: bound the icacls and whoami spawns.
+# Issue 781 pins: bound icacls reads, PowerShell ACL updates, and whoami spawns.
 #
 # Mapped on master faa010c41a19, not done in any part: the
 # icacls read (Platform.pm _windows_icacls_aces), the icacls
@@ -48,8 +48,8 @@
 #   death; whoami answers no user. Each diagnostic names
 #   the path concerned, the spawn and the timeout. The
 #   spawned subtree is terminated, nothing left behind.
-# - The happy path is unchanged and silent: same parse,
-#   same set argv, same whoami identity, no new output.
+# - The happy path is unchanged and silent: same ACL parse,
+#   verified PowerShell update, same whoami identity, no new output.
 #
 # Every seat call runs in its own driver child under
 # Local::BoundedCommand, so on master a hanging seat reds
@@ -191,23 +191,22 @@ if ( $command =~ /(?:\A|[\\\/])whoami\.exe\z/i ) {
     print "dom\\user\n";
     exit 0;
 }
+if ( $command =~ /(?:\A|[\\\/])powershell\.exe\z/i ) {
+    if ( $mode eq 'fail' ) {
+        print STDERR "powershell781 refused\n";
+        exit 3;
+    }
+    print "owner-only ACL applied\n";
+    exit 0;
+}
 if ( $mode eq 'fail' ) {
     print STDERR "icacls781 refused\n";
     exit 3;
 }
 my ( $path, @acl_args ) = @argv;
 if (@acl_args) {
-    my $valid_set = @acl_args == 4
-      && $acl_args[0] eq '/reset'
-      && $acl_args[1] eq '/inheritancelevel:r'
-      && $acl_args[2] eq '/grant:r'
-      && $acl_args[3] =~ /\A.+:(?:\(OI\)\(CI\))?F\z/;
-    if ( !$valid_set ) {
-        print STDERR "icacls781 rejected an unknown or incomplete ACL switch\n";
-        exit 87;
-    }
-    print "Successfully processed 1 files\n";
-    exit 0;
+    print STDERR "icacls781 refuses unexpected setter arguments\n";
+    exit 87;
 }
 print "$path DOM\\user:(OI)(CI)(F)\n";
 print "    DOM\\other:(F)\n" if $mode eq 'other';
@@ -409,8 +408,8 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
     my $run = drive( seat => 'set', paths => [$dir], mode => 'ok' );
     like( $run->{result}, qr/answer=set=\Q$dir\E/, 'control: the set succeeds and answers the path' )
       or diag diag_run($run);
-    like( $run->{marker_text}, qr/\t\Q$ENV{SystemRoot}\E\\System32\\icacls\.exe\t\Q$dir\E\t\/reset\t\/inheritancelevel:r\t\/grant:r\tDOM\\user:\(OI\)\(CI\)F\n/,
-        'control: reset and owner-only grant use one valid icacls operation' ) or diag diag_run($run);
+    like( $run->{marker_text}, qr/\t\Q$ENV{SystemRoot}\E\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe\t-NoLogo\t-NoProfile\t-NonInteractive\t-EncodedCommand\t[A-Za-z0-9+\/=]+\n/,
+        'control: owner-only grant uses one bounded noninteractive PowerShell operation' ) or diag diag_run($run);
     is( $run->{err_text}, '', 'control: the happy set adds no output' );
 }
 {
@@ -475,16 +474,16 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
 # --- The set that never answers ---
 {
     my $run = drive( seat => 'set', paths => [$dir], mode => 'hang' );
-    ok( $run->{marker_text} =~ /icacls(?:\.exe)?\t\Q$dir\E\t\/reset/,
-        'premise: the unanswering icacls reset really was spawned' )
+    ok( $run->{marker_text} =~ /powershell\.exe\t-NoLogo\t-NoProfile\t-NonInteractive\t-EncodedCommand\t[A-Za-z0-9+\/=]+/i,
+        'premise: the unanswering PowerShell ACL command really was spawned' )
       or diag diag_run($run);
     ok( at_timeout($run),
-        'an unanswering icacls set stops at the named timeout' )
+        'an unanswering PowerShell ACL update stops at the named timeout' )
       or diag diag_run($run);
     like( $run->{result}, qr/error=/, 'a timed-out set keeps the fail-closed death, never a silent success' )
       or diag diag_run($run);
-    ok( names_timeout( $run, $dir, 'icacls' ),
-        'the set timeout diagnostic names the path, icacls and the timeout' )
+    ok( names_timeout( $run, $dir, 'PowerShell' ),
+        'the set timeout diagnostic names the path, PowerShell and the timeout' )
       or diag diag_run($run);
 }
 
@@ -608,7 +607,7 @@ SKIP: {
         1;
     };
     my $file_set_error = $@;
-    ok( $file_set, 'the combined icacls operation sets an owner-only file DACL' ) or diag $file_set_error;
+    ok( $file_set, 'the bounded PowerShell operation sets an owner-only file DACL' ) or diag $file_set_error;
     my ( $file_owner_only, $file_reason ) = Developer::Dashboard::Platform::windows_acl_is_owner_only($native_file);
     is( $file_owner_only, 1, 'the native file DACL is owner-only after the combined operation' )
       or diag $file_reason // 'the native file DACL was not proven owner-only';
@@ -618,7 +617,7 @@ SKIP: {
         1;
     };
     my $dir_set_error = $@;
-    ok( $dir_set, 'the combined icacls operation sets an owner-only directory DACL' ) or diag $dir_set_error;
+    ok( $dir_set, 'the bounded PowerShell operation sets an owner-only directory DACL' ) or diag $dir_set_error;
     my ( $dir_owner_only, $dir_reason ) = Developer::Dashboard::Platform::windows_acl_is_owner_only($native_dir);
     is( $dir_owner_only, 1, 'the native directory DACL is owner-only after the combined operation' )
       or diag $dir_reason // 'the native directory DACL was not proven owner-only';
@@ -635,12 +634,12 @@ t/1283-issue781-icacls-timeout.t - icacls and whoami spawns are bounded
 =head1 PURPOSE
 
 Pins issue 781 on master faa010c41a19: the icacls read, the
-icacls set and the whoami fallback in Platform.pm each stop
+PowerShell ACL update and the whoami fallback in Platform.pm each stop
 at one named timeout when the spawn never answers, the
 diagnostic names the path, the spawn and the timeout, a
 timed-out read degrades undef exactly as an icacls failure
-and never verifies a path owner-only, the set keeps its
-fail-closed death, the spawned subtree is terminated, a
+and never verifies a path owner-only, the PowerShell setter keeps
+its fail-closed death, the spawned subtree is terminated, a
 serial chain of three directories finishes bounded with
 each path named, and the happy path parses, grants and
 identifies exactly as before with no new output. The named
@@ -651,11 +650,14 @@ netstat and git seats are out of scope.
 
 =head1 WHY IT EXISTS
 
-The read runs first for every directory in every ensure_dir
+The ACL reader runs first for every directory in every ensure_dir
 chain and every secured file, synchronously and unbounded,
 so a home on a dead UNC share was a silent hang per path
-with nothing named and Ctrl-C the only way out. The
-degrading wrappers catch a failure, never a hang.
+with nothing named and Ctrl-C the only way out. The ACL
+setter and identity fallback had the same unbounded process
+risk. The timeout now bounds all three spawns, while failed
+ACL reads degrade to unverifiable and failed setters remain
+fatal.
 
 =head1 WHEN TO USE
 

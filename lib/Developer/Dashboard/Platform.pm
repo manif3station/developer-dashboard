@@ -11,6 +11,8 @@ use File::Copy qw(copy);
 use File::Spec;
 use File::Spec::Win32 ();
 use File::Temp qw(tempdir tempfile);
+use Encode qw(encode);
+use MIME::Base64 qw(encode_base64);
 
 use Developer::Dashboard::Platform::TempSteward ();
 use Developer::Dashboard::PathIdentity qw(_ancestor_walk_at_bound _ancestor_walk_examinable);
@@ -40,8 +42,8 @@ our $OS_NAME = $^O;
 our $EXEC_LAUNCHER = sub { exec @_ };
 our $SYSTEM_LAUNCHER = sub { system @_ };
 
-# Issue 781: the one deadline the icacls read, the icacls set
-# and the whoami fallback share, in milliseconds. Short enough
+# Issue 781: the one deadline the icacls read, PowerShell ACL update,
+# and whoami fallback share, in milliseconds. Short enough
 # that a serial ensure_dir chain on a dead share is a delay,
 # long enough for a healthy icacls. A package variable so a
 # test can state the timeout it judges; the diagnostic names
@@ -334,7 +336,7 @@ sub _slurp_raw_file {
 }
 
 # _bounded_acl_capture(@argv)
-# Issue 781: runs one icacls or whoami spawn under
+# Issue 781: runs one icacls, PowerShell, or whoami spawn under
 # $WINDOWS_ACL_TIMEOUT_MS and captures its output through
 # _capture, so byte-exactness and handle restoration keep the
 # standing guarantees: the child inherits the redirected raw
@@ -415,6 +417,50 @@ sub _windows_system32_icacls {
     die "Missing Windows SystemRoot for icacls\n"
       if !defined $system_root || $system_root eq '' || !File::Spec::Win32->file_name_is_absolute($system_root);
     return File::Spec::Win32->catfile( $system_root, 'System32', 'icacls.exe' );
+}
+
+# _windows_system32_powershell()
+# Resolves the inbox Windows PowerShell executable without consulting PATH.
+# Input: none; uses the native SystemRoot environment value.
+# Output: absolute path to WindowsPowerShell\\v1.0\\powershell.exe. Dies
+# when SystemRoot is missing or invalid rather than selecting another program.
+sub _windows_system32_powershell {
+    my $system_root = $ENV{SystemRoot};
+    die "Missing Windows SystemRoot for PowerShell ACL updates\n"
+      if !defined $system_root || $system_root eq '' || !File::Spec::Win32->file_name_is_absolute($system_root);
+    return File::Spec::Win32->catfile( $system_root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' );
+}
+
+# _windows_owner_only_acl_command($path, $user, $is_dir)
+# Builds a PowerShell command that replaces one path's DACL with a single
+# allow rule for the current user. Path and identity travel as UTF-8 base64
+# data, never as PowerShell source, so quotes and metacharacters remain data.
+# Input: filesystem path, resolved Windows identity, and directory boolean.
+# Output: an argument list for noninteractive Windows PowerShell.
+sub _windows_owner_only_acl_command {
+    my ( $path, $user, $is_dir ) = @_;
+    my $path64 = encode_base64( encode( 'UTF-8', $path ), '' );
+    my $user64 = encode_base64( encode( 'UTF-8', $user ), '' );
+    my $script = join "\n",
+      q{$ErrorActionPreference = 'Stop'},
+      q{$path = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('} . $path64 . q{'))},
+      q{$user = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('} . $user64 . q{'))},
+      q[try {],
+      q{    $acl = Get-Acl -LiteralPath $path -ErrorAction Stop},
+      q{    $acl.SetAccessRuleProtection($true, $false)},
+      q{    foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleSpecific($rule) }},
+      q{    $inheritance = [System.Security.AccessControl.InheritanceFlags]::None},
+      ( $is_dir
+          ? q{    $inheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit}
+          : q{} ),
+      q{    $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($user, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritance, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)},
+      q{    [void]$acl.AddAccessRule($rule)},
+      q{    Set-Acl -LiteralPath $path -AclObject $acl -ErrorAction Stop},
+      q[} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }],
+      q{};
+    $script =~ s/\n\n/\n/g;
+    my $encoded = encode_base64( encode( 'UTF-16LE', $script ), '' );
+    return ( _windows_system32_powershell(), '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded );
 }
 
 # _windows_system32_whoami()
@@ -672,8 +718,8 @@ sub _in_test_mode {
 
 # windows_acl_set_owner_only($path)
 # Replaces one path's Windows DACL, removes inheritance, then grants full
-# control only to the current user in one bounded icacls invocation. Reset
-# discards existing explicit ACEs on the path; it does not change ACLs on
+# control only to the current user in one bounded PowerShell invocation. It
+# removes inherited and explicit ACEs from this path; it does not change ACLs on
 # existing directory children. Directories
 # get container/object inherit flags so newly created children inherit the
 # owner-only DACL.
@@ -682,19 +728,17 @@ sub _in_test_mode {
 # set owner-only ACLs. With the switch absent nothing changes.
 # Input: file or directory path string.
 # Output: the path string. Dies when the user cannot be determined or
-# icacls fails, with the icacls output attached so the failure is diagnosable.
+# PowerShell fails, with its output attached so the failure is diagnosable.
 sub windows_acl_set_owner_only {
     my ($path) = @_;
     die "Missing path for Windows owner-only ACL\n" if !defined $path || $path eq '';
     return $path if _in_test_mode();
     my $user = _windows_current_user($path);
     die "Unable to determine the current Windows user for owner-only ACL on $path\n" if !defined $user;
-    my $grant = -d $path ? "$user:(OI)(CI)F" : "$user:F";
-    my $icacls = _windows_system32_icacls();
-    my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture(
-        $icacls, $path, '/reset', '/inheritancelevel:r', '/grant:r', $grant );
-    die "Unable to set owner-only ACL on $path: icacls timed out after $ms ms\n" if $timed_out;
-    die sprintf "Unable to set owner-only ACL on %s: icacls exited %d: %s%s\n", $path, $rc, $out, $err if $rc != 0;
+    my @command = _windows_owner_only_acl_command( $path, $user, -d $path ? 1 : 0 );
+    my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture(@command);
+    die "Unable to set owner-only ACL on $path: PowerShell timed out after $ms ms\n" if $timed_out;
+    die sprintf "Unable to set owner-only ACL on %s: PowerShell exited %d: %s%s\n", $path, $rc, $out, $err if $rc != 0;
     return $path;
 }
 
@@ -703,11 +747,11 @@ sub windows_acl_set_owner_only {
 # Input: boolean, 1 when the environment can set owner-only ACLs.
 # Output: in list context ($ok, $reason); in scalar context $ok alone.
 #   $reason is undef when capable; when incapable it names the missing
-#   owner-only ACL capability and icacls, the mechanism that cannot do it.
+#   owner-only ACL capability and Windows PowerShell, the mechanism that cannot do it.
 sub _acl_probe_result {
     my ($ok) = @_;
     return wantarray ? ( 1, undef ) : 1 if $ok;
-    my $reason = 'cannot set owner-only ACLs: icacls cannot grant an owner-only ACL in this environment';
+    my $reason = 'cannot set owner-only ACLs: Windows PowerShell cannot apply an owner-only ACL in this environment';
     return wantarray ? ( 0, $reason ) : 0;
 }
 
@@ -719,7 +763,7 @@ sub _acl_probe_result {
 # Output: in list context ($ok, $reason); in scalar context $ok alone.
 #   $ok is 1 when the environment can set owner-only ACLs, 0 when it
 #   cannot. $reason is undef when capable; when incapable it names the
-#   missing owner-only ACL capability and icacls.
+#   missing owner-only ACL capability and Windows PowerShell.
 # $ENV{DD_TEST_WINDOWS_ACL} is the simulation hook, following the existing
 # DD_TEST_* pattern: '0' forces incapable (the tester sandbox shape), '1'
 # forces capable, anything else means a real check. The verdict never

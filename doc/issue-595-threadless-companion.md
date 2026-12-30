@@ -38,11 +38,12 @@ the control pipe remains the orderly shutdown path.
 On Windows, ACL verification retries a non-owner identity mismatch with the
 canonical account returned by bounded `whoami`, while keeping account names
 out of failure categories and diagnostics.
-The owner-only challenge ACL combines reset, the supported `/inheritancelevel:r`
-switch, and the current-user grant in one bounded `icacls` invocation. A
-challenge ACL update
-failure stops companion startup; the challenge path is not re-read to permit
-continuation. Runtime files and directories use a separate rule: after an ACL
+The owner-only challenge ACL uses Windows PowerShell ACL APIs in one bounded
+invocation. It removes inherited and explicit entries, then grants the current
+user full control. The path and identity are encoded as data rather than
+interpolated into PowerShell source. A challenge ACL update failure stops
+companion startup; the challenge path is not re-read to permit continuation.
+Runtime files and directories use a separate rule: after an ACL
 setter failure, `PathRegistry` continues only when a fresh read proves that the
 path is already owner-only. Broad or unreadable runtime ACLs remain fatal. The
 code reports either ACL operation failure to the caller. The parent keeps the last complete
