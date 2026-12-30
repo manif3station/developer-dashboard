@@ -3,15 +3,43 @@
 use strict;
 use warnings;
 
+use Config ();
+use File::Path qw(make_path);
 use File::Spec;
+use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 58;
+use Test::More tests => 59;
 
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
 use lib File::Spec->catdir( $Bin, 'lib' );
 use Local::WebSocketProbe;
+use Developer::Dashboard::PerlEnv ();
 use Developer::Dashboard::WebSocket::Companion ();
 use Developer::Dashboard::WebSocket::Companion::Environment qw(windows_child_environment);
+
+my $socket_library_root = tempdir( CLEANUP => 1 );
+my %socket_library_paths = map { $_ => File::Spec->catdir( $socket_library_root, $_ ) }
+  qw(site_arch site_lib core_arch core_lib);
+make_path( values %socket_library_paths );
+{
+    local %Config::Config = (
+        %Config::Config,
+        archlibexp     => $socket_library_paths{core_arch},
+        privlibexp     => $socket_library_paths{core_lib},
+        sitearchexp    => $socket_library_paths{site_arch},
+        sitelibexp     => $socket_library_paths{site_lib},
+        vendorarchexp  => '',
+        vendorlibexp   => '',
+    );
+    my @perl_paths = Developer::Dashboard::PerlEnv->perl5lib_list(
+        env      => {},
+        existing => [],
+        extra    => [],
+    );
+    is_deeply( \@perl_paths,
+        [ @socket_library_paths{qw(site_arch site_lib core_arch core_lib)} ],
+        'installed site Socket module and XS stay ahead of an older core pair' );
+}
 
 my $child_environment = windows_child_environment(
     'C:\\Strawberry\\perl\\bin',
@@ -311,7 +339,9 @@ binds an XS-backed loopback listener before the application pins run.
 =head1 WHY THIS TEST EXISTS
 
 The Windows dependency installer can select a Socket.pm and native XS pair
-that loads but fails when a real listener is created. The preflight places
+that loads but fails when a real listener is created. The pin checks that the
+Perl bootstrap keeps installed site architecture and library paths ahead of
+an older core Socket pair, then verifies that the Windows preflight places
 configured site architecture and library paths on
 C<PERL5LIB>, removes case-insensitive duplicate paths, reports the resolved
 Socket.pm and the loaded Socket shared object recorded by DynaLoader, then
