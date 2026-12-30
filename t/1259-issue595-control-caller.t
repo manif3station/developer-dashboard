@@ -260,7 +260,7 @@ my @acl_set_calls;
 is_deeply( \@acl_set_calls,
     [
         [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path,
-          '/reset', '/inheritance:r', '/grant:r', 'DOMAIN\\user:F' ],
+          '/reset', '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ],
     ],
     'challenge ACL applies reset, inheritance removal and owner grant in one bounded invocation' );
 my @acl_failed_calls;
@@ -282,7 +282,7 @@ my @acl_failed_calls;
 }
 is_deeply( \@acl_failed_calls,
     [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path,
-        '/reset', '/inheritance:r', '/grant:r', 'DOMAIN\\user:F' ] ],
+        '/reset', '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ] ],
     'a failed owner-only ACL call is surfaced without splitting reset and grant' );
 my @acl_grant_failed_calls;
 {
@@ -305,7 +305,7 @@ my @acl_grant_failed_calls;
 is_deeply( \@acl_grant_failed_calls,
     [
         [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path,
-          '/reset', '/inheritance:r', '/grant:r', 'DOMAIN\\user:F' ],
+          '/reset', '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ],
     ],
     'a failed owner-only grant remains part of the single bounded ACL invocation' );
 my $requested_acl_path = 'd:/a/runner_temp/challenge.tmp';
@@ -786,9 +786,10 @@ fixture also changes drive-letter case and slash spelling, while asserting
 that the parsed identity and flags remain unchanged. A second raw-output
 fixture places an unparsed ACE-like line after a valid owner entry and requires
 the verifier to report the ACL as unverifiable rather than accepting the
-partial parse. The setter pin requires a bounded C<icacls /reset> operation
-followed by a bounded inheritance-removal and owner-grant operation. A reset
-failure stops before the second operation; a later failure remains visible.
+partial parse. The setter pin requires one bounded C<icacls> operation that
+resets the ACL, removes inherited entries, and grants full control to the
+current user. A failure remains visible and is never split into a partially
+applied sequence.
 The environment probe uses the same exported key allowlist as both production
 startup paths. The command overlay fixture checks inherited values alongside
 skill and runtime-layer changes. Registry and readiness cleanup races are

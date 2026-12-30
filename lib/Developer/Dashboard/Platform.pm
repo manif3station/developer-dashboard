@@ -692,7 +692,7 @@ sub windows_acl_set_owner_only {
     my $grant = -d $path ? "$user:(OI)(CI)F" : "$user:F";
     my $icacls = _windows_system32_icacls();
     my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture(
-        $icacls, $path, '/reset', '/inheritance:r', '/grant:r', $grant );
+        $icacls, $path, '/reset', '/inheritancelevel:r', '/grant:r', $grant );
     die "Unable to set owner-only ACL on $path: icacls timed out after $ms ms\n" if $timed_out;
     die sprintf "Unable to set owner-only ACL on %s: icacls exited %d: %s%s\n", $path, $rc, $out, $err if $rc != 0;
     return $path;

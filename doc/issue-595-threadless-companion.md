@@ -38,7 +38,7 @@ the control pipe remains the orderly shutdown path.
 On Windows, ACL verification retries a non-owner identity mismatch with the
 canonical account returned by bounded `whoami`, while keeping account names
 out of failure categories and diagnostics.
-The owner-only challenge ACL combines reset, the supported `/inheritance:r`
+The owner-only challenge ACL combines reset, the supported `/inheritancelevel:r`
 switch, and the current-user grant in one bounded `icacls` invocation. A
 challenge ACL update
 failure stops companion startup; the challenge path is not re-read to permit

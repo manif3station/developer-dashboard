@@ -21,7 +21,7 @@ Unreleased
     browser traffic reaching the companion directly. A startup failure that
     permits degraded serving leaves plain HTTP available, with live streams
     unavailable; a WebSocket bind failure aborts background startup.
-  - Windows owner-only challenge ACL setup now uses the supported /inheritance:r
+  - Windows owner-only challenge ACL setup now uses the supported /inheritancelevel:r
     switch with reset and the owner grant in one bounded icacls invocation.
     The Issue 595 caller pin covers successful and failed ACL updates.
   - The WebSocket runtime now checks the GoRoutine stdin-EOF helper by its
