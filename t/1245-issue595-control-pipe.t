@@ -125,6 +125,7 @@ my $start_attempted = 1;
 my $started = eval { $server->start; 1 };
 my $start_error = $@;
 END {
+    local $?;
     if ($start_attempted) {
         my $stopped = eval { $server->stop };
         my $stop_error = $@;

@@ -47,6 +47,7 @@ my $start_attempted = 1;
 my ( $owner1, $ticks1, $safe1 ) = ( undef, undef, 0 );
 my ( $owner2, $ticks2, $safe2 ) = ( undef, undef, 0 );
 END {
+    local $?;
     if ($start_attempted) {
         my $stopped = eval { $server->stop };
         my $stop_error = $@;

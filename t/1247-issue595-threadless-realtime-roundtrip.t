@@ -74,7 +74,7 @@ my $server = Developer::Dashboard::WebSocket->new( paths => $paths, setup_second
 my $start_attempted = 1;
 my $started = eval { $server->start; 1 };
 my $start_error = $@;
-END { eval { $server->stop } if $start_attempted }
+END { local $?; eval { $server->stop } if $start_attempted }
 ok( $started, 'the WebSocket runtime starts for the realtime roundtrip' )
   or diag $start_error;
 
