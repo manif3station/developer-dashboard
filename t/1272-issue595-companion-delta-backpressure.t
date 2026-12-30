@@ -21,7 +21,7 @@ use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::WebSocket;
 use Local::WebSocketProbe;
 
-plan tests => 20;
+plan tests => 24;
 
 # Classify one nonblocking socket write result. Positive bytes mean progress,
 # EAGAIN/EWOULDBLOCK prove backpressure, and all other outcomes are failures.
@@ -51,6 +51,18 @@ sub _is_retryable_bind_collision {
       : 0;
 }
 
+# _stop_failed_companion_start($server)
+# Confirms cleanup before a failed bind attempt can be retried. Input is the
+# failed production server object. Output is true, or a visible cleanup error.
+sub _stop_failed_companion_start {
+    my ($server) = @_;
+    my $cleaned = eval { $server->stop; 1 };
+    die "WebSocket companion cleanup after a bind collision failed: "
+      . ( $@ || 'stop returned false without an error message' )
+      if !$cleaned;
+    return 1;
+}
+
 # _start_companion_with_free_port($paths, $config)
 # Starts a production companion on a probed loopback port, retrying only an
 # explicit address-in-use collision from another parallel test. Inputs are
@@ -67,9 +79,30 @@ sub _start_companion_with_free_port {
         return ( $server, 1, undef ) if $started;
         $last_error = $@ || 'WebSocket companion startup failed without an error message';
         last if !_is_retryable_bind_collision($last_error);
+        _stop_failed_companion_start($server);
     }
     return ( $server, 0, $last_error );
 }
+
+{
+    package Local::FailedStartCleanup;
+    sub stop {
+        my ($self) = @_;
+        $self->{stop_calls}++;
+        die "cleanup was not confirmed\n" if $self->{fail_cleanup};
+        return 1;
+    }
+}
+
+my $cleaned_server = bless {}, 'Local::FailedStartCleanup';
+my $cleanup_result = eval { _stop_failed_companion_start($cleaned_server); 1 };
+ok( $cleanup_result, 'a failed companion start can be explicitly stopped before retry' );
+is( $cleaned_server->{stop_calls}, 1, 'the failed companion receives one cleanup attempt' );
+my $unclean_server = bless { fail_cleanup => 1 }, 'Local::FailedStartCleanup';
+my $unclean_result = eval { _stop_failed_companion_start($unclean_server); 1 };
+ok( !$unclean_result && $@ =~ /cleanup was not confirmed/,
+    'an unconfirmed failed-start cleanup remains an explicit error' );
+is( $unclean_server->{stop_calls}, 1, 'the cleanup failure is not hidden by another attempt' );
 
 is( _is_retryable_bind_collision(
         'WebSocket companion startup failed: Unable to bind the websocket listener on 127.0.0.1:34547: Address already in use' ),
@@ -320,6 +353,8 @@ an unrelated socket error fails the staging proof instead of being counted as
 backpressure. Startup retries only an explicit loopback "Address already in
 use" collision, which can happen while this pin runs alongside other tests;
 permission, socket, protocol, and other startup errors fail immediately.
+Before selecting another port, the failed server receives an explicit stop
+call; an unconfirmed cleanup aborts the retry with its error visible.
 
 =head1 EXAMPLES
 
