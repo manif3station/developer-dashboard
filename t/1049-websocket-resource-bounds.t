@@ -3,7 +3,6 @@ use warnings;
 
 use File::Spec;
 use FindBin qw($Bin);
-use IO::Select;
 use IO::Socket::INET;
 use Test::More;
 use Config ();
@@ -20,9 +19,8 @@ use Developer::Dashboard::IndicatorStore;
 # Item 80, Hugo scan loop F2: the listener's pre-subscription resource
 # bounds. The handshake head is capped, a fragmented message is
 # capped in total at the single-frame payload cap, and concurrent
-# clients are bounded - in each case the excess connection is dropped
-# on the existing drop path, and a client inside every bound is
-# unaffected.
+# clients are bounded - in each case excess input is refused or closed,
+# while a client inside every bound is unaffected.
 
 my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
 
@@ -119,10 +117,18 @@ SKIP: {
         my ( $sock, $status ) = Local::WebSocketProbe::ws_handshake($port);
         ok( $sock && $status && $status =~ /101/, 'handshake for the fragmented cap case' );
         my $chunk = 'a' x 1_572_864;
-        Local::WebSocketProbe::ws_send_frame( $sock, fin => 0, opcode => 1, payload => $chunk );
-        Local::WebSocketProbe::ws_send_frame( $sock, fin => 0, opcode => 0, payload => $chunk );
-        Local::WebSocketProbe::ws_send_frame( $sock, fin => 1, opcode => 0, payload => $chunk );
-        ok( Local::WebSocketProbe::ws_socket_closed( $sock, 10 ),
+        my $first_frame = Local::WebSocketProbe::ws_send_frame(
+            $sock, fin => 0, opcode => 1, payload => $chunk, timeout => 30,
+        );
+        my $second_frame = Local::WebSocketProbe::ws_send_frame(
+            $sock, fin => 0, opcode => 0, payload => $chunk, timeout => 30,
+        );
+        my $final_frame = Local::WebSocketProbe::ws_send_frame(
+            $sock, fin => 1, opcode => 0, payload => $chunk, timeout => 30,
+        );
+        ok( $first_frame && $second_frame && $final_frame,
+            'all three complete fragments are written to the server' );
+        ok( Local::WebSocketProbe::ws_socket_closed( $sock, 30 ),
             'a fragmented message past the total cap is dropped' );
         close $sock;
     }
@@ -139,27 +145,27 @@ SKIP: {
         close $sock;
     }
 
-    # The concurrent-client bound: with 128 handshaked connections
-    # held open, at least the excess over the bound is dropped, while
-    # an early connection still answers.
+    # The concurrent-client bound: the listener upgrades no more than
+    # MAX_CLIENTS connections. The next handshake gets an explicit 503
+    # and closes; a client inside the bound still answers.
     {
         my @held;
+        my ( $refused_sock, $refused_status );
         for ( 1 .. 128 ) {
             my ( $sock, $status ) = Local::WebSocketProbe::ws_handshake($port);
-            last if !$sock || !$status || $status !~ /101/;
+            if ( !$sock || !$status || $status !~ /101/ ) {
+                ( $refused_sock, $refused_status ) = ( $sock, $status );
+                last;
+            }
             push @held, $sock;
         }
         Time::HiRes::sleep(1);
-        my $dropped = 0;
-        for my $sock (@held) {
-            my $sel = IO::Select->new($sock);
-            next if !$sel->can_read(0);
-            my $byte = '';
-            my $n    = sysread( $sock, $byte, 1 );
-            $dropped++ if !defined $n || $n == 0;
-        }
-        ok( $dropped >= 1,
-            "concurrent clients are bounded (held 128, $dropped dropped by the server)" );
+        is( scalar @held, Developer::Dashboard::WebSocket::MAX_CLIENTS(),
+            'the listener upgrades exactly MAX_CLIENTS held connections' );
+        like( $refused_status // '', qr/^HTTP\/1\.1 503\b/,
+            'the first handshake past MAX_CLIENTS is refused with 503' );
+        ok( $refused_sock && Local::WebSocketProbe::ws_socket_closed( $refused_sock, 3 ),
+            'the refused over-cap handshake is closed' );
         Local::WebSocketProbe::ws_send_frame( $held[0], opcode => 9, payload => 'bound-check' )
           if $held[0];
         my ( $op, $payload ) =
@@ -167,6 +173,7 @@ SKIP: {
         ok( $op && $op == 10 && $payload eq 'bound-check',
             'an early connection inside the bound still answers a ping' );
         close $_ for @held;
+        close $refused_sock if $refused_sock;
     }
 }
 eval { $server->stop } if $server;
@@ -185,8 +192,9 @@ t/1049-websocket-resource-bounds.t - pins for the WebSocket listener's resource 
 Prove that the listener bounds what an unauthenticated caller can
 make it hold: the handshake head is capped, a fragmented message is
 capped in total at the single-frame payload cap, and concurrent
-clients are bounded, with the excess dropped on the existing drop
-path in each case.
+clients are bounded. Handshake and fragmented-input violations are
+closed. A handshake beyond the upgraded-client count cap is refused
+with HTTP 503, and an in-cap connection remains usable.
 
 =head1 WHY IT EXISTS
 
@@ -198,7 +206,10 @@ deadline, continuation fragments were reassembled with no total cap
 no count limit. A single hostile or stuck client could therefore
 grow the serving process's memory without limit. These pins hold the
 three bounds and, just as important, hold that a client inside every
-bound - including one speaking in fragments - is unaffected.
+bound - including one speaking in fragments - is unaffected. The
+connection-count pin distinguishes a refused upgrade from a dropped
+already-upgraded socket: the first 64 may stay open, while the next
+handshake gets HTTP 503 and is closed.
 
 =head1 WHEN TO USE
 
@@ -219,15 +230,16 @@ for the control subscription's collector.
 =head1 EXAMPLES
 
 The head case sends a 512 KB header line with no terminator and
-expects the drop; the fragment case sends three 1.5 MB fragments and
-expects the drop past 4 MB in total; the bound case holds 128
-handshaked connections and expects at least the excess dropped while
-the first still answers a ping.
+expects the drop; the fragment case writes three 1.5 MB fragments,
+checks that each was fully sent, and expects the drop past 4 MB in
+total; the bound case attempts 128 handshakes, expects exactly
+C<MAX_CLIENTS> upgraded sockets and a 503/close for the next, then
+proves the first still answers a ping.
 
 =head1 EXPECTED STATE
 
 Against code without the bounds, the head, fragment and bound cases
-fail (nothing is ever dropped); with them, every assertion passes,
-including the in-cap fragment control.
+fail; with them, every assertion passes, including the in-cap
+fragment control and the explicit over-cap handshake refusal.
 
 =cut
