@@ -8,7 +8,7 @@ use File::Temp qw(tempdir);
 use Encode qw(decode encode);
 use MIME::Base64 qw(decode_base64);
 use FindBin qw($Bin);
-use Test::More tests => 122;
+use Test::More tests => 127;
 use Errno qw(EACCES ENOENT);
 use Time::HiRes qw(CLOCK_MONOTONIC clock_gettime time sleep);
 
@@ -419,6 +419,34 @@ is( $decoded_whoami_user, $unicode_acl_user,
     'whoami output is decoded with the OEM code page before returning identity text' );
 is( $decoded_acl_failure,
     undef, 'ANSI environment identity matches the same OEM-rendered ACL identity as Unicode' );
+my $mixed_domain = 'ACM' . chr(0x00E9);
+my $mixed_username = 'Jos' . chr(0x20AC);
+my ( $mixed_identity, @mixed_native_values );
+{
+    no warnings 'redefine';
+    my $native_text = \&Developer::Dashboard::Platform::_windows_native_text;
+    local *Developer::Dashboard::Platform::_windows_native_encoding = sub { return 'cp1252' };
+    local *Developer::Dashboard::Platform::_windows_native_text = sub {
+        push @mixed_native_values, $_[0];
+        return $native_text->(@_);
+    };
+    local $ENV{USERDOMAIN} = $mixed_domain;
+    local $ENV{USERNAME} = encode( 'cp1252', $mixed_username );
+    $mixed_identity = Developer::Dashboard::Platform::_windows_current_user();
+}
+is( $mixed_identity, $mixed_domain . '\\' . $mixed_username,
+    'mixed Unicode domain and ANSI username are decoded separately before joining' );
+is_deeply( \@mixed_native_values, [ encode( 'cp1252', $mixed_username ), $mixed_domain ],
+    'the native decoder receives domain and username as separate source values' );
+my ( $supported_oem_encoding, $unsupported_oem_error );
+{
+    $supported_oem_encoding = Developer::Dashboard::Platform::_windows_oem_encoding_name(437);
+    eval { Developer::Dashboard::Platform::_windows_oem_encoding_name(99999); 1 };
+    $unsupported_oem_error = $@;
+}
+is( $supported_oem_encoding, 'cp437', 'supported OEM code pages resolve to their Encode name' );
+like( $unsupported_oem_error, qr/99999.*no Encode mapping/i,
+    'unsupported OEM code pages fail with the numeric page in the diagnostic' );
 my $powershell_child_environment;
 {
     local $ENV{SystemRoot} = 'C:\\Windows';
@@ -434,6 +462,17 @@ is( $powershell_child_environment->{PSModulePath}, join( ';',
     'Windows PowerShell receives only its system, program and user module directories' );
 unlike( $powershell_child_environment->{PSModulePath}, qr{\\PowerShell\\7(?:\\|;|\z)}i,
     'PowerShell 7 module directories are excluded from the Windows PowerShell child environment' );
+my $safe_optional_powershell_environment;
+{
+    local $ENV{SystemRoot} = 'C:\\Windows';
+    local $ENV{ProgramFiles} = 'C:\\Program Files';
+    local $ENV{USERPROFILE} = 'C:\\Users\\runner;C:\\unsafe';
+    $safe_optional_powershell_environment = Developer::Dashboard::Platform::_windows_powershell_environment();
+}
+is( $safe_optional_powershell_environment->{PSModulePath}, join( ';',
+        'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules',
+        'C:\\Program Files\\WindowsPowerShell\\Modules' ),
+    'an unsafe optional profile module path is excluded without failing ACL setup' );
 my $captured_powershell_spawn_options;
 {
     no warnings 'redefine';
@@ -971,6 +1010,11 @@ entries, and grants full control to the current user. Path and identity are
 encoded as data in a UTF-16LE command; they are not interpolated into
 PowerShell source. A failure remains visible and is never split into a
 partially applied sequence.
+The same section exercises CP1252 ANSI input against CP437 OEM output,
+including a mixed Unicode domain and byte-valued username decoded separately.
+It proves that unsupported OEM pages fail with an explicit diagnostic and
+unsafe optional PowerShell module roots are omitted without rejecting the ACL
+operation.
 The environment probe uses the same exported key allowlist as both production
 startup paths. The command overlay fixture checks inherited values alongside
 skill and runtime-layer changes. Registry and readiness cleanup races are

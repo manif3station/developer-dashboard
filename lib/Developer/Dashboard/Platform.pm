@@ -440,8 +440,9 @@ sub _windows_system32_powershell {
 # Builds an environment override for Windows PowerShell 5.1 that excludes
 # PowerShell 7 module directories inherited by Perl. Input: none; reads the
 # Windows system root, Program Files and user profile from the environment.
-# Output: a hash reference with the inbox, program-wide and user Windows
-# PowerShell module directories; invalid configured roots die explicitly.
+# Output: a hash reference with the inbox and each safe optional Windows
+# PowerShell module directory; an invalid SystemRoot dies explicitly and
+# invalid optional roots are excluded.
 sub _windows_powershell_environment {
     my $system_root = $ENV{SystemRoot};
     die "Missing Windows SystemRoot for PowerShell module path\n"
@@ -454,7 +455,7 @@ sub _windows_powershell_environment {
     for my $root_name (qw(ProgramFiles USERPROFILE)) {
         my $root = $ENV{$root_name};
         next if !defined $root || $root eq '';
-        die "Invalid Windows $root_name for PowerShell module path\n"
+        next
           if ref $root || !File::Spec::Win32->file_name_is_absolute($root)
           || index( $root, ';' ) >= 0 || index( $root, "\0" ) >= 0;
         push @directories,
@@ -525,9 +526,22 @@ sub _windows_oem_encoding {
     my $oem_api = Win32::API->new( 'kernel32', 'GetOEMCP', '', 'N' )
       or die "Unable to resolve the Windows OEM code page for ACL output\n";
     my $oem = $oem_api->Call();
+    return _windows_oem_encoding_name($oem);
+}
+
+# _windows_oem_encoding_name($codepage)
+# Resolves a Windows OEM code-page number to an encoding supported by Encode.
+# Input: numeric code page reported by the operating system. Output: UTF-8 or
+# its cpNNN name; invalid or unsupported pages die with an explicit diagnostic.
+sub _windows_oem_encoding_name {
+    my ($oem) = @_;
     die "Windows OEM code page is unreadable for ACL output\n"
-      if !defined $oem || $oem !~ /\A\d+\z/ || $oem < 1;
-    return $oem == 65001 ? 'UTF-8' : "cp$oem";
+      if !defined $oem || ref $oem || $oem !~ /\A\d+\z/ || $oem < 1;
+    return 'UTF-8' if $oem == 65001;
+    my $name = "cp$oem";
+    die "Windows OEM code page $oem has no Encode mapping for ACL output\n"
+      if !Encode::find_encoding($name);
+    return $name;
 }
 
 # _windows_native_text($value, $encoding)
@@ -646,9 +660,11 @@ sub _terminate_acl_spawn {
 sub _windows_current_user {
     my ( $path, $force_whoami ) = @_;
     if ( !$force_whoami && defined $ENV{USERNAME} && $ENV{USERNAME} ne '' ) {
+        my $encoding = _windows_native_encoding();
+        my $username = _windows_native_text( $ENV{USERNAME}, $encoding );
         my $identity = defined $ENV{USERDOMAIN} && $ENV{USERDOMAIN} ne ''
-          ? "$ENV{USERDOMAIN}\\$ENV{USERNAME}" : $ENV{USERNAME};
-        return _windows_native_text( $identity, _windows_native_encoding() );
+          ? _windows_native_text( $ENV{USERDOMAIN}, $encoding ) . "\\$username" : $username;
+        return $identity;
     }
     my ( $out, undef, $rc, $timed_out, $ms ) = _bounded_acl_capture(_windows_system32_whoami());
     if ($timed_out) {

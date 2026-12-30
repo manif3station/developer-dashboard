@@ -6,9 +6,12 @@
   account bytes as Latin-1, changing characters outside ASCII before
   PowerShell read them, and redirected icacls and whoami output was parsed as
   UTF-8 regardless of the console code page. ACL inputs now decode using the
-  active Windows ANSI code page and command output uses the active OEM code
-  page, preserving already-decoded Unicode. The bounded PowerShell child
-  filters inherited PowerShell 7 module directories. The control-caller pin
+  active Windows ANSI code page, with domain and account components decoded
+  separately, and command output uses the active OEM code page after checking
+  that Encode supports it. Already-decoded Unicode is preserved. The bounded
+  PowerShell child filters inherited PowerShell 7 module directories and
+  excludes unsafe optional module roots without refusing ACL setup. The
+  control-caller pin
   covers Unicode path and identity parsing, the child environment, bounded
   waits before reaping refusal children, and forced cleanup as a failed
   refusal check.

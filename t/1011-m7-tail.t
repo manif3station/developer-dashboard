@@ -500,8 +500,12 @@ sub _m7_acl_spawns {
 # runs through _capture on every call below.
 {
     no warnings 'redefine';
-    local *Developer::Dashboard::Platform::_windows_native_encoding = sub { return 'UTF-8' };
-    local *Developer::Dashboard::Platform::_windows_oem_encoding = sub { return 'UTF-8' };
+    my $native_encoding = \&Developer::Dashboard::Platform::_windows_native_encoding;
+    my $oem_encoding = \&Developer::Dashboard::Platform::_windows_oem_encoding;
+    local *Developer::Dashboard::Platform::_windows_native_encoding = $IS_WINDOWS
+      ? $native_encoding : sub { return 'UTF-8' };
+    local *Developer::Dashboard::Platform::_windows_oem_encoding = $IS_WINDOWS
+      ? $oem_encoding : sub { return 'UTF-8' };
     my $dir = tempdir( CLEANUP => 1 );
     local $ENV{SystemRoot} = 'C:\\Windows';
     my ( $stub_ok, $seen, $set_testimony ) = _m7_acl_fake( "Successfully processed 1 files\n", 0 );

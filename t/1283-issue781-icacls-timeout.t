@@ -149,6 +149,38 @@ my $fake = write_file(
     <<'FAKE'
 use strict;
 use warnings;
+use Encode qw(encode decode FB_CROAK);
+
+# code_page_encoding($api_name)
+# Resolves an ANSI or OEM Windows code-page API to an Encode name. Input: the
+# kernel32 query name. Output: a supported Encode name, or a clear error.
+sub code_page_encoding {
+    my ($api_name) = @_;
+    return 'UTF-8' if $^O ne 'MSWin32';
+    require Win32::API;
+    my $api = Win32::API->new( 'kernel32', $api_name, '', 'N' )
+      or die "Unable to resolve $api_name for fake ACL output\n";
+    my $code_page = $api->Call();
+    die "$api_name returned an unreadable code page for fake ACL output\n"
+      if !defined $code_page || $code_page !~ /\A\d+\z/ || $code_page < 1;
+    return 'UTF-8' if $code_page == 65001;
+    my $name = "cp$code_page";
+    die "$api_name code page $code_page has no Encode mapping for fake ACL output\n"
+      if !Encode::find_encoding($name);
+    return $name;
+}
+
+my $ansi_encoding = code_page_encoding('GetACP');
+my $oem_encoding = code_page_encoding('GetOEMCP');
+# output_oem($text)
+# Writes fake command output as redirected console bytes. Input: Unicode text.
+# Output: encoded bytes on stdout using the active OEM code page.
+sub output_oem {
+    my ($text) = @_;
+    binmode STDOUT;
+    print encode( $oem_encoding, $text, FB_CROAK );
+}
+
 my ( $command, @argv ) = @ARGV;
 my $mode = $ENV{DD781_MODE} || 'ok';
 if ( my $marker = $ENV{DD781_MARKER} ) {
@@ -182,13 +214,13 @@ if ( $mode eq 'bytes' ) {
     exit 0;
 }
 if ( $mode eq 'crlf' ) {
-    binmode STDOUT;
     my ($path) = @argv;
-    print "$path DOM\\user:(OI)(CI)(F)\r\nSuccessfully processed 1 files\r\n";
+    my $path_text = decode( $ansi_encoding, $path, FB_CROAK );
+    output_oem("$path_text DOM\\user:(OI)(CI)(F)\r\nSuccessfully processed 1 files\r\n");
     exit 0;
 }
 if ( $command =~ /(?:\A|[\\\/])whoami\.exe\z/i ) {
-    print "dom\\user\n";
+    output_oem("dom\\user\n");
     exit 0;
 }
 if ( $command =~ /(?:\A|[\\\/])powershell\.exe\z/i ) {
@@ -208,9 +240,11 @@ if (@acl_args) {
     print STDERR "icacls781 refuses unexpected setter arguments\n";
     exit 87;
 }
-print "$path DOM\\user:(OI)(CI)(F)\n";
-print "    DOM\\other:(F)\n" if $mode eq 'other';
-print "Successfully processed 1 files; Failed processing 0 files\n";
+my $path_text = decode( $ansi_encoding, $path, FB_CROAK );
+my $output = "$path_text DOM\\user:(OI)(CI)(F)\n";
+$output .= "    DOM\\other:(F)\n" if $mode eq 'other';
+$output .= "Successfully processed 1 files; Failed processing 0 files\n";
+output_oem($output);
 exit 0;
 FAKE
 );
@@ -680,7 +714,9 @@ reds its cells instead of the file. The public
 windows_acl_is_owner_only cells skip by name off real
 Windows; a skip is never a pass. The generated driver uses a UTF-8
 native-code-page stub so cross-platform ACL seats do not load the
-Windows-only C<Win32::API> lookup.
+Windows-only C<Win32::API> lookup. The fake decodes native path arguments with
+the active ANSI page, then emits both LF and CRLF ACL output shapes with the
+OEM page to match redirected Windows tool output.
 
 =head1 WHAT USES IT
 
