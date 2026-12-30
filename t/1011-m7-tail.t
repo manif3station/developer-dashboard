@@ -90,6 +90,11 @@ use Developer::Dashboard::GoRoutine ();
 require_ok('Developer::Dashboard::Platform');
 
 my $IS_WINDOWS = $^O eq 'MSWin32';
+if ( !$IS_WINDOWS ) {
+    no warnings 'redefine';
+    *Developer::Dashboard::Platform::_windows_native_encoding = sub { return 'UTF-8' };
+    *Developer::Dashboard::Platform::_windows_oem_encoding = sub { return 'UTF-8' };
+}
 my $REPO_ROOT  = File::Spec->catdir( $Bin, '..' );
 
 # _child_perl5lib($repo_root): the PERL5LIB a spawned child perl
@@ -494,6 +499,9 @@ sub _m7_acl_spawns {
 # with a real icacls argv fake. The __ANON__ capture closure at line 289
 # runs through _capture on every call below.
 {
+    no warnings 'redefine';
+    local *Developer::Dashboard::Platform::_windows_native_encoding = sub { return 'UTF-8' };
+    local *Developer::Dashboard::Platform::_windows_oem_encoding = sub { return 'UTF-8' };
     my $dir = tempdir( CLEANUP => 1 );
     local $ENV{SystemRoot} = 'C:\\Windows';
     my ( $stub_ok, $seen, $set_testimony ) = _m7_acl_fake( "Successfully processed 1 files\n", 0 );
@@ -8741,7 +8749,9 @@ then keep it green under C<prove -lr t> before release. It runs
 in-process only: no child process counts toward coverage, so every
 cell is driven inside the test process with localised variables,
 stubbed subs, fake executables on a prepended PATH, and temp
-directories. The local run recipe is C<perl -Ilib -Iblib/lib
+directories. The cross-platform owner-only ACL fake also supplies a
+UTF-8 native-code-page stub, so Unix coverage does not load the Windows-only
+C<Win32::API> lookup. The local run recipe is C<perl -Ilib -Iblib/lib
 -Iblib/arch t/1011-m7-tail.t> with PERL5LIB holding both the user
 CPAN lib and the checkout local lib. The local cover recipe is
 C<PERL5OPT=-MDevel::Cover PERL5LIB=&lt;repo&gt;/local/lib/perl5 perl

@@ -1313,7 +1313,7 @@ Printing a rendered page uses a print-only style: the product background becomes
 
 Security-sensitive changes require an OWASP ASVS review and a cross-check against the OWASP Top 10, alongside repository security checks. The repository checklist still lists the fourteen ASVS 4.0 chapters; OWASP ASVS 5.0.0 has seventeen, and the remap of the checklist and its evidence to those chapters is still owed, so full ASVS 5.0 coverage is not claimed.
 
-On Windows, a failed owner-only ACL update permits runtime startup to continue only after a fresh ACL read confirms that the path is already owner-only. An inherited, broad, or unreadable ACL remains a fatal error so secret-bearing runtime files are not used without verified protection.
+On Windows, owner-only ACL setup decodes native paths and account identities with the active ANSI code page and decodes redirected C<icacls> and C<whoami> output with the active OEM code page. Already-decoded Unicode is preserved. The bounded Windows PowerShell child receives only Windows PowerShell module directories, excluding inherited PowerShell 7 paths. Broad or unreadable ACLs remain fatal; startup can continue after a setter failure only when a fresh ACL read confirms owner-only access. Cross-platform ACL fixtures provide code-page stubs so their fakes do not load Windows-only APIs.
 
 WebSocket companion shutdown uses the earlier of its two-second wait limit and the absolute shared stop deadline when one is active. A companion that does not exit remains owned for a later stop retry.
 

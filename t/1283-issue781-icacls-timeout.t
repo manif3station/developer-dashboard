@@ -241,6 +241,11 @@ my ( $seat, @paths ) = @ARGV;
 delete $ENV{DD_TEST_MODE};
 open STDERR, '>:raw', $ENV{DD781_ERR} or die $!;
 require Developer::Dashboard::Platform;
+if ( $^O ne 'MSWin32' ) {
+    no warnings 'redefine';
+    *Developer::Dashboard::Platform::_windows_native_encoding = sub { return 'UTF-8' };
+    *Developer::Dashboard::Platform::_windows_oem_encoding = sub { return 'UTF-8' };
+}
 my $fake = $ENV{DD781_FAKE};
 no warnings 'once';
 $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = $ENV{DD781_TIMEOUT_MS};
@@ -673,7 +678,9 @@ child against a fake command that testifies before it hangs,
 so no share, server or network is needed and a hanging seat
 reds its cells instead of the file. The public
 windows_acl_is_owner_only cells skip by name off real
-Windows; a skip is never a pass.
+Windows; a skip is never a pass. The generated driver uses a UTF-8
+native-code-page stub so cross-platform ACL seats do not load the
+Windows-only C<Win32::API> lookup.
 
 =head1 WHAT USES IT
 

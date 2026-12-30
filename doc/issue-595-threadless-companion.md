@@ -42,9 +42,13 @@ The owner-only challenge ACL uses Windows PowerShell ACL APIs in one bounded
 invocation. It removes inherited and explicit entries, then grants the current
 user full control. The path and identity are encoded as data rather than
 interpolated into PowerShell source. Unflagged native path and identity bytes
-are decoded with the active Windows code page before UTF-8 encoding; already
-decoded Unicode is preserved. A challenge ACL update failure stops
-companion startup; the challenge path is not re-read to permit continuation.
+are decoded with the active Windows ANSI code page before UTF-8 encoding;
+redirected `icacls` and `whoami` output is decoded with the active OEM code
+page. Already-decoded Unicode is preserved. The bounded PowerShell child gets
+only Windows PowerShell module directories, excluding inherited PowerShell 7
+paths. Cross-platform ACL fixtures stub both code-page lookups. A challenge ACL
+update failure stops companion startup; the challenge path is not re-read to
+permit continuation.
 Runtime files and directories use a separate rule: after an ACL
 setter failure, `PathRegistry` continues only when a fresh read proves that the
 path is already owner-only. Broad or unreadable runtime ACLs remain fatal. The

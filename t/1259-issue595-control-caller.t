@@ -5,10 +5,10 @@ use warnings;
 
 use File::Spec;
 use File::Temp qw(tempdir);
-use Encode qw(decode);
+use Encode qw(decode encode);
 use MIME::Base64 qw(decode_base64);
 use FindBin qw($Bin);
-use Test::More tests => 115;
+use Test::More tests => 122;
 use Errno qw(EACCES ENOENT);
 use Time::HiRes qw(CLOCK_MONOTONIC clock_gettime time sleep);
 
@@ -18,6 +18,12 @@ use Developer::Dashboard::Platform qw(is_real_windows windows_acl_is_owner_only)
 use Developer::Dashboard::WebSocket::Companion;
 use Developer::Dashboard::WebSocket::ControlChannel;
 require Developer::Dashboard::WebSocket;
+
+if ( $^O ne 'MSWin32' ) {
+    no warnings 'redefine';
+    *Developer::Dashboard::Platform::_windows_native_encoding = sub { return 'UTF-8' };
+    *Developer::Dashboard::Platform::_windows_oem_encoding = sub { return 'UTF-8' };
+}
 
 local $ENV{SystemRoot} = 'C:\\Windows';
 
@@ -366,6 +372,8 @@ my @acl_capture_argv;
 my $rendered_aces;
 {
     no warnings 'redefine';
+    local *Developer::Dashboard::Platform::_windows_native_encoding = sub { return 'UTF-8' };
+    local *Developer::Dashboard::Platform::_windows_oem_encoding = sub { return 'UTF-8' };
     local *Developer::Dashboard::Platform::_bounded_acl_capture = sub {
         @acl_capture_argv = @_;
         return ( $rendered_acl_output, '', 0, 0, 3000 );
@@ -377,6 +385,79 @@ is_deeply( \@acl_capture_argv,
     'the ACL parser uses the System32 tool through the bounded native capture' );
 is_deeply( $rendered_aces, [ [ 'DOMAIN\\user', '(F)' ] ],
     'the ACL parser accepts a Windows-normalized path prefix and preserves the exact ACE' );
+my $unicode_acl_path = 'C:\\Users\\Jos' . chr(0x00E9) . '\\challenge.tmp';
+my $unicode_acl_user = 'ACME\\Jos' . chr(0x00E9);
+my $ansi_acl_path = encode( 'cp1252', $unicode_acl_path );
+my $oem_acl_output = encode( 'cp437', $unicode_acl_path . ' ' . $unicode_acl_user . ":(F)\r\n" );
+my ( $decoded_acl_aces, $decoded_acl_user, $decoded_whoami_user, $decoded_acl_failure );
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::Platform::_windows_native_encoding = sub { return 'cp1252' };
+    local *Developer::Dashboard::Platform::_windows_oem_encoding = sub { return 'cp437' };
+    local $ENV{USERDOMAIN} = 'ACME';
+    local $ENV{USERNAME} = encode( 'cp1252', 'Jos' . chr(0x00E9) );
+    local *Developer::Dashboard::Platform::_bounded_acl_capture = sub {
+        return ( $oem_acl_output, '', 0, 0, 3000 );
+    };
+    $decoded_acl_aces = Developer::Dashboard::Platform::_windows_icacls_aces($ansi_acl_path);
+    $decoded_acl_user = Developer::Dashboard::Platform::_windows_current_user();
+    $decoded_acl_failure = Developer::Dashboard::Platform::_windows_acl_owner_only_failure_reason(
+        $unicode_acl_path, $decoded_acl_user, $decoded_acl_aces );
+    local $ENV{USERDOMAIN};
+    local $ENV{USERNAME};
+    delete @ENV{qw(USERDOMAIN USERNAME)};
+    local *Developer::Dashboard::Platform::_bounded_acl_capture = sub {
+        return ( encode( 'cp437', $unicode_acl_user . "\r\n" ), '', 0, 0, 3000 );
+    };
+    $decoded_whoami_user = Developer::Dashboard::Platform::_windows_current_user();
+}
+is_deeply( $decoded_acl_aces, [ [ $unicode_acl_user, '(F)' ] ],
+    'ACL output is decoded as OEM text and its Unicode path prefix is stripped by character length' );
+is( $decoded_acl_user, $unicode_acl_user,
+    'environment account bytes are decoded with the ANSI code page before comparison' );
+is( $decoded_whoami_user, $unicode_acl_user,
+    'whoami output is decoded with the OEM code page before returning identity text' );
+is( $decoded_acl_failure,
+    undef, 'ANSI environment identity matches the same OEM-rendered ACL identity as Unicode' );
+my $powershell_child_environment;
+{
+    local $ENV{SystemRoot} = 'C:\\Windows';
+    local $ENV{ProgramFiles} = 'C:\\Program Files';
+    local $ENV{USERPROFILE} = 'C:\\Users\\runner';
+    local $ENV{PSModulePath} = 'C:\\Program Files\\PowerShell\\7\\Modules';
+    $powershell_child_environment = Developer::Dashboard::Platform::_windows_powershell_environment();
+}
+is( $powershell_child_environment->{PSModulePath}, join( ';',
+        'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules',
+        'C:\\Program Files\\WindowsPowerShell\\Modules',
+        'C:\\Users\\runner\\Documents\\WindowsPowerShell\\Modules' ),
+    'Windows PowerShell receives only its system, program and user module directories' );
+unlike( $powershell_child_environment->{PSModulePath}, qr{\\PowerShell\\7(?:\\|;|\z)}i,
+    'PowerShell 7 module directories are excluded from the Windows PowerShell child environment' );
+my $captured_powershell_spawn_options;
+{
+    no warnings 'redefine';
+    local $^O = 'MSWin32';
+    local $ENV{SystemRoot} = 'C:\\Windows';
+    local $ENV{ProgramFiles} = 'C:\\Program Files';
+    local $ENV{USERPROFILE} = 'C:\\Users\\runner';
+    local $ENV{PSModulePath} = 'C:\\Program Files\\PowerShell\\7\\Modules';
+    local *Developer::Dashboard::GoRoutine::spawn = sub {
+        my ( $argv, $options ) = @_;
+        $captured_powershell_spawn_options = $options;
+        return 7654;
+    };
+    local *Developer::Dashboard::Platform::_collect_acl_spawn = sub { return 0 };
+    Developer::Dashboard::Platform::_bounded_acl_capture(
+        File::Spec::Win32->catfile( $ENV{SystemRoot}, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' ),
+        '-NoProfile' );
+}
+is_deeply( $captured_powershell_spawn_options,
+    {
+        process_group => 1,
+        job_object    => 1,
+        env           => $powershell_child_environment,
+    }, 'the bounded Windows PowerShell spawn receives the filtered module environment' );
 my @identity_probe_commands;
 my ( $canonical_identity_ok, $canonical_identity_reason );
 {

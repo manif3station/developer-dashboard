@@ -378,9 +378,14 @@ sub _bounded_acl_capture {
         sub {
             my $pid = eval {
                 require Developer::Dashboard::GoRoutine;
+                my %spawn_options = ( process_group => 1, job_object => 1 );
+                if ( $^O eq 'MSWin32'
+                    && lc( $argv[0] // '' ) eq lc( _windows_system32_powershell() ) ) {
+                    $spawn_options{env} = _windows_powershell_environment();
+                }
                 Developer::Dashboard::GoRoutine::spawn(
                     \@argv,
-                    { process_group => 1, job_object => 1 } );
+                    \%spawn_options );
             };
             if ( !defined $pid || $pid < 1 ) {
                 my $reason = $@;
@@ -431,6 +436,37 @@ sub _windows_system32_powershell {
     return File::Spec::Win32->catfile( $system_root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' );
 }
 
+# _windows_powershell_environment()
+# Builds an environment override for Windows PowerShell 5.1 that excludes
+# PowerShell 7 module directories inherited by Perl. Input: none; reads the
+# Windows system root, Program Files and user profile from the environment.
+# Output: a hash reference with the inbox, program-wide and user Windows
+# PowerShell module directories; invalid configured roots die explicitly.
+sub _windows_powershell_environment {
+    my $system_root = $ENV{SystemRoot};
+    die "Missing Windows SystemRoot for PowerShell module path\n"
+      if !defined $system_root || ref $system_root
+      || !File::Spec::Win32->file_name_is_absolute($system_root)
+      || index( $system_root, ';' ) >= 0 || index( $system_root, "\0" ) >= 0;
+    my @directories = (
+        File::Spec::Win32->catdir( $system_root, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules' ),
+    );
+    for my $root_name (qw(ProgramFiles USERPROFILE)) {
+        my $root = $ENV{$root_name};
+        next if !defined $root || $root eq '';
+        die "Invalid Windows $root_name for PowerShell module path\n"
+          if ref $root || !File::Spec::Win32->file_name_is_absolute($root)
+          || index( $root, ';' ) >= 0 || index( $root, "\0" ) >= 0;
+        push @directories,
+          $root_name eq 'ProgramFiles'
+          ? File::Spec::Win32->catdir( $root, 'WindowsPowerShell', 'Modules' )
+          : File::Spec::Win32->catdir( $root, 'Documents', 'WindowsPowerShell', 'Modules' );
+    }
+    my %seen;
+    @directories = grep { !$seen{ lc File::Spec::Win32->canonpath($_) }++ } @directories;
+    return { PSModulePath => join ';', @directories };
+}
+
 # _windows_owner_only_acl_command($path, $user, $is_dir)
 # Builds a PowerShell command that replaces one path's DACL with a single
 # allow rule for the current user. Path and identity travel as UTF-8 base64
@@ -478,6 +514,20 @@ sub _windows_native_encoding {
     die "Windows ANSI code page is unreadable for ACL data\n"
       if !defined $acp || $acp !~ /\A\d+\z/ || $acp < 1;
     return $acp == 65001 ? 'UTF-8' : "cp$acp";
+}
+
+# _windows_oem_encoding()
+# Resolves the active Windows OEM code page used by redirected console output.
+# Input: none; reads the OEM code page from kernel32. Output: Encode name for
+# that page, or an error if Windows cannot report a valid page.
+sub _windows_oem_encoding {
+    require Win32::API;
+    my $oem_api = Win32::API->new( 'kernel32', 'GetOEMCP', '', 'N' )
+      or die "Unable to resolve the Windows OEM code page for ACL output\n";
+    my $oem = $oem_api->Call();
+    die "Windows OEM code page is unreadable for ACL output\n"
+      if !defined $oem || $oem !~ /\A\d+\z/ || $oem < 1;
+    return $oem == 65001 ? 'UTF-8' : "cp$oem";
 }
 
 # _windows_native_text($value, $encoding)
@@ -596,7 +646,9 @@ sub _terminate_acl_spawn {
 sub _windows_current_user {
     my ( $path, $force_whoami ) = @_;
     if ( !$force_whoami && defined $ENV{USERNAME} && $ENV{USERNAME} ne '' ) {
-        return defined $ENV{USERDOMAIN} && $ENV{USERDOMAIN} ne '' ? "$ENV{USERDOMAIN}\\$ENV{USERNAME}" : $ENV{USERNAME};
+        my $identity = defined $ENV{USERDOMAIN} && $ENV{USERDOMAIN} ne ''
+          ? "$ENV{USERDOMAIN}\\$ENV{USERNAME}" : $ENV{USERNAME};
+        return _windows_native_text( $identity, _windows_native_encoding() );
     }
     my ( $out, undef, $rc, $timed_out, $ms ) = _bounded_acl_capture(_windows_system32_whoami());
     if ($timed_out) {
@@ -604,6 +656,7 @@ sub _windows_current_user {
         return;
     }
     return if $rc != 0;
+    $out = _windows_native_text( $out, _windows_oem_encoding() );
     $out =~ s/\s+\z//;
     return $out ne '' ? $out : undef;
 }
@@ -632,6 +685,8 @@ sub _windows_icacls_aces {
         return;
     }
     return if $rc != 0;
+    my $path_text = _windows_native_text( $path, _windows_native_encoding() );
+    $out = _windows_native_text( $out, _windows_oem_encoding() );
     my @aces;
     for my $line ( split /\r?\n/, $out ) {
         $line =~ s/^\s+//;
@@ -641,8 +696,8 @@ sub _windows_icacls_aces {
         # exact path passed in before parsing the ACE. icacls separates the
         # displayed path from its first ACE with whitespace; later lines hold
         # one ACE each.
-        if ( _windows_acl_path_prefix_matches( $line, $path ) ) {
-            $line = substr( $line, length($path) );
+        if ( _windows_acl_path_prefix_matches( $line, $path_text ) ) {
+            $line = substr( $line, length($path_text) );
             $line =~ s/^\s+//;
         }
         if ( $line =~ /\A(.+?):((?:\([^)]*\))+)\z/ ) {
@@ -655,8 +710,8 @@ sub _windows_icacls_aces {
 }
 
 # _windows_acl_path_prefix_matches($line, $path)
-# Compares the path prefix emitted by icacls with the requested Windows path.
-# Input: one raw icacls output line and the path passed to icacls. Output: 1
+# Compares the decoded path prefix emitted by icacls with the requested path.
+# Input: one Unicode icacls output line and the ANSI-decoded Windows path. Output: 1
 # when the line begins with the same path after Windows case/separator
 # normalization and the whitespace delimiter icacls prints before its first
 # ACE; otherwise 0. This only recognizes the path prefix and does not change
