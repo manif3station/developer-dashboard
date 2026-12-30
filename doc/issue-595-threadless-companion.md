@@ -31,6 +31,9 @@ separate full environment snapshot for command launches. Both are encoded as
 base64 key/value byte pairs in the bounded private frame. This preserves the
 parent's command environment without applying unrelated values to companion
 bootstrap state.
+On Windows, ACL verification retries a non-owner identity mismatch with the
+canonical account returned by bounded `whoami`, while keeping account names
+out of failure categories and diagnostics.
 If a serving-loop callback throws, the supervisor explicitly tears down that
 generation's producers, client sockets, listener, and empty registry before
 starting another generation. Cleanup failures remain visible and stop the

@@ -6,7 +6,7 @@ use warnings;
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 85;
+use Test::More tests => 87;
 use Errno qw(EACCES);
 use Time::HiRes qw(time sleep);
 
@@ -190,6 +190,28 @@ is_deeply( \@acl_capture_argv,
     'the ACL parser uses the System32 tool through the bounded native capture' );
 is_deeply( $rendered_aces, [ [ 'DOMAIN\\user', '(F)' ] ],
     'the ACL parser accepts a Windows-normalized path prefix and preserves the exact ACE' );
+my @identity_probe_commands;
+my ( $canonical_identity_ok, $canonical_identity_reason );
+{
+    no warnings qw(redefine once);
+    local $ENV{USERNAME} = 'runneradmin';
+    local $ENV{USERDOMAIN} = 'ENVIRONMENT-DOMAIN';
+    local *Developer::Dashboard::Platform::is_real_windows = sub { 1 };
+    local *Developer::Dashboard::Platform::_bounded_acl_capture = sub {
+        my ($command) = @_;
+        if ( $command eq 'whoami' ) {
+            push @identity_probe_commands, 'whoami';
+            return ( "CANONICAL\\runneradmin\n", '', 0, 0, 10 );
+        }
+        return ( "$acl_set_path CANONICAL\\runneradmin:(F)\n", '', 0, 0, 10 );
+    };
+    ( $canonical_identity_ok, $canonical_identity_reason ) =
+      Developer::Dashboard::Platform::windows_acl_is_owner_only($acl_set_path);
+}
+is( $canonical_identity_ok, 1,
+    'a canonical whoami identity verifies the owner when the environment domain alias differs' );
+is_deeply( \@identity_probe_commands, ['whoami'],
+    'the owner identity fallback invokes bounded whoami only after a principal mismatch' );
 
 my $acl_reason_cases = [
     [ undef, [ [ 'DOMAIN\\user', '(F)' ] ], 'identity-unavailable', 'missing owner identity' ],

@@ -492,19 +492,21 @@ sub _terminate_acl_spawn {
     return;
 }
 
-# _windows_current_user($path)
+# _windows_current_user($path, $force_whoami)
 # Resolves the current Windows account as the DOMAIN\user identity icacls
 # prints. The environment names come first (a logon always sets them); whoami
 # is the fallback for a service logon without them. whoami lower-cases the
-# spelling, so callers must compare identities case-insensitively.
+# spelling, so callers must compare identities case-insensitively. When the
+# optional force_whoami input is true, it bypasses environment aliases so ACL
+# verification can retry a principal mismatch with Windows' reported identity.
 # The whoami spawn is bounded (issue 781): a timeout answers
 # no user and warns one line naming the path concerned,
 # whoami and the timeout, never an invented identity.
-# Input: the path concerned, when the caller has one.
+# Input: optional path concerned and optional boolean force_whoami.
 # Output: DOMAIN\user string, or undef when neither source can answer.
 sub _windows_current_user {
-    my ($path) = @_;
-    if ( defined $ENV{USERNAME} && $ENV{USERNAME} ne '' ) {
+    my ( $path, $force_whoami ) = @_;
+    if ( !$force_whoami && defined $ENV{USERNAME} && $ENV{USERNAME} ne '' ) {
         return defined $ENV{USERDOMAIN} && $ENV{USERDOMAIN} ne '' ? "$ENV{USERDOMAIN}\\$ENV{USERNAME}" : $ENV{USERNAME};
     }
     my ( $out, undef, $rc, $timed_out, $ms ) = _bounded_acl_capture('whoami');
@@ -602,6 +604,12 @@ sub windows_acl_is_owner_only {
     return wantarray ? ( undef, 'identity-unavailable' ) : undef if !defined $user;
     my $aces = _windows_icacls_aces($path);
     my $reason = _windows_acl_owner_only_failure_reason( $path, $user, $aces );
+    if ( defined $reason && $reason eq 'non-owner-entry' ) {
+        my $canonical_user = _windows_current_user( $path, 1 );
+        if ( defined $canonical_user && lc($canonical_user) ne lc($user) ) {
+            $reason = _windows_acl_owner_only_failure_reason( $path, $canonical_user, $aces );
+        }
+    }
     if ( defined $reason ) {
         return wantarray ? ( undef, $reason ) : undef
           if $reason eq 'identity-unavailable' || $reason eq 'acl-unavailable';
