@@ -636,10 +636,11 @@ sub _in_test_mode {
 }
 
 # windows_acl_set_owner_only($path)
-# Replaces one path's Windows DACL with a single full-control ACE for the
-# current user and disables inheritance, so no other account keeps access
-# through an inherited entry. Directories get container/object inherit
-# flags so children created inside inherit the same owner-only DACL.
+# Resets one path's Windows DACL, removes inheritance, then grants full
+# control only to the current user. This discards existing explicit ACEs on
+# the path; it does not change ACLs on existing directory children. Directories
+# get container/object inherit flags so newly created children inherit the
+# owner-only DACL.
 # In test mode (R400) the lock is not applied: the path is returned
 # untouched, so securing a directory succeeds on a machine that cannot
 # set owner-only ACLs. With the switch absent nothing changes.
