@@ -11,7 +11,7 @@ use File::Copy qw(copy);
 use File::Spec;
 use File::Spec::Win32 ();
 use File::Temp qw(tempdir tempfile);
-use Encode qw(encode);
+use Encode qw(decode encode FB_CROAK LEAVE_SRC);
 use MIME::Base64 qw(encode_base64);
 
 use Developer::Dashboard::Platform::TempSteward ();
@@ -439,8 +439,11 @@ sub _windows_system32_powershell {
 # Output: an argument list for noninteractive Windows PowerShell.
 sub _windows_owner_only_acl_command {
     my ( $path, $user, $is_dir ) = @_;
-    my $path64 = encode_base64( encode( 'UTF-8', $path ), '' );
-    my $user64 = encode_base64( encode( 'UTF-8', $user ), '' );
+    my $encoding = _windows_native_encoding();
+    my $path_text = _windows_native_text( $path, $encoding );
+    my $user_text = _windows_native_text( $user, $encoding );
+    my $path64 = encode_base64( encode( 'UTF-8', $path_text, FB_CROAK | LEAVE_SRC ), '' );
+    my $user64 = encode_base64( encode( 'UTF-8', $user_text, FB_CROAK | LEAVE_SRC ), '' );
     my $script = join "\n",
       q{$ErrorActionPreference = 'Stop'},
       q{$path = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('} . $path64 . q{'))},
@@ -461,6 +464,33 @@ sub _windows_owner_only_acl_command {
     $script =~ s/\n\n/\n/g;
     my $encoded = encode_base64( encode( 'UTF-16LE', $script ), '' );
     return ( _windows_system32_powershell(), '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded );
+}
+
+# _windows_native_encoding()
+# Resolves the active Windows ANSI code page for undecoded native byte strings.
+# Input: none; reads the Windows ANSI code page from kernel32. Output: Encode
+# name for that code page, or an error if Windows cannot report a valid page.
+sub _windows_native_encoding {
+    require Win32::API;
+    my $acp_api = Win32::API->new( 'kernel32', 'GetACP', '', 'N' )
+      or die "Unable to resolve the Windows ANSI code page for ACL data\n";
+    my $acp = $acp_api->Call();
+    die "Windows ANSI code page is unreadable for ACL data\n"
+      if !defined $acp || $acp !~ /\A\d+\z/ || $acp < 1;
+    return $acp == 65001 ? 'UTF-8' : "cp$acp";
+}
+
+# _windows_native_text($value, $encoding)
+# Converts an undecoded Windows-native byte string to Perl Unicode while
+# preserving strings already marked as Unicode. Inputs are a defined scalar
+# and the active Windows encoding name. Output is decoded Unicode or a fatal
+# decoding error for invalid native bytes.
+sub _windows_native_text {
+    my ( $value, $encoding ) = @_;
+    die "Windows ACL text value is undefined\n" if !defined $value;
+    die "Windows ACL text encoding is missing\n" if !defined $encoding || $encoding eq '';
+    return $value if utf8::is_utf8($value);
+    return decode( $encoding, $value, FB_CROAK | LEAVE_SRC );
 }
 
 # _windows_system32_whoami()

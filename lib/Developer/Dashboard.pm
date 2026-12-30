@@ -447,7 +447,9 @@ the canonical identity from bounded C<whoami> and keeps the fail-closed result
 if the identities still do not match. The owner-only challenge ACL uses
 Windows PowerShell ACL APIs in one bounded invocation to remove inherited and
 explicit entries before granting the current user full control. Path and
-identity travel as encoded data, not PowerShell source.
+identity travel as encoded data, not PowerShell source. Unflagged native path
+and identity bytes are decoded with the active Windows code page before UTF-8
+encoding; already-decoded Unicode is preserved.
 When the all-collectors stream is available, each tab gets
 its own status snapshot and later collector changes reach every open tab on
 the next tick. A temporary empty builder result does not wipe tabs; a valid

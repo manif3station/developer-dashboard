@@ -41,7 +41,9 @@ out of failure categories and diagnostics.
 The owner-only challenge ACL uses Windows PowerShell ACL APIs in one bounded
 invocation. It removes inherited and explicit entries, then grants the current
 user full control. The path and identity are encoded as data rather than
-interpolated into PowerShell source. A challenge ACL update failure stops
+interpolated into PowerShell source. Unflagged native path and identity bytes
+are decoded with the active Windows code page before UTF-8 encoding; already
+decoded Unicode is preserved. A challenge ACL update failure stops
 companion startup; the challenge path is not re-read to permit continuation.
 Runtime files and directories use a separate rule: after an ACL
 setter failure, `PathRegistry` continues only when a fresh read proves that the
@@ -51,6 +53,8 @@ producer snapshot if a Windows registry replacement removes the old file
 between its existence check and open. If child shutdown reaps the process but
 readiness-file cleanup fails, the controller saves the exit result and retries
 only cleanup, without waiting on the same PID a second time.
+The control-caller pin polls refusal children to a monotonic deadline before
+reaping; a child that needs forced cleanup is reported as a failed refusal.
 If a serving-loop callback throws, the supervisor explicitly tears down that
 generation's producers, client sockets, listener, and empty registry before
 starting another generation. Cleanup failures remain visible and stop the

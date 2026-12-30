@@ -23,8 +23,12 @@ Unreleased
     unavailable; a WebSocket bind failure aborts background startup.
   - Windows owner-only challenge ACL setup now uses Windows PowerShell ACL APIs
     to remove inherited and explicit entries and grant the current user full
-    control in one bounded invocation.
-    The Issue 595 caller pin covers successful and failed ACL updates.
+    control in one bounded invocation. Native byte paths and identities are
+    decoded with the active Windows code page before UTF-8 encoding, while
+    already-decoded Unicode values are preserved. The Issue 595 caller pin
+    covers byte and Unicode ACL inputs, successful and failed updates, and
+    bounded child waits that never treat forced cleanup as a successful
+    startup refusal.
   - The WebSocket runtime now checks the GoRoutine stdin-EOF helper by its
     fully qualified name, so loading the runtime does not depend on that
     helper appearing in the export list. The Issue 595 compatibility pin

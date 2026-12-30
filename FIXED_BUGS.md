@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Issue 595: Windows owner-only ACL requests encoded unflagged native path and
+  account bytes as Latin-1, changing characters outside ASCII before
+  PowerShell read them. ACL inputs now decode using the active Windows code
+  page, preserving already-decoded Unicode. The control-caller pin also bounds
+  waits before reaping refusal children and reports forced cleanup as a failed
+  refusal check.
+
 - Issue 595: A failed Windows owner-only ACL update could leave runtime files
   with inherited permissions while startup continued. The securing path now
   requires a fresh owner-only ACL verification after setter failure and fails

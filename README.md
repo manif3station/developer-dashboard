@@ -344,7 +344,9 @@ the canonical identity from bounded `whoami` and keeps the fail-closed result
 if the identities still do not match. The owner-only challenge ACL uses
 Windows PowerShell ACL APIs in one bounded invocation to remove inherited and
 explicit entries before granting the current user full control. Path and
-identity travel as encoded data, not PowerShell source.
+identity travel as encoded data, not PowerShell source. Unflagged native path
+and identity bytes are decoded with the active Windows code page before UTF-8
+encoding; already-decoded Unicode is preserved.
 If a Windows ACL update reports failure, a fresh ACL read must
 still prove the path is owner-only before startup can continue; broad or
 unreadable ACLs fail closed so runtime secrets are not used with inherited

@@ -8,9 +8,9 @@ use File::Temp qw(tempdir);
 use Encode qw(decode);
 use MIME::Base64 qw(decode_base64);
 use FindBin qw($Bin);
-use Test::More tests => 109;
+use Test::More tests => 115;
 use Errno qw(EACCES ENOENT);
-use Time::HiRes qw(time sleep);
+use Time::HiRes qw(CLOCK_MONOTONIC clock_gettime time sleep);
 
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
 use Developer::Dashboard::GoRoutine qw(close_stdin process_exited spawn terminate_process wait_process write_stdin);
@@ -252,6 +252,7 @@ my @acl_set_calls;
     local $ENV{DD_TEST_MODE};
     delete $ENV{DD_TEST_MODE};
     local *Developer::Dashboard::Platform::_windows_current_user = sub { 'DOMAIN\\user' };
+    local *Developer::Dashboard::Platform::_windows_native_encoding = sub { return 'UTF-8' };
     local *Developer::Dashboard::Platform::_bounded_acl_capture = sub {
         push @acl_set_calls, [@_];
         return ( '', '', 0, 0, 3000 );
@@ -272,6 +273,37 @@ is_deeply( [ map { decode( 'UTF-8', decode_base64($_) ) } @acl_data ],
     'challenge ACL passes the path and Windows identity as encoded data' );
 unlike( $acl_script, qr/\Q$acl_set_path\E|DOMAIN\\user/,
     'challenge ACL does not interpolate path or identity into PowerShell source' );
+my $native_byte_path = 'C:\\dashboard\\' . pack( 'C', 0x80 );
+my $native_byte_user = 'DOMAIN\\' . pack( 'C', 0x80 );
+my $unicode_path = 'C:\\dashboard\\' . chr(0x20ac);
+my $unicode_user = 'DOMAIN\\' . chr(0x20ac);
+my ( $byte_path_args, $byte_user_args, $unicode_path_args, $unicode_user_args );
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::Platform::_windows_native_encoding = sub { return 'cp1252' };
+    $byte_path_args = [ Developer::Dashboard::Platform::_windows_owner_only_acl_command(
+        $native_byte_path, 'DOMAIN\\user', 0 ) ];
+    $byte_user_args = [ Developer::Dashboard::Platform::_windows_owner_only_acl_command(
+        'C:\\dashboard\\user', $native_byte_user, 0 ) ];
+    $unicode_path_args = [ Developer::Dashboard::Platform::_windows_owner_only_acl_command(
+        $unicode_path, 'DOMAIN\\user', 0 ) ];
+    $unicode_user_args = [ Developer::Dashboard::Platform::_windows_owner_only_acl_command(
+        'C:\\dashboard\\user', $unicode_user, 0 ) ];
+}
+my $decode_acl_arguments = sub {
+    my ($args) = @_;
+    my $script = decode( 'UTF-16LE', decode_base64( $args->[5] ) );
+    my @values = $script =~ /FromBase64String\('([A-Za-z0-9+\/=]+)'\)/g;
+    return [ map { decode( 'UTF-8', decode_base64($_) ) } @values ];
+};
+is_deeply( $decode_acl_arguments->($byte_path_args), [ $unicode_path, 'DOMAIN\\user' ],
+    'owner-only ACL builder decodes a CP1252 path byte before UTF-8 encoding' );
+is_deeply( $decode_acl_arguments->($byte_user_args), [ 'C:\\dashboard\\user', $unicode_user ],
+    'owner-only ACL builder decodes a CP1252 identity byte before UTF-8 encoding' );
+is_deeply( $decode_acl_arguments->($unicode_path_args), [ $unicode_path, 'DOMAIN\\user' ],
+    'owner-only ACL builder preserves an already-decoded Unicode path' );
+is_deeply( $decode_acl_arguments->($unicode_user_args), [ 'C:\\dashboard\\user', $unicode_user ],
+    'owner-only ACL builder preserves an already-decoded Unicode identity' );
 like( $acl_script, qr/SetAccessRuleProtection\(\$true,\s*\$false\)/,
     'challenge ACL disables inheritance and discards inherited ACEs' );
 like( $acl_script, qr/RemoveAccessRuleSpecific/,
@@ -286,6 +318,7 @@ my @acl_failed_calls;
     local $ENV{DD_TEST_MODE};
     delete $ENV{DD_TEST_MODE};
     local *Developer::Dashboard::Platform::_windows_current_user = sub { 'DOMAIN\\user' };
+    local *Developer::Dashboard::Platform::_windows_native_encoding = sub { return 'UTF-8' };
     local *Developer::Dashboard::Platform::_bounded_acl_capture = sub {
         push @acl_failed_calls, [@_];
         return ( '', "injected ACL failure\n", 1, 0, 3000 );
@@ -307,6 +340,7 @@ my @acl_grant_failed_calls;
     local $ENV{DD_TEST_MODE};
     delete $ENV{DD_TEST_MODE};
     local *Developer::Dashboard::Platform::_windows_current_user = sub { 'DOMAIN\\user' };
+    local *Developer::Dashboard::Platform::_windows_native_encoding = sub { return 'UTF-8' };
     local *Developer::Dashboard::Platform::_bounded_acl_capture = sub {
         push @acl_grant_failed_calls, [@_];
         return ( '', "injected grant failure\n", 1, 0, 3000 );
@@ -497,7 +531,7 @@ my $unowned_frame = Developer::Dashboard::WebSocket::ControlChannel->new->encode
 my $written = write_stdin( $rejecting_child, $unowned_frame );
 is( $written, length($unowned_frame), 'the unowned command-shaped first frame reaches the child pipe' );
 close_stdin($rejecting_child);
-my $rejected_exit = wait_process($rejecting_child);
+my $rejected_exit = _wait_for_owned_test_child( $rejecting_child, 5, 'command-shaped startup frame child' );
 delete $owned_test_children{$rejecting_child};
 ok( defined $rejected_exit && $rejected_exit != 0,
     'the companion refuses a command-shaped frame instead of accepting it as startup' );
@@ -531,12 +565,30 @@ my $partial_frame = pack( 'N', 32 ) . '{"type":"start"';
 my $partial_written = write_stdin( $truncated_child, $partial_frame );
 is( $partial_written, length($partial_frame), 'the test writes an incomplete first frame' );
 close_stdin($truncated_child);
-my $truncated_exit = wait_process($truncated_child);
+my $truncated_exit = _wait_for_owned_test_child( $truncated_child, 5, 'truncated startup frame child' );
 delete $owned_test_children{$truncated_child};
 ok( defined $truncated_exit && $truncated_exit != 0, 'the truncated first frame fails loudly' );
 like( _read_file($truncated_log), qr/control frame was truncated/,
     'the original framing error remains visible after challenge cleanup' );
 ok( !-e $truncated_challenge, 'a truncated first frame removes the challenge file' );
+
+my $forced_cleanup_pid;
+my $forced_cleanup_result;
+{
+    no warnings 'redefine';
+    no warnings 'once';
+    $owned_test_children{987654} = 1;
+    local *main::process_exited = sub { return 0 };
+    local *main::_cleanup_owned_test_child = sub {
+        $forced_cleanup_pid = $_[0];
+        return 1;
+    };
+    $forced_cleanup_result = _wait_for_owned_test_child( 987654, 0, 'injected startup refusal child' );
+    delete $owned_test_children{987654};
+}
+ok( !defined $forced_cleanup_result,
+    'a child requiring forced timeout cleanup is not reported as a successful refusal' );
+is( $forced_cleanup_pid, 987654, 'a timed-out owned child is sent through owned-child cleanup' );
 
 my $missing_token_exit = _reject_startup_frame(
     $library,
@@ -671,7 +723,7 @@ sub _reject_startup_frame {
         die "cannot write complete startup-token probe frame\n"
           if !defined $written || $written != length($frame);
         close_stdin($child);
-        $child_exit = wait_process($child);
+        $child_exit = _wait_for_owned_test_child( $child, 5, 'startup-token probe child' );
         delete $owned_test_children{$child};
         1;
     };
@@ -681,6 +733,34 @@ sub _reject_startup_frame {
         die $original_error . ( length $cleanup_error ? "child cleanup failed: $cleanup_error" : '' );
     }
     return $child_exit;
+}
+
+# _wait_for_owned_test_child($pid, $timeout, $label)
+# Waits for an owned child to exit before reaping it. Inputs are an owned PID,
+# a non-negative timeout in seconds, and a diagnostic label. Output is the
+# child's exit status, or undef after reporting a timeout and cleaning up.
+sub _wait_for_owned_test_child {
+    my ( $pid, $timeout, $label ) = @_;
+    die "owned child wait requires a tracked positive PID\n"
+      if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/ || !exists $owned_test_children{$pid};
+    die "owned child wait requires a non-negative timeout\n"
+      if !defined $timeout || $timeout !~ /\A(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)\z/;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + $timeout;
+    my $exited = 0;
+    while (1) {
+        if (process_exited($pid)) {
+            $exited = 1;
+            last;
+        }
+        last if clock_gettime(CLOCK_MONOTONIC) >= $deadline;
+        sleep 0.02;
+    }
+    if ( !$exited ) {
+        diag "$label did not exit before the bounded child wait expired; cleaning it up";
+        _cleanup_owned_test_child($pid);
+        return;
+    }
+    return wait_process($pid);
 }
 
 # _cleanup_owned_test_child($pid)
@@ -755,7 +835,8 @@ It also checks the shared parent/companion runtime allowlist, preserves
 unchanged parent values in command environments, retains the last complete
 producer map across a registry replacement race, isolates the POSIX companion
 process group, and retries readiness cleanup without reaping an exited child
-twice.
+twice. Refusal children are polled to a monotonic deadline before reaping; a
+timeout is a failed refusal check and invokes owned-child cleanup.
 
 =head1 WHY IT EXISTS
 
