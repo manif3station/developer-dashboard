@@ -85,7 +85,7 @@ my @acl_set_argv;
         'owner-only challenge protection returns the protected file path' );
 }
 is_deeply( \@acl_set_argv,
-    [ 'icacls', $acl_set_path, '/reset', '/inheritance:r', '/grant:r', 'DOMAIN\\user:F' ],
+    [ 'icacls', $acl_set_path, '/reset', '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ],
     'challenge ACL reset removes pre-existing explicit grants before granting the owner' );
 my $requested_acl_path = 'd:/a/runner_temp/challenge.tmp';
 my $rendered_acl_path = 'D:\\A\\RUNNER_TEMP\\CHALLENGE.TMP';

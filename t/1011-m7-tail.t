@@ -503,8 +503,8 @@ sub _m7_acl_spawns {
         is( $seen->[-1][5], 'ACME\jsmith:(OI)(CI)F', 'acl set owner only: directory grant carries OI and CI' );
         is_deeply(
             _m7_acl_spawns($set_testimony),
-            [ [ 'icacls', $file, '/reset', '/inheritance:r', '/grant:r', 'ACME\jsmith:F' ],
-              [ 'icacls', $subdir, '/reset', '/inheritance:r', '/grant:r', 'ACME\jsmith:(OI)(CI)F' ] ],
+            [ [ 'icacls', $file, '/reset', '/inheritancelevel:r', '/grant:r', 'ACME\jsmith:F' ],
+              [ 'icacls', $subdir, '/reset', '/inheritancelevel:r', '/grant:r', 'ACME\jsmith:(OI)(CI)F' ] ],
             'acl set owner only: the icacls fake process itself testified both exact argvs' );
     }
     my $died = eval { Developer::Dashboard::Platform::windows_acl_set_owner_only(undef); 1 };
@@ -541,7 +541,7 @@ sub _m7_acl_spawns {
         ok( !$died, 'acl set owner only: failing icacls dies' );
         like( $@, qr/Unable to set owner-only ACL/, 'acl set owner only: failing icacls die message' );
         is_deeply( _m7_acl_spawns($acl_testimony),
-            [ [ 'icacls', File::Spec->catfile( $dir, 'file.txt' ), '/reset', '/inheritance:r', '/grant:r', 'ACME\jsmith:F' ] ],
+            [ [ 'icacls', File::Spec->catfile( $dir, 'file.txt' ), '/reset', '/inheritancelevel:r', '/grant:r', 'ACME\jsmith:F' ] ],
             'acl set owner only: the failing icacls fake itself testified its exact argv' );
     }
 }
