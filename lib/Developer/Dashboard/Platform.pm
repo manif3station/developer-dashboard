@@ -9,6 +9,7 @@ use Exporter 'import';
 use File::Basename qw(basename dirname);
 use File::Copy qw(copy);
 use File::Spec;
+use File::Spec::Win32 ();
 use File::Temp qw(tempdir tempfile);
 
 use Developer::Dashboard::Platform::TempSteward ();
@@ -403,6 +404,19 @@ sub _bounded_acl_capture {
     return ( $out, $err, $rc, $timed_out, $ms );
 }
 
+# _windows_system32_icacls()
+# Resolves the Windows ACL utility from the operating system directory so a
+# Perl or toolchain directory earlier on PATH cannot select another program.
+# Input: none; uses the native SystemRoot environment value.
+# Output: absolute path to System32\\icacls.exe. Dies when SystemRoot is
+# missing or invalid rather than falling back to PATH lookup.
+sub _windows_system32_icacls {
+    my $system_root = $ENV{SystemRoot};
+    die "Missing Windows SystemRoot for icacls\n"
+      if !defined $system_root || $system_root eq '' || !File::Spec::Win32->file_name_is_absolute($system_root);
+    return File::Spec::Win32->catfile( $system_root, 'System32', 'icacls.exe' );
+}
+
 # _collect_acl_spawn($pid)
 # Collects one ACL spawn when it has ended and answers its
 # raw wait status explicitly, under its own local $? so the
@@ -518,7 +532,7 @@ sub _windows_current_user {
 # fails (including a missing path), meaning the ACL cannot be verified.
 sub _windows_icacls_aces {
     my ($path) = @_;
-    my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture( 'icacls', $path );
+    my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture( _windows_system32_icacls(), $path );
     if ($timed_out) {
         # Issue 781: exactly an icacls failure, so no path is
         # verified owner-only on a read that never answered,
@@ -654,7 +668,8 @@ sub windows_acl_set_owner_only {
     my $user = _windows_current_user($path);
     die "Unable to determine the current Windows user for owner-only ACL on $path\n" if !defined $user;
     my $grant = -d $path ? "$user:(OI)(CI)F" : "$user:F";
-    my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture( 'icacls', $path, '/reset', '/inheritancelevel:r', '/grant:r', $grant );
+    my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture( _windows_system32_icacls(), $path, '/reset',
+        '/inheritancelevel:r', '/grant:r', $grant );
     die "Unable to set owner-only ACL on $path: icacls timed out after $ms ms\n" if $timed_out;
     die sprintf "Unable to set owner-only ACL on %s: icacls exited %d: %s%s\n", $path, $rc, $out, $err if $rc != 0;
     return $path;

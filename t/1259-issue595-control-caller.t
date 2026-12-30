@@ -16,6 +16,8 @@ use Developer::Dashboard::Platform qw(is_real_windows windows_acl_is_owner_only)
 use Developer::Dashboard::WebSocket::Companion;
 use Developer::Dashboard::WebSocket::ControlChannel;
 
+local $ENV{SystemRoot} = 'C:\\Windows';
+
 my %owned_test_children;
 END { _cleanup_owned_test_children() }
 
@@ -85,8 +87,9 @@ my @acl_set_argv;
         'owner-only challenge protection returns the protected file path' );
 }
 is_deeply( \@acl_set_argv,
-    [ 'icacls', $acl_set_path, '/reset', '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ],
-    'challenge ACL reset removes pre-existing explicit grants before granting the owner' );
+    [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path, '/reset',
+      '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ],
+    'challenge ACL uses the System32 tool, removes inherited access and grants the owner' );
 my $requested_acl_path = 'd:/a/runner_temp/challenge.tmp';
 my $rendered_acl_path = 'D:\\A\\RUNNER_TEMP\\CHALLENGE.TMP';
 my $rendered_acl_output = "$rendered_acl_path DOMAIN\\user:(F)\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n";
@@ -100,8 +103,9 @@ my $rendered_aces;
     };
     $rendered_aces = Developer::Dashboard::Platform::_windows_icacls_aces($requested_acl_path);
 }
-is_deeply( \@acl_capture_argv, [ 'icacls', $requested_acl_path ],
-    'the ACL parser reads the requested path through the bounded native capture' );
+is_deeply( \@acl_capture_argv,
+    [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $requested_acl_path ],
+    'the ACL parser uses the System32 tool through the bounded native capture' );
 is_deeply( $rendered_aces, [ [ 'DOMAIN\\user', '(F)' ] ],
     'the ACL parser accepts a Windows-normalized path prefix and preserves the exact ACE' );
 

@@ -80,6 +80,8 @@ use lib "$Bin/lib";
 
 use Local::BoundedCommand qw(run_bounded);
 
+local $ENV{SystemRoot} = 'C:\\Windows';
+
 my $work = tempdir( CLEANUP => 1 );
 # Windows constructed, not guessed (June attack, 20 Dec):
 # the staged timeout is 5000ms so a Perl fake's spawn on a
@@ -380,7 +382,7 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
     my $run = drive( seat => 'set', paths => [$dir], mode => 'ok' );
     like( $run->{result}, qr/answer=set=\Q$dir\E/, 'control: the set succeeds and answers the path' )
       or diag diag_run($run);
-    like( $run->{marker_text}, qr/\ticacls\t\Q$dir\E\t\/inheritancelevel:r\t\/grant:r\tDOM\\user:\(OI\)\(CI\)F\n/,
+    like( $run->{marker_text}, qr/\t\Q$ENV{SystemRoot}\E\\System32\\icacls\.exe\t\Q$dir\E\t\/inheritancelevel:r\t\/grant:r\tDOM\\user:\(OI\)\(CI\)F\n/,
         'control: the set argv is exactly the standing icacls grant' ) or diag diag_run($run);
     is( $run->{err_text}, '', 'control: the happy set adds no output' );
 }
