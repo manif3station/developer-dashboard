@@ -5,7 +5,7 @@ use warnings;
 
 use FindBin qw($Bin);
 use File::Spec;
-use Test::More tests => 24;
+use Test::More tests => 26;
 
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
 use Developer::Dashboard::WebSocket;
@@ -67,6 +67,26 @@ require Developer::Dashboard::Web::StarmanServer;
 }
 is( $runtime_websocket_args{serving_port}, 8443,
     'RuntimeManager passes its public proxy-facing port explicitly to the companion' );
+
+my %invalid_runtime_websocket_args;
+{
+    no warnings qw(redefine prototype once);
+    local $ENV{DEVELOPER_DASHBOARD_WEB_PORT} = '8443';
+    local $ENV{DEVELOPER_DASHBOARD_WEB_SSL} = 0;
+    local *Developer::Dashboard::WebSocket::new = sub {
+        my ( $class, %args ) = @_;
+        %invalid_runtime_websocket_args = %args;
+        return bless {}, 'Local::Issue595::RuntimeWebSocket';
+    };
+    local *Developer::Dashboard::Web::StarmanServer::set_close_hook = sub { return 1 };
+    my $manager = bless { paths => bless( {}, 'Local::Issue595::Paths' ) },
+      'Developer::Dashboard::RuntimeManager';
+    ok( $manager->_start_websocket_companion(0),
+        'RuntimeManager retains an explicit invalid public-port value as unknown' );
+}
+ok( exists $invalid_runtime_websocket_args{serving_port}
+      && !defined $invalid_runtime_websocket_args{serving_port},
+    'RuntimeManager does not let an explicit invalid port fall back to saved WebSocket config' );
 
 my $valid_source = _handshake_response(
     8080, 9100,

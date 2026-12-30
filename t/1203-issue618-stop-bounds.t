@@ -2226,7 +2226,7 @@ my $result = eval {
         # wedged child stays alive until the inherited deadline.
         my $clean = $1 ? 1 : 0;
         my %wg = ( w618 => 1 );
-        my $started_at = Time::HiRes::time();
+        my $started_at;
         my $witness = sub {
             open my $lf, '>>', $ENV{FAKE618_LOG} or die $!;
             print {$lf} "$_[0]\n"; close $lf;
@@ -2298,6 +2298,7 @@ my $result = eval {
               'Developer::Dashboard::WebSocket::Companion' ),
             listener => undef, producer_map => {} },
           'Developer::Dashboard::WebSocket';
+        $started_at = Time::HiRes::time();
         my $v = eval { $rt->stop_web };
         my $died = $@; push @warnings, $died if $died;
         sprintf '%s/%d/%d',

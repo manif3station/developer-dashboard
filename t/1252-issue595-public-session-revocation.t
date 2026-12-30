@@ -27,7 +27,7 @@ my $bind_ip = _routed_non_loopback_ipv4();
 plan skip_all => 'no routed non-loopback IPv4 address is available for the public session-gate pin'
   if !defined $bind_ip;
 
-plan tests => 47;
+plan tests => 49;
 
 my $owner_diagnostic;
 {
@@ -177,6 +177,22 @@ my $owner_probe_safe;
 }
 ok( $owner_probe_safe,
     'listener-owner inspection failure does not escape the startup wait or mask the bind diagnostic' );
+
+my $listener_probe = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1', LocalPort => 0, Proto => 'tcp', Listen => 1,
+) or die "cannot create listener-wait probe: $!";
+my $listener_probe_port = $listener_probe->sockport;
+my $listener_wait_started = clock_gettime(CLOCK_MONOTONIC);
+my $listener_stayed_up = !_wait_for_listener_gone( '127.0.0.1', $listener_probe_port, 0.15 );
+my $listener_wait_elapsed = clock_gettime(CLOCK_MONOTONIC) - $listener_wait_started;
+ok( $listener_stayed_up && $listener_wait_elapsed >= 0.12,
+    'listener wait polls an open listener through its deadline and closes successful probes' );
+close $listener_probe or die "cannot close listener-wait probe: $!";
+my $refusal_wait_started = clock_gettime(CLOCK_MONOTONIC);
+my $refusal_confirmed = _wait_for_listener_gone( '127.0.0.1', $listener_probe_port, 3 );
+my $refusal_wait_elapsed = clock_gettime(CLOCK_MONOTONIC) - $refusal_wait_started;
+ok( $refusal_confirmed && $refusal_wait_elapsed < 1,
+    'listener wait returns promptly after the TCP connection is refused' );
 
 my $repo_root = File::Spec->catdir( $Bin, '..' );
 my $dashboard = File::Spec->catfile( $repo_root, 'bin', 'd2' );
@@ -851,10 +867,15 @@ sub _wait_for_listener_gone {
         my $probe = IO::Socket::INET->new(
             PeerAddr => $address, PeerPort => $port, Proto => 'tcp', Timeout => 0.2,
         );
-        return 0 if $probe;
+        if ($probe) {
+            close $probe or die "cannot close listener probe: $!";
+            sleep 0.05;
+            next;
+        }
+        return 1;
         sleep 0.05;
     }
-    return 1;
+    return 0;
 }
 
 # _original_listener_owners_gone($before, $after)

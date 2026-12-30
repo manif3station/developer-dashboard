@@ -371,7 +371,8 @@ sub _start_websocket_companion {
             my $public_port = defined $serving_port
               ? valid_port($serving_port)
               : valid_port( $ENV{DEVELOPER_DASHBOARD_WEB_PORT} );
-            $websocket_args{serving_port} = $public_port if defined $public_port;
+            $websocket_args{serving_port} = $public_port
+              if defined $serving_port || defined $public_port;
             $server = Developer::Dashboard::WebSocket->new(%websocket_args);
             # Issue 343, arm one: register this process's
             # companion teardown as the web server's close hook,

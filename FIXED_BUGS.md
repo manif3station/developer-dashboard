@@ -9,6 +9,10 @@
   also now receives the caller's shared stop deadline, so its private wait
   cannot outlive a stop already in progress.
 
+- Issue 595: An invalid explicit public serving port could be omitted from the
+  WebSocket handoff and replaced with saved configuration. The runtime now
+  preserves that value as unknown, so browser-origin checks fail closed.
+
 - Issue 595: WebSocket command launches lost unchanged parent variables when
   the companion started from a scrubbed environment, and the checker filter
   was absent from its runtime allowlist. Command overlays now include the full

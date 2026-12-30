@@ -113,7 +113,7 @@ my $server = Developer::Dashboard::WebSocket->new( paths => $paths, setup_second
 my $start_attempted = 1;
 my $first_started = eval { $server->start; 1 };
 my $first_error = $@;
-END { _stop_server_for_end( $server, 'Issue 595 WebSocket fallback cleanup' ) if $start_attempted }
+END { local $?; _stop_server_for_end( $server, 'Issue 595 WebSocket fallback cleanup' ) if $start_attempted }
 ok( $first_started, 'the first WebSocket generation starts' ) or diag $first_error;
 my $first_port = $first_started ? $server->port : undef;
 my $first_owner = $first_started ? $server->{companion}->pid : undef;

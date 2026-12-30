@@ -70,6 +70,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
+use Capture::Tiny qw(capture);
 use Test::More;
 use Time::HiRes ();
 
@@ -194,11 +195,20 @@ if ( $mode eq 'fail' ) {
     print STDERR "icacls781 refused\n";
     exit 3;
 }
-if ( grep { $_ eq '/reset' || $_ eq '/inheritancelevel:r' } @argv ) {
+my ( $path, @acl_args ) = @argv;
+if (@acl_args) {
+    my $valid_set = @acl_args == 4
+      && $acl_args[0] eq '/reset'
+      && $acl_args[1] eq '/inheritancelevel:r'
+      && $acl_args[2] eq '/grant:r'
+      && $acl_args[3] =~ /\A.+:(?:\(OI\)\(CI\))?F\z/;
+    if ( !$valid_set ) {
+        print STDERR "icacls781 rejected an unknown or incomplete ACL switch\n";
+        exit 87;
+    }
     print "Successfully processed 1 files\n";
     exit 0;
 }
-my ($path) = @argv;
 print "$path DOM\\user:(OI)(CI)(F)\n";
 print "    DOM\\other:(F)\n" if $mode eq 'other';
 print "Successfully processed 1 files; Failed processing 0 files\n";
@@ -584,6 +594,11 @@ SKIP: {
     skip 'native owner-only ACL validation runs on Windows CI', 4 if $^O ne 'MSWin32';
     local $ENV{SystemRoot} = $native_system_root;
     local $ENV{DD_TEST_MODE};
+    my $icacls = Developer::Dashboard::Platform::_windows_system32_icacls();
+    my ( $help, $help_error, $help_exit ) = capture {
+        system {$icacls} $icacls, '/?';
+    };
+    diag "native icacls help (exit $help_exit):\n$help$help_error";
     my $native_dir = File::Spec->catdir( $work, 'native-owner-only-dir' );
     make_path($native_dir);
     my $native_file = write_file( File::Spec->catfile( $work, 'native-owner-only-file.txt' ), "acl check\n" );
