@@ -20,8 +20,11 @@ use Time::HiRes qw(CLOCK_MONOTONIC clock_gettime sleep);
 
 use lib File::Spec->catdir( $Bin, 'lib' );
 use Developer::Dashboard::GoRoutine qw(spawn);
+use Developer::Dashboard::Auth;
 use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
 use Local::WebSocketProbe;
 
 my $threadless = !defined $Config::Config{useithreads}
@@ -66,6 +69,14 @@ my $paths = Developer::Dashboard::PathRegistry->new(
     project_roots   => [],
 );
 make_path( $paths->config_root );
+my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $auth = Developer::Dashboard::Auth->new( paths => $paths, files => $files );
+$auth->add_user( username => 'issue595-https', password => 'issue595-https-pin-password' );
+my $session = Developer::Dashboard::SessionStore->new( paths => $paths )->create(
+    username    => 'issue595-https',
+    remote_addr => '127.0.0.1',
+);
+my $cookie = 'dashboard_session=' . $session->{session_id};
 Developer::Dashboard::Config->for_paths($paths)->save_global(
     { web => { host => '127.0.0.1', port => $port, websocket_port => $websocket_port } }
 );
@@ -98,9 +109,9 @@ like( $plain_response, qr/\AHTTP\/1\.[01] 307\b/,
 like( $plain_response, qr/\r\nLocation: https:\/\/127\.0\.0\.1:\Q$port\E\//i,
     'the redirect names the same public HTTPS port' );
 
-my $https_response = $serve_pid ? _wait_for_https($port) : q{};
+my $https_response = $serve_pid ? _wait_for_https( $port, $cookie ) : q{};
 like( $https_response, qr/\AHTTP\/1\.[01] 200\b/,
-    'the dashboard serves a real HTTPS request under threadless Perl' );
+    'the dashboard serves a session-authenticated HTTPS request under threadless Perl' );
 
 my ( $wss_client, $wss_status ) = $serve_pid
   ? _wait_for_wss_handshake( $websocket_port, $port )
@@ -228,12 +239,13 @@ sub _read_http_response {
     }
 }
 
-# _wait_for_https($port)
-# Waits for a successful TLS handshake on the public port, requests the root
-# dashboard route, and returns response bytes. Input is a TCP port; output is
-# the HTTP response or an empty string when TLS never becomes ready.
+# _wait_for_https($port, $cookie)
+# Waits for a successful TLS handshake on the public port and requests the root
+# dashboard route with a fixture session cookie. Inputs are the TCP port and
+# session cookie; output is the HTTP response or an empty string when TLS never
+# becomes ready.
 sub _wait_for_https {
-    my ($port) = @_;
+    my ( $port, $cookie ) = @_;
     my $deadline = clock_gettime(CLOCK_MONOTONIC) + 25;
     while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
         my $socket = IO::Socket::SSL->new(
@@ -241,7 +253,8 @@ sub _wait_for_https {
             SSL_verify_mode => 0, Timeout => 1,
         );
         if ($socket) {
-            print {$socket} "GET / HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n"
+            print {$socket}
+              "GET / HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nCookie: $cookie\r\nConnection: close\r\n\r\n"
               or die "cannot write HTTPS fixture request: $!";
             my $response = do { local $/; <$socket> } // q{};
             close $socket or die "cannot close HTTPS fixture socket: $!";
@@ -411,7 +424,7 @@ t/1253-issue595-threadless-https-serve.t - prove public threadless HTTP, HTTPS, 
 
 =head1 PURPOSE
 
-Starts the public C<d2 serve --ssl> command under a threadless Perl. It proves that plain HTTP redirects to the configured HTTPS port, performs a real TLS dashboard request, upgrades a TLS WebSocket connection through the public service's companion, subscribes a local echo collector, receives its ready delta, sends a command and receives the echo delta, then sends a disconnect frame. It finally confirms that the exact service child stops and releases the HTTPS listener.
+Starts the public C<d2 serve --ssl> command under a threadless Perl. It proves that plain HTTP redirects to the configured HTTPS port, performs a session-authenticated TLS dashboard request, upgrades a TLS WebSocket connection through the public service's companion, subscribes a local echo collector, receives its ready delta, sends a command and receives the echo delta, then sends a disconnect frame. It finally confirms that the exact service child stops and releases the HTTPS listener.
 
 =head1 WHY IT EXISTS
 
