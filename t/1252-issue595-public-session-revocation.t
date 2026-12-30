@@ -11,7 +11,9 @@ use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use IO::Select;
 use IO::Socket::INET;
+use IO::Socket::IP;
 use JSON::XS;
+use Socket qw(SOCK_STREAM SOL_SOCKET SO_ERROR);
 use Test::More;
 use Time::HiRes qw(CLOCK_MONOTONIC clock_gettime sleep);
 
@@ -28,7 +30,7 @@ my $bind_ip = _routed_non_loopback_ipv4();
 plan skip_all => 'no routed non-loopback IPv4 address is available for the public session-gate pin'
   if !defined $bind_ip;
 
-plan tests => 49;
+plan tests => 52;
 
 my $owner_diagnostic;
 {
@@ -126,6 +128,12 @@ ok( !_is_explicit_port_bind_collision(
     'Windows access-denied output does not permit retry for a different port owner' );
 ok( !_is_explicit_port_bind_collision("listener readiness expired without an error\n"),
     'missing readiness without a bind-error marker remains a failure' );
+ok( !_listener_probe_is_live( ECONNREFUSED, undef ),
+    'a socket-level connection refusal is not treated as a live listener' );
+ok( _listener_probe_is_live( 0, 'peer address' ),
+    'a successful socket status with a peer confirms a live listener' );
+ok( !_listener_probe_is_live( 0, undef ),
+    'a socket without a peer is not treated as a live listener' );
 is( _classify_session_start_probe(
         'HTTP/1.1 101 Switching Protocols',
         "another listener answered while the serve child logged Address already in use\n",
@@ -196,7 +204,7 @@ my $refusal_wait_elapsed = clock_gettime(CLOCK_MONOTONIC) - $refusal_wait_starte
 my $refusal_errno = 0 + $!;
 my $refusal_error = "$!";
 ok( $refusal_confirmed && $refusal_wait_elapsed < 1,
-    'listener wait returns promptly after the TCP connection is refused' )
+    'listener wait returns promptly when no TCP connection can be established' )
   or diag sprintf 'refusal wait observed confirmed=%d elapsed=%.6f errno=%d (%s)',
     $refusal_confirmed, $refusal_wait_elapsed, $refusal_errno, $refusal_error;
 
@@ -449,7 +457,7 @@ my $tcp_probe_accounted_for = $listener_gone
   || ( $original_listener_owners_gone && @{$replacement_listener_owners} );
 ok( $tcp_probe_accounted_for,
     'the TCP probe confirms refusal or is explained by a replacement listener owner' )
-  or diag 'post-shutdown TCP probe connected without an identifiable replacement owner; '
+  or diag 'post-shutdown TCP probe found no refusal and no identifiable replacement owner; '
     . _listener_owners_diagnostic( $ws_port, 'websocket_owners' );
 diag 'post-shutdown TCP probe connected to replacement listener owner(s) ['
   . join( q{,}, @{$replacement_listener_owners} ) . ']'
@@ -708,16 +716,7 @@ sub _read_file {
 sub _process_snapshot {
     my ($pid) = @_;
     return 'pid unavailable' if !defined $pid || !$pid;
-    my $status = _read_file("/proc/$pid/status");
-    my $command = _read_file("/proc/$pid/cmdline");
-    return 'process entry unavailable' if $status eq q{} && $command eq q{};
-    $command =~ s/\0/ /g;
-    $command =~ s/\s+\z//;
-    my ($state) = $status =~ /^State:\s+(.+)$/m;
-    my ($parent) = $status =~ /^PPid:\s+(\d+)$/m;
-    return 'command=' . ( $command || '(empty)' )
-      . '; state=' . ( $state || 'unknown' )
-      . '; parent=' . ( $parent || 'unknown' );
+    return 'spawned pid=' . $pid . ' state=' . ( process_exited($pid) ? 'exited' : 'running' );
 }
 
 # _listener_owner_snapshot($port)
@@ -798,15 +797,29 @@ sub _public_login_cookie {
     my $deadline = clock_gettime(CLOCK_MONOTONIC) + 30;
     my ( $socket, $connect_error );
     while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
-        $socket = IO::Socket::INET->new(
-            LocalAddr => $source,
-            PeerAddr  => $address,
+        $socket = IO::Socket::IP->new(
+            LocalHost => $source,
+            PeerHost  => $address,
             PeerPort  => $port,
+            Type      => SOCK_STREAM,
             Proto     => 'tcp',
             Timeout   => 1,
         );
-        last if $socket;
-        $connect_error = "$!";
+        if ($socket) {
+            my $socket_error = $socket->getsockopt( SOL_SOCKET, SO_ERROR );
+            die "cannot inspect public login socket SO_ERROR: $!\n"
+              if !defined $socket_error || $socket_error !~ /\A[0-9]+\z/;
+            my $error_number = 0 + $socket_error;
+            if ( _listener_probe_is_live( $error_number, $socket->peername ) ) {
+                last;
+            }
+            close $socket or die "cannot close unconfirmed public login socket: $!";
+            $socket = undef;
+            $connect_error = "socket did not have a confirmed peer (SO_ERROR=$error_number)";
+        }
+        else {
+            $connect_error = "$!";
+        }
         sleep 0.05;
     }
     return ( undef, undef, undef, "cannot connect to public login route: "
@@ -868,17 +881,26 @@ sub _read_http_response {
 }
 
 # _wait_for_listener_gone($address, $port, $seconds)
-# Probes the public WebSocket port until refusal or a monotonic deadline.
-# Inputs are a bound IPv4 address, TCP port and duration; output is a boolean.
+# Probes the public WebSocket port until an explicit refusal or a monotonic
+# deadline. Inputs are a bound IPv4 address, TCP port and duration; output is
+# true only for an explicit connection refusal and false when the deadline ends.
 sub _wait_for_listener_gone {
     my ( $address, $port, $seconds ) = @_;
     my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
     while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
-        my $probe = IO::Socket::INET->new(
-            PeerAddr => $address, PeerPort => $port, Proto => 'tcp', Timeout => 0.2,
+        my $probe = IO::Socket::IP->new(
+            PeerHost => $address, PeerPort => $port, Type => SOCK_STREAM,
+            Proto => 'tcp', Timeout => 0.2,
         );
         if ($probe) {
+            my $socket_error = $probe->getsockopt( SOL_SOCKET, SO_ERROR );
+            die "cannot inspect listener probe SO_ERROR: $!\n"
+              if !defined $socket_error || $socket_error !~ /\A[0-9]+\z/;
+            my $error_number = 0 + $socket_error;
+            my $peer_name = $probe->peername;
+            my $is_live = _listener_probe_is_live( $error_number, $peer_name );
             close $probe or die "cannot close listener probe: $!";
+            return 1 if !$is_live && $error_number == ECONNREFUSED;
             Time::HiRes::sleep(0.05);
             next;
         }
@@ -886,6 +908,19 @@ sub _wait_for_listener_gone {
         Time::HiRes::sleep(0.05);
     }
     return 0;
+}
+
+# _listener_probe_is_live($socket_error, $peer_name)
+# Confirms a timed socket object represents a completed TCP connection by
+# checking SO_ERROR and the peer address. Inputs are the numeric SO_ERROR and
+# peer name or undef; output is true only for a clean connected socket.
+sub _listener_probe_is_live {
+    my ( $socket_error, $peer_name ) = @_;
+    die "listener probe socket error is undefined\n" if !defined $socket_error;
+    return 0 if $socket_error == ECONNREFUSED;
+    die "listener probe socket error $socket_error is not a success or refusal\n"
+      if $socket_error != 0;
+    return defined $peer_name ? 1 : 0;
 }
 
 # _original_listener_owners_gone($before, $after)
@@ -977,7 +1012,7 @@ t/1252-issue595-public-session-revocation.t - pin public non-loopback session ga
 
 =head1 PURPOSE
 
-Starts public C<d2 serve> on a routed non-loopback IPv4 address, proves that an invalid cookie is refused when starting a command subscription, proves a valid cookie can start that subscription from the same explicitly bound local source address stored in the session, then invokes the public session-revocation command and requires a named revocation refusal, a WebSocket close frame and transport closure on the already-open socket. Before shutdown it records a non-empty listener-owner set and afterward requires every original owner to be absent. A TCP connection refusal is supplementary evidence; a replacement listener is accepted only when owner inspection identifies it as distinct from the original set. It separately records the current host-alias policy: the actual bound non-loopback Host is refused, while a trusted loopback Host alias can reach the service over a non-loopback peer connection.
+Starts public C<d2 serve> on a routed non-loopback IPv4 address, proves that an invalid cookie is refused when starting a command subscription, proves a valid cookie can start that subscription from the same explicitly bound local source address stored in the session, then invokes the public session-revocation command and requires a named revocation refusal, a WebSocket close frame and transport closure on the already-open socket. Before shutdown it records a non-empty listener-owner set and afterward requires every original owner to be absent. A bounded TCP refusal probe is supplementary evidence; each returned socket is checked with SO_ERROR and its peer address before being accepted as connected. A replacement listener is accepted only when owner inspection identifies it as distinct from the original set. It separately records the current host-alias policy: the actual bound non-loopback Host is refused, while a trusted loopback Host alias can reach the service over a non-loopback peer connection.
 
 =head1 WHY IT EXISTS
 
@@ -1011,7 +1046,7 @@ Run only the public session-gate and revocation pin:
 
   d2 exec prove -blv t/1252-issue595-public-session-revocation.t
 
-The live-revocation effect assertions are unconditional once a routed non-loopback source exists. If valid-session setup or the public revoke command fails, the refusal and close assertions fail; they are never converted to skips. The whole pin skips only when no routed non-loopback IPv4 source is available. Command output is diagnostic; a quiet successful command still has to close the socket. The final listener-refusal assertion judges the public port after service shutdown. This pin maps to Issue 595 AC4 and AC9.
+The live-revocation effect assertions are unconditional once a routed non-loopback source exists. If valid-session setup or the public revoke command fails, the refusal and close assertions fail; they are never converted to skips. The whole pin skips only when no routed non-loopback IPv4 source is available. Command output is diagnostic; a quiet successful command still has to close the socket. The final bounded probe checks the public port after service shutdown and validates SO_ERROR and the peer address for each successful socket object. This pin maps to Issue 595 AC4 and AC9.
 
 =head2 Public login fixture
 
