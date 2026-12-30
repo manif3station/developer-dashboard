@@ -6,7 +6,7 @@ use warnings;
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 84;
+use Test::More tests => 85;
 use Errno qw(EACCES);
 use Time::HiRes qw(time sleep);
 
@@ -58,6 +58,8 @@ my $invalid_allowlist = eval {
 };
 ok( !$invalid_allowlist, 'a malformed runtime environment allowlist is rejected' );
 like( $@, qr/environment keys must be non-empty scalars/, 'malformed allowlist diagnostics are explicit' );
+is_deeply( Developer::Dashboard::WebSocket::_encode_environment_pairs( { OMIT_ME => undef } ), [],
+    'undefined environment entries are omitted because they are not set in the process environment' );
 
 my %owned_test_children;
 END { _cleanup_owned_test_children() }

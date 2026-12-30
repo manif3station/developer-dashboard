@@ -562,7 +562,9 @@ sub _encode_environment_pairs {
           if !defined $name || ref $name || $name eq '' || $name =~ /[=\0]/;
     }
     my %seen;
-    @names = grep { !$seen{$_}++ && exists $environment->{$_} } @names;
+    @names = grep {
+        !$seen{$_}++ && exists $environment->{$_} && defined $environment->{$_}
+    } @names;
     my @pairs;
     for my $name (@names) {
         my $value = $environment->{$name};
