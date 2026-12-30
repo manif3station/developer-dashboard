@@ -7,8 +7,9 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use Encode qw(decode_utf8 encode_utf8);
+use Capture::Tiny qw(capture);
 use FindBin qw($Bin);
-use Test::More tests => 54;
+use Test::More tests => 58;
 use Time::HiRes qw(time sleep);
 
 use lib File::Spec->catdir( $Bin, 'lib' );
@@ -20,6 +21,49 @@ use Developer::Dashboard::GoRoutine qw(process_exited);
 use Local::WebSocketProbe;
 
 require Developer::Dashboard::WebSocket;
+
+my $recovery_root = 'issue595-recovery:root';
+my $recovery_run  = 'issue595-recovery:run';
+my $recovery_retired = 'issue595-recovery:retired';
+my $recovery_waitgroup = 'issue595-recovery:waitgroup';
+Developer::Dashboard::GoRoutine::context( background => $recovery_root );
+Developer::Dashboard::GoRoutine::context( with_cancel => $recovery_run, parent => $recovery_root );
+Developer::Dashboard::GoRoutine::channel( slot => $recovery_retired, 1 );
+Developer::Dashboard::GoRoutine::channel( slot => 'issue595-recovery:registry', 2 );
+Developer::Dashboard::GoRoutine::waitgroup( add => $recovery_waitgroup, 1 );
+my ( $recovery_setup_count, $recovery_loop_count, $recovery_eof_count ) = ( 0, 0, 0 );
+my $recovery_error;
+my ( $recovery_stdout, $recovery_stderr ) = capture {
+    no warnings 'redefine';
+    local *Developer::Dashboard::WebSocket::_serve_setup = sub {
+        $recovery_setup_count++;
+        return { producers => {}, dying => [], clients => {}, listener => undef };
+    };
+    local *Developer::Dashboard::WebSocket::_serve_loop = sub {
+        $recovery_loop_count++;
+        die "injected recoverable serve-loop failure\n" if $recovery_loop_count == 1;
+        return;
+    };
+    local *Developer::Dashboard::GoRoutine::stdin_eof = sub {
+        return ++$recovery_eof_count >= 2 ? 1 : 0;
+    };
+    eval {
+        Developer::Dashboard::WebSocket::_serve( {
+            control_pipe => 1,
+            ctx_run => $recovery_run,
+            chan_registry => 'issue595-recovery:registry',
+            chan_retired => $recovery_retired,
+            wg => $recovery_waitgroup,
+        } );
+        1;
+    } or $recovery_error = $@ || 'unknown recovery error';
+};
+is( $recovery_setup_count, 2, 'a recoverable serving-loop failure builds a fresh serving generation' );
+is( $recovery_loop_count, 2, 'the supervisor retries the serving loop after cleanup' );
+ok( !defined $recovery_error, 'a recovered loop failure does not become a persistent stop error' )
+  or diag $recovery_error;
+like( $recovery_stderr, qr/recovered after confirmed producer and listener cleanup/,
+    'the recovered serving-loop failure remains visible in logs' );
 
 for my $failure_mode (qw(throws returns_false)) {
     my $cleanup_failure = eval {
@@ -536,11 +580,16 @@ later successful stop clears state and removes the registry file.
 An additional startup-failure case forces companion cleanup to fail and checks
 that the object retains its companion handle and refuses a replacement start.
 
-=head1 WHEN TO RUN
+=head1 WHY IT EXISTS
+
+This pin catches launcher regressions at the process boundary, where readiness,
+listener ownership, and shutdown failures must remain visible to the caller.
+
+=head1 WHEN TO USE
 
 Run this file while changing the WebSocket service launcher or its companion startup path. It is a ticket-specific pin and does not replace the socket, lifecycle, identity, auth, or cross-platform Issue 595 pins.
 
-=head1 RUNNING
+=head1 HOW TO USE
 
 From the repository root:
 
@@ -557,6 +606,11 @@ Run only this pin while iterating on startup:
 Run it alongside one directly related WebSocket ticket pin when reviewing a composed change:
 
   d2 exec prove -blv t/1242-issue595-websocket-launcher.t t/1245-issue595-control-pipe.t
+
+=head1 WHAT USES IT
+
+The Issue 595 native-pins workflow runs this focused launcher regression on
+the platform jobs that exercise the public WebSocket service.
 
 =head1 LIMITS
 

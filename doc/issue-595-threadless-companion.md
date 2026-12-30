@@ -25,6 +25,18 @@ Both WebSocket modules call GoRoutine's stdin-EOF helper by its fully
 qualified name, keeping module loading independent of whether that helper is
 listed as an export.
 The channel is private process control and adds no network command endpoint.
+The startup frame carries the small allowlisted set of runtime path and user
+environment values needed to rebuild layered paths in the companion, plus a
+separate full environment snapshot for command launches. Both are encoded as
+base64 key/value byte pairs in the bounded private frame. This preserves the
+parent's command environment without applying unrelated values to companion
+bootstrap state.
+If a serving-loop callback throws, the supervisor explicitly tears down that
+generation's producers, client sockets, listener, and empty registry before
+starting another generation. Cleanup failures remain visible and stop the
+supervisor. During shutdown, the owner waits two seconds for EOF-driven exit;
+if the child remains alive, it reports the timeout and retains the pid so the
+caller can retry. It does not kill a companion that may still own producers.
 
 ## Preserved service contracts
 

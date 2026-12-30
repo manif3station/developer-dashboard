@@ -454,6 +454,13 @@ sub start {
             ssl_cert_file => $ssl_cert_file,
             ssl_key_file  => $ssl_key_file,
             ssl_cert_digest => $ssl_cert_digest,
+            runtime_environment => _encode_environment_pairs( \%ENV, [
+                qw(HOME USERPROFILE HOMEDRIVE HOMEPATH TMPDIR TMP TEMP USER LOGNAME USERNAME
+                  DD_STATE_ROOT_USER DEVELOPER_DASHBOARD_STATE_ROOT DEVELOPER_DASHBOARD_CONFIGS
+                  DEVELOPER_DASHBOARD_CONFIG_OVERLAY DEVELOPER_DASHBOARD_RUNTIME_LAYERS
+                  DEVELOPER_DASHBOARD_BOOKMARKS)
+            ] ),
+            command_environment => _encode_environment_pairs( \%ENV ),
         };
         require Developer::Dashboard::WebSocket::Companion;
         $self->{companion} = Developer::Dashboard::WebSocket::Companion->new;
@@ -537,6 +544,36 @@ sub stop {
     $self->{producer_map} = {};
     delete $self->{stop_error};
     return 1;
+}
+
+# _encode_environment_pairs($environment, $keys)
+# Encodes environment names and values as base64 byte pairs for the private
+# companion startup frame. Input: environment hash reference and optional
+# allowlist array reference. Output: array reference of encoded key/value pairs.
+sub _encode_environment_pairs {
+    my ( $environment, $keys ) = @_;
+    die "companion environment source must be a hash reference\n"
+      if ref $environment ne 'HASH';
+    die "companion environment allowlist must be an array reference\n"
+      if defined $keys && ref $keys ne 'ARRAY';
+    my @names = defined $keys ? @{$keys} : sort keys %{$environment};
+    for my $name (@names) {
+        die "companion environment keys must be non-empty scalars without '=' or NUL\n"
+          if !defined $name || ref $name || $name eq '' || $name =~ /[=\0]/;
+    }
+    my %seen;
+    @names = grep { !$seen{$_}++ && exists $environment->{$_} } @names;
+    my @pairs;
+    for my $name (@names) {
+        my $value = $environment->{$name};
+        die "companion environment values must be defined scalars without NUL\n"
+          if !defined $value || ref $value || $value =~ /\0/;
+        my ( $key_bytes, $value_bytes ) = ( $name, $value );
+        utf8::encode($key_bytes) if utf8::is_utf8($key_bytes);
+        utf8::encode($value_bytes) if utf8::is_utf8($value_bytes);
+        push @pairs, [ encode_base64( $key_bytes, q{} ), encode_base64( $value_bytes, q{} ) ];
+    }
+    return \@pairs;
 }
 
 # _report_stop_failure($cfg, $failure)
@@ -1253,17 +1290,20 @@ sub _serve {
         my $finished = eval { _serve_loop( $cfg, $state ); 1 };
         if ( !$finished ) {
             my $err = $@ || 'unknown error';
-            warn "websocket serving loop failed: $err";
-
-            # Issue 479: a loop that threw never proved its
-            # teardown - the throw may be the teardown itself,
-            # or may have skipped it whole, producers and all.
-            # The retry below serves a fresh state; it does not
-            # stop the old one's families, so the failure
-            # stands for stop() to die over.
-            _report_stop_failure( $cfg,
-                "the serving loop failed and its producers were "
-                  . "not proven stopped: $err" );
+            chomp $err;
+            warn "websocket serving loop failed: $err\n";
+            my $teardown = eval { _teardown_serving_state( $cfg, $state ) };
+            if (!$teardown) {
+                my $cleanup_error = $@ || 'unknown serving-state cleanup error';
+                chomp $cleanup_error;
+                $teardown = ["the serving loop failed and cleanup threw: $cleanup_error"];
+            }
+            if ( @{$teardown} ) {
+                _report_stop_failure( $cfg, $_ ) for @{$teardown};
+                die "websocket companion teardown failed: $cfg->{stop_failure}\n"
+                  if defined $cfg->{stop_failure} && $cfg->{stop_failure} ne '';
+            }
+            warn "websocket serving loop recovered after confirmed producer and listener cleanup\n";
         }
         die "websocket companion teardown failed: $cfg->{stop_failure}\n"
           if defined $cfg->{stop_failure} && $cfg->{stop_failure} ne '';
@@ -1547,6 +1587,68 @@ sub _serve_loop {
         _publish_registry( $cfg, $state );
     }
     return;
+}
+
+# _teardown_serving_state($cfg, $state)
+# Retries generation cleanup after an unexpected serving-loop exception.
+# Inputs are the serving configuration and one generation's state. Output is
+# an array reference of visible failures; an empty array confirms cleanup.
+sub _teardown_serving_state {
+    my ( $cfg, $state ) = @_;
+    die "WebSocket serving teardown configuration must be a hash reference\n"
+      if ref $cfg ne 'HASH';
+    die "WebSocket serving teardown state must be a hash reference\n"
+      if ref $state ne 'HASH';
+    my @commands = grep {
+        $_->{kind} eq 'cmd'
+          && ( $_->{pid}
+            || keys %{ $_->{census} || {} }
+            || keys %{ $_->{termination_targets} || {} } )
+    } _all_producers($state);
+    my @failures;
+    my $terminated = eval {
+        @failures = _terminate_with_escalation(@commands);
+        1;
+    };
+    if ( !$terminated ) {
+        my $error = $@ || 'unknown error';
+        chomp $error;
+        @failures = ("the producer teardown threw: $error");
+    }
+    for my $producer ( _all_producers($state) ) {
+        my $closed = eval { _close_producer_files($producer); 1 };
+        if (!$closed) {
+            my $error = $@ || 'unknown producer file cleanup error';
+            chomp $error;
+            push @failures, "the producer files could not be closed: $error";
+        }
+    }
+    for my $client ( values %{ $state->{clients} || {} } ) {
+        my $closed = eval { _close_client_socket( $client->{sock} ); 1 };
+        if (!$closed) {
+            my $error = $@ || 'unknown client cleanup error';
+            chomp $error;
+            push @failures, "a WebSocket client could not be closed: $error";
+        }
+    }
+    $state->{clients}     = {};
+    $state->{ssl_context} = undef;
+    if ( $state->{listener} ) {
+        close $state->{listener}
+          or push @failures, "the WebSocket listener could not be closed: $!";
+        $state->{listener} = undef;
+    }
+    if ( !@failures && !$cfg->{stop_failure} ) {
+        $state->{producers} = {};
+        $state->{dying}     = [];
+        my $published = eval { _publish_registry( $cfg, $state ); 1 };
+        if (!$published) {
+            my $error = $@ || 'unknown registry publication error';
+            chomp $error;
+            push @failures, "the empty producer registry could not be published: $error";
+        }
+    }
+    return \@failures;
 }
 
 # _select_sets($state, $clients, $with_listener)
@@ -3831,10 +3933,13 @@ sub _command_env_overlay {
             skill_layers => \@env_layers,
             command      => $spec->{command_name},
         );
-        my %before = %ENV;
+        my %server_environment = ref $cfg->{command_environment} eq 'HASH'
+          ? %{ $cfg->{command_environment} }
+          : %ENV;
+        my %before = %server_environment;
         my %merged;
         {
-            local %ENV = ( %ENV, %base );
+            local %ENV = ( %server_environment, %base );
             local $ENV{DEVELOPER_DASHBOARD_ENV_AUDIT};
             local %Developer::Dashboard::EnvAudit::AUDIT;
             local @INC = @INC;
@@ -5699,6 +5804,14 @@ answers C<1> when a producer runs for that identity and C<0> otherwise, reading
 the newest registry snapshot published by the child. C<stop> stops the owned
 companion, confirms its exit, and removes the registry; it dies by name when
 teardown is not proven instead of returning success over it.
+The startup frame carries an allowlisted runtime environment for layered path
+setup and a separate parent environment snapshot for command launches. If a
+serving-loop callback throws, the supervisor explicitly cleans producers,
+client sockets, the listener, and the registry before starting another
+generation; cleanup failures stop the supervisor. When control-pipe shutdown
+does not complete within the bounded wait, the owner retains the child pid for
+a later stop retry instead of signalling a process that may still own command
+producers.
 
 The bounds are constants rather than settings, because a subscriber must not be
 able to raise them. C<MAX_CLIENTS> caps the open clients, C<MAX_HANDSHAKE_BYTES>
@@ -5759,9 +5872,9 @@ Stops the owned companion, waits for and verifies that exact child process's
 exit, then removes the registry file. A clean stop returns 1 and clears the
 child and producer state. If child shutdown or registry cleanup fails, C<stop>
 dies naming the unconfirmed action and retains the companion and registry
-state for retry; a second stop cannot turn an unconfirmed teardown into a
-success. A server that never ran, or already stopped cleanly, returns 1. The
-bound port stays readable through C<port> until the next start.
+state for retry. A live companion is not signalled because it can still own
+command producers. A server that never ran, or already stopped cleanly,
+returns 1. The bound port stays readable through C<port> until the next start.
 
 =head2 port
 

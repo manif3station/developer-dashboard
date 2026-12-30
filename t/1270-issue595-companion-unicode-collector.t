@@ -4,6 +4,7 @@ use strict;
 use warnings FATAL => 'all';
 
 use Encode qw(encode_utf8);
+use File::Path qw(make_path);
 use File::Spec;
 use FindBin qw($Bin);
 use JSON::XS ();
@@ -20,6 +21,13 @@ plan tests => 9;
 
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
+local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = File::Spec->catdir( $home, 'issue595-state-root' );
+local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = File::Spec->catdir( $home, 'issue595-config-root' );
+local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} = File::Spec->catdir( $home, 'issue595-config-overlay' );
+local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
+local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = File::Spec->catdir( $home, 'issue595-bookmarks' );
+local $ENV{TMPDIR} = File::Spec->catdir( $home, 'issue595-tmp' );
+make_path( $ENV{TMPDIR} ) or die "cannot create the parent temporary directory: $!";
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
 my $port = Local::WebSocketProbe::free_port();
 Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );

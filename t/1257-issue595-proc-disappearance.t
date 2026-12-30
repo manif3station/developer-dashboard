@@ -54,7 +54,7 @@ entry that disappears after the process directory is enumerated but before its
 command line can be read. Such an entry cannot identify a live collector and
 must not trigger a costly external C<ps> lookup.
 
-=head1 WHY THIS TEST EXISTS
+=head1 WHY IT EXISTS
 
 Issue 595 starts the WebSocket companion through the public server lifecycle.
 That lifecycle also checks for existing collector supervisors. On busy Linux
@@ -62,7 +62,12 @@ hosts, process entries can disappear during the scan. Falling back to C<ps>
 for each vanished entry can delay service readiness. The test isolates this
 race with a temporary procfs-shaped directory and a stubbed unreadable entry.
 
-=head1 HOW TO RUN
+=head1 WHEN TO USE
+
+Run this pin when changing process enumeration or collector startup behaviour
+that can race with short-lived processes.
+
+=head1 HOW TO USE
 
 Run this ticket pin from the repository checkout:
 
@@ -86,7 +91,7 @@ vanished between enumeration and read. It counts calls to
 C<_read_process_title> and verifies both the absent match and zero fallback
 lookups.
 
-=head1 USED BY
+=head1 WHAT USES IT
 
 This file is a focused unit regression for
 C<Developer::Dashboard::CollectorRunner::_find_running_loop>. The ticket's

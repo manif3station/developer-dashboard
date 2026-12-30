@@ -6,7 +6,7 @@ use warnings;
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 72;
+use Test::More tests => 84;
 use Errno qw(EACCES);
 use Time::HiRes qw(time sleep);
 
@@ -15,8 +15,49 @@ use Developer::Dashboard::GoRoutine qw(close_stdin process_exited spawn terminat
 use Developer::Dashboard::Platform qw(is_real_windows windows_acl_is_owner_only);
 use Developer::Dashboard::WebSocket::Companion;
 use Developer::Dashboard::WebSocket::ControlChannel;
+require Developer::Dashboard::WebSocket;
 
 local $ENV{SystemRoot} = 'C:\\Windows';
+
+my %runtime_environment = (
+    HOME                                => '/private/dashboard-home',
+    DEVELOPER_DASHBOARD_STATE_ROOT     => '/private/dashboard-state',
+    DEVELOPER_DASHBOARD_CONFIGS        => '/private/dashboard-configs',
+    DEVELOPER_DASHBOARD_CONFIG_OVERLAY => '/private/dashboard-overlay',
+    DEVELOPER_DASHBOARD_RUNTIME_LAYERS => "/private/layer-one\n/private/layer-two",
+    DEVELOPER_DASHBOARD_BOOKMARKS      => '/private/dashboard-bookmarks',
+    TMPDIR                             => '/private/dashboard-tmp',
+    SECRET_SENTINEL                    => 'must-not-enter-companion-environment',
+);
+my @runtime_keys = qw(
+    HOME USERPROFILE HOMEDRIVE HOMEPATH TMPDIR TMP TEMP USER LOGNAME USERNAME
+    DD_STATE_ROOT_USER DEVELOPER_DASHBOARD_STATE_ROOT DEVELOPER_DASHBOARD_CONFIGS
+    DEVELOPER_DASHBOARD_CONFIG_OVERLAY DEVELOPER_DASHBOARD_RUNTIME_LAYERS
+    DEVELOPER_DASHBOARD_BOOKMARKS
+);
+my $runtime_pairs = Developer::Dashboard::WebSocket::_encode_environment_pairs(
+    \%runtime_environment, \@runtime_keys );
+my $restored_runtime = Developer::Dashboard::WebSocket::Companion::_environment_from_pairs(
+    $runtime_pairs, \@runtime_keys );
+is_deeply( $restored_runtime,
+    { map { $_ => $runtime_environment{$_} } grep { exists $runtime_environment{$_} } @runtime_keys },
+    'the framed runtime environment preserves configured path roots and excludes unrelated values' );
+my $command_pairs = Developer::Dashboard::WebSocket::_encode_environment_pairs( \%runtime_environment );
+my $restored_command = Developer::Dashboard::WebSocket::Companion::_environment_from_pairs($command_pairs);
+is_deeply( $restored_command, \%runtime_environment,
+    'the command environment keeps its full parent snapshot separately from companion bootstrap state' );
+my $invalid_environment = eval {
+    Developer::Dashboard::WebSocket::Companion::_environment_from_pairs( [ ['%%%=', ''] ] );
+    1;
+};
+ok( !$invalid_environment, 'a malformed encoded environment key is rejected' );
+like( $@, qr/invalid encoded environment/, 'malformed environment diagnostics are explicit' );
+my $invalid_allowlist = eval {
+    Developer::Dashboard::WebSocket::_encode_environment_pairs( \%runtime_environment, [undef] );
+    1;
+};
+ok( !$invalid_allowlist, 'a malformed runtime environment allowlist is rejected' );
+like( $@, qr/environment keys must be non-empty scalars/, 'malformed allowlist diagnostics are explicit' );
 
 my %owned_test_children;
 END { _cleanup_owned_test_children() }
@@ -69,27 +110,66 @@ my $unowned_sent = eval { $unowned->send_message( { type => 'command', command =
 ok( !$unowned_sent, 'an unstarted controller cannot submit a control command' );
 like( $@, qr/is not running/i, 'an unowned command attempt fails with an explicit process-ownership error' );
 
+my $stuck_owner = Developer::Dashboard::WebSocket::Companion->new;
+$stuck_owner->{pid} = 4242;
+my $companion_exited = 0;
+my @companion_stop_calls;
+my $fake_time = 0;
+my $stuck_stop = eval {
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::WebSocket::Companion::time = sub { $fake_time };
+    local *Developer::Dashboard::WebSocket::Companion::sleep = sub { $fake_time += $_[0] };
+    local *Developer::Dashboard::WebSocket::Companion::close_stdin = sub { push @companion_stop_calls, 'close'; 1 };
+    local *Developer::Dashboard::WebSocket::Companion::process_exited = sub { return $companion_exited };
+    local *Developer::Dashboard::WebSocket::Companion::terminate_process = sub {
+        push @companion_stop_calls, "signal:$_[1]";
+        return 1;
+    };
+    local *Developer::Dashboard::WebSocket::Companion::wait_process = sub { push @companion_stop_calls, 'wait'; return 0 };
+    $stuck_owner->stop;
+    1;
+};
+ok( !$stuck_stop, 'a companion that ignores control-pipe EOF reports a bounded stop failure' );
+like( $@, qr/remains owned.*retry/i, 'the stop failure says the child remains owned for retry' );
+is( $stuck_owner->pid, 4242, 'the controller retains the child pid after a bounded stop failure' );
+is_deeply( \@companion_stop_calls, ['close'], 'stop does not signal or reap a live companion that may own producers' );
+$companion_exited = 1;
+my $retried_stop = eval {
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::WebSocket::Companion::time = sub { $fake_time };
+    local *Developer::Dashboard::WebSocket::Companion::sleep = sub { $fake_time += $_[0] };
+    local *Developer::Dashboard::WebSocket::Companion::close_stdin = sub { push @companion_stop_calls, 'close'; 1 };
+    local *Developer::Dashboard::WebSocket::Companion::process_exited = sub { return $companion_exited };
+    local *Developer::Dashboard::WebSocket::Companion::wait_process = sub { push @companion_stop_calls, 'wait'; return 0 };
+    $stuck_owner->stop;
+};
+ok( $retried_stop, 'stop can be retried after the owned child exits' );
+is( $stuck_owner->pid, undef, 'a later successful retry releases the child ownership' );
+
 my $scratch = tempdir( CLEANUP => 1 );
 my $acl_set_path = File::Spec->catfile( $scratch, 'private-challenge.tmp' );
 open my $acl_set_fh, '>', $acl_set_path or die "cannot create ACL setter fixture: $!";
 close $acl_set_fh or die "cannot close ACL setter fixture: $!";
-my @acl_set_argv;
+my @acl_set_calls;
 {
     no warnings 'redefine';
     local $ENV{DD_TEST_MODE};
     delete $ENV{DD_TEST_MODE};
     local *Developer::Dashboard::Platform::_windows_current_user = sub { 'DOMAIN\\user' };
     local *Developer::Dashboard::Platform::_bounded_acl_capture = sub {
-        @acl_set_argv = @_;
+        push @acl_set_calls, [@_];
         return ( '', '', 0, 0, 3000 );
     };
     is( Developer::Dashboard::Platform::windows_acl_set_owner_only($acl_set_path), $acl_set_path,
         'owner-only challenge protection returns the protected file path' );
 }
-is_deeply( \@acl_set_argv,
-    [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path, '/reset',
-      '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ],
-    'challenge ACL uses the System32 tool, removes inherited access and grants the owner' );
+is_deeply( \@acl_set_calls,
+    [
+        [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path, '/reset' ],
+        [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path,
+          '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ],
+    ],
+    'challenge ACL resets defaults then removes inheritance and grants the owner' );
 my $requested_acl_path = 'd:/a/runner_temp/challenge.tmp';
 my $rendered_acl_path = 'D:\\A\\RUNNER_TEMP\\CHALLENGE.TMP';
 my $rendered_acl_output = "$rendered_acl_path DOMAIN\\user:(F)\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n";

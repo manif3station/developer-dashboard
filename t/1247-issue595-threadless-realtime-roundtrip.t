@@ -27,7 +27,7 @@ my $threadless = !defined $Config::Config{useithreads}
   || $Config::Config{useithreads} eq 'undef';
 plan skip_all => 'this pin requires the workflow-built threadless Perl'
   if !$threadless;
-plan tests => 8;
+plan tests => 9;
 ok( $threadless, 'the deciding realtime roundtrip runs on a threadless Perl' )
   or diag 'Perl Config useithreads=' . ( $Config::Config{useithreads} // 'undefined' );
 
@@ -55,7 +55,8 @@ my $command_path = File::Spec->catfile( $cli_dir, 'echo' );
 open my $command_fh, '>', $command_path or die "cannot write '$command_path': $!";
 print {$command_fh}
   "#!/usr/bin/env perl\nuse strict;\nuse warnings;\n\$| = 1;\n"
-  . "print qq(ready\\n);\nwhile (my \$line = <STDIN>) { print qq(echo: \$line); }\n"
+  . "print qq(ready\\n);\nprint qq(parent-env: \$ENV{DD_595_COMMAND_ENV}\\n);\n"
+  . "while (my \$line = <STDIN>) { print qq(echo: \$line); }\n"
   or die "cannot write '$command_path': $!";
 close $command_fh or die "cannot close '$command_path': $!";
 chmod 0755, $command_path or die "cannot chmod '$command_path': $!";
@@ -67,6 +68,7 @@ my $session = Developer::Dashboard::SessionStore->new( paths => $paths )->create
     remote_addr => '127.0.0.1',
 );
 my $cookie = 'dashboard_session=' . $session->{session_id};
+local $ENV{DD_595_COMMAND_ENV} = 'from-web-parent';
 
 my $server = Developer::Dashboard::WebSocket->new( paths => $paths, setup_seconds => 30 );
 my $start_attempted = 1;
@@ -90,6 +92,8 @@ my @payloads = _collect_payloads( $client, $json, 4 );
 my $ready_received = scalar grep { defined $_ && $_ eq 'ready' } @payloads;
 ok( $ready_received,
     'the loopback subscription starts its command producer and delivers its ready delta' );
+ok( ( grep { $_ eq 'parent-env: from-web-parent' } @payloads ),
+    'a command receives the web parent environment separately from companion bootstrap variables' );
 
 my ( $authenticated_probe, $authenticated_status ) = defined $port
   ? Local::WebSocketProbe::ws_handshake( $port, cookie => $cookie )

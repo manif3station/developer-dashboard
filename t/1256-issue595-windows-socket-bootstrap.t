@@ -336,7 +336,7 @@ platform pins. It requires both Perl's configured site architecture and site
 library locations to lead module resolution, then checks that the workflow
 binds an XS-backed loopback listener before the application pins run.
 
-=head1 WHY THIS TEST EXISTS
+=head1 WHY IT EXISTS
 
 The Windows dependency installer can select a Socket.pm and native XS pair
 that loads but fails when a real listener is created. The pin checks that the
@@ -351,13 +351,13 @@ needed to diagnose them. The same pin checks that the companion's Windows
 environment scrubber retains runtime bootstrap keys such as mixed-case
 C<Path> while deleting unrelated caller variables.
 
-=head1 WHEN TO USE IT
+=head1 WHEN TO USE
 
 Run this test when changing the Issue 595 native-pins workflow or its Windows
 dependency setup. It is a ticket-specific source check and does not replace the
 native Windows service pin.
 
-=head1 HOW TO USE IT
+=head1 HOW TO USE
 
 From the repository root, run:
 
@@ -409,7 +409,7 @@ and loaded native extension paths in visible diagnostics. The probe
 distinguishes an empty listener query from a PowerShell provider error and
 rejects nonblank listener-owner output that is not a PID.
 
-=head1 USED BY
+=head1 WHAT USES IT
 
 The Issue 595 native-pins workflow runs the public service identity pin on
 Windows. This source regression test protects that workflow's dependency setup

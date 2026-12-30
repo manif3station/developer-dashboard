@@ -123,7 +123,7 @@ For another Perl distribution, omit the optional C runtime directory and use the
       'C:\\Perl\\site\\lib',
   );
 
-=head1 USED BY
+=head1 WHAT USES IT
 
 C<Developer::Dashboard::WebSocket::Companion> uses this module only on Windows before spawning the child process. The Issue 595 Windows socket bootstrap pin checks the exact environment contract.
 

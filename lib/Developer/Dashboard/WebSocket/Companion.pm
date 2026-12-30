@@ -7,6 +7,7 @@ use File::Basename qw(dirname);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempfile);
+use MIME::Base64 qw(decode_base64);
 use Config ();
 use Crypt::URandom qw(urandom);
 use Encode qw(encode_utf8);
@@ -16,7 +17,6 @@ use Developer::Dashboard::GoRoutine qw(
   close_stdin
   process_exited
   spawn
-  terminate_process
   wait_process
   write_stdin
 );
@@ -236,13 +236,7 @@ sub stop {
         sleep(0.01);
     }
     if ( !process_exited($pid) ) {
-        terminate_process( $pid, 'KILL' );
-        my $kill_deadline = time() + 2;
-        while ( !process_exited($pid) && time() < $kill_deadline ) {
-            sleep(0.01);
-        }
-        die "WebSocket companion $pid did not exit after control-pipe closure\n"
-          if !process_exited($pid);
+        die "WebSocket companion $pid remains owned after control-pipe closure; retry stop after it exits\n";
     }
 
     my $exit = wait_process($pid);
@@ -307,6 +301,19 @@ sub run_child {
         }
         return 0;
     }
+    my @runtime_keys = qw(
+      HOME USERPROFILE HOMEDRIVE HOMEPATH TMPDIR TMP TEMP USER LOGNAME USERNAME
+      DD_STATE_ROOT_USER DEVELOPER_DASHBOARD_STATE_ROOT DEVELOPER_DASHBOARD_CONFIGS
+      DEVELOPER_DASHBOARD_CONFIG_OVERLAY DEVELOPER_DASHBOARD_RUNTIME_LAYERS
+      DEVELOPER_DASHBOARD_BOOKMARKS
+    );
+    my $runtime_environment = _environment_from_pairs(
+        $configuration->{runtime_environment} || [], \@runtime_keys );
+    while ( my ( $key, $value ) = each %{$runtime_environment} ) {
+        $ENV{$key} = $value;
+    }
+    $configuration->{command_environment} = _environment_from_pairs(
+        $configuration->{command_environment} || [] );
     require Developer::Dashboard::WebSocket;
     require Developer::Dashboard::PathRegistry;
     require Developer::Dashboard::Config;
@@ -342,6 +349,39 @@ sub run_child {
     Developer::Dashboard::GoRoutine::waitgroup( add => $cfg{wg}, 1 );
     Developer::Dashboard::WebSocket::_run_companion( \%cfg );
     return 0;
+}
+
+# _environment_from_pairs($pairs, $allowlist)
+# Decodes and validates base64 byte pairs carried in the private startup frame.
+# Input: pair array reference and optional allowed-name array reference.
+# Output: environment hash reference; malformed, duplicate, or disallowed names die.
+sub _environment_from_pairs {
+    my ( $pairs, $allowlist ) = @_;
+    die "companion environment pairs must be an array reference\n"
+      if ref $pairs ne 'ARRAY';
+    die "companion environment allowlist must be an array reference\n"
+      if defined $allowlist && ref $allowlist ne 'ARRAY';
+    my %allowed = defined $allowlist ? map { $_ => 1 } @{$allowlist} : ();
+    my %environment;
+    for my $pair ( @{$pairs} ) {
+        die "invalid encoded environment pair\n"
+          if ref $pair ne 'ARRAY' || @{$pair} != 2;
+        my ( $encoded_key, $encoded_value ) = @{$pair};
+        die "invalid encoded environment key or value\n"
+          if !defined $encoded_key || ref $encoded_key
+          || !defined $encoded_value || ref $encoded_value
+          || $encoded_key !~ /\A(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?\z/
+          || $encoded_value !~ /\A(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?\z/;
+        my $key = decode_base64($encoded_key);
+        my $value = decode_base64($encoded_value);
+        die "invalid decoded environment key or value\n"
+          if $key eq '' || $key =~ /[=\0]/ || $value =~ /\0/;
+        die "disallowed companion runtime environment key\n"
+          if defined $allowlist && !$allowed{$key};
+        die "duplicate companion environment key\n" if exists $environment{$key};
+        $environment{$key} = $value;
+    }
+    return \%environment;
 }
 
 # _read_startup_frame($handle, $challenge_file)
@@ -727,8 +767,11 @@ files, so parent and child address the same files on non-ASCII home paths.
 C<publish_ready> creates and validates the readiness parent directory before
 writing an atomic temporary sibling and renaming it into place, including when
 the dashboard home path contains non-ASCII characters. C<stop> closes the
-pipe, waits for the child, and reports a non-zero exit or a failure to
-terminate. A non-zero exit records a persistent failed-stop result, so later
+pipe and waits for the child. If the child remains alive after the bounded
+wait, C<stop> reports the failure while retaining its pid and ownership so the
+caller can retry after the child exits. It does not signal a live companion,
+because that process may still own command producers. A non-zero exit records
+a persistent failed-stop result, so later
 C<start> or C<stop> calls repeat the failure instead of treating the companion
 as cleanly stopped or launching another generation. It does not signal a
 process it did not start.

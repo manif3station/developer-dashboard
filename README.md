@@ -321,7 +321,14 @@ interpreter threads; plain GoRoutine `go` callbacks still require an
 ithreads Perl. Check `perl -V:useithreads` rather than assuming how a Perl
 was built. The WebSocket runtime calls GoRoutine's stdin-EOF helper by its
 fully qualified name, so loading either WebSocket module does not depend on
-that helper being exported. When the all-collectors stream is available, each tab gets
+that helper being exported. The companion receives an allowlisted runtime
+environment for layered path setup and a separate parent environment snapshot
+for command launches. If shutdown does not complete after the control pipe
+closes, the owner keeps the child pid and permits a later stop retry instead
+of killing a process that may still own command producers. A serving-loop
+exception triggers explicit producer, client, listener, and registry cleanup
+before a replacement generation starts; cleanup failures stop the supervisor.
+When the all-collectors stream is available, each tab gets
 its own status snapshot and later collector changes reach every open tab on
 the next tick. A temporary empty builder result does not wipe tabs; a valid
 empty projection from deleted collectors or collectors hidden with

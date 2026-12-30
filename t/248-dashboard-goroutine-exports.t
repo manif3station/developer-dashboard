@@ -26,6 +26,7 @@ package main;
 my @api = qw(
     go wait_all channel choose waitgroup context spawn
     process_running process_exited wait_process write_stdin close_stdin terminate_process
+    stdin_eof
 );
 
 ok( defined &d2, 'use Developer::Dashboard continues to import d2' );
