@@ -27,7 +27,7 @@ my $bind_ip = _routed_non_loopback_ipv4();
 plan skip_all => 'no routed non-loopback IPv4 address is available for the public session-gate pin'
   if !defined $bind_ip;
 
-plan tests => 45;
+plan tests => 47;
 
 my $owner_diagnostic;
 {
@@ -39,6 +39,17 @@ my $owner_diagnostic;
 }
 like( $owner_diagnostic, qr/web_owners inspection failed: issue 595 pin: owner inspection failed deliberately/,
     'listener-owner diagnostic reports inspection errors without aborting the original failure path' );
+
+my $owner_snapshot;
+{
+    no warnings qw(redefine once);
+    local *Local::WebSocketProbe::listener_owners = sub { return [ 1001, 1002 ] };
+    $owner_snapshot = _listener_owner_snapshot(54321);
+}
+is( ref $owner_snapshot, 'ARRAY',
+    'the session-start owner snapshot keeps the helper array reference flat' );
+is_deeply( $owner_snapshot, [ 1001, 1002 ],
+    'the session-start owner snapshot retains the listener PIDs' );
 
 my $test_source;
 {
@@ -557,7 +568,7 @@ sub _wait_for_session_start {
         my $log = _read_file($log_path);
         my @collision_evidence;
         if ( defined $log && $log =~ /Permission denied/i ) {
-            my $owners = eval { [ Local::WebSocketProbe::listener_owners($port) ] };
+            my $owners = _listener_owner_snapshot($port);
             @collision_evidence = ( $address, $port, $owners, $$ ) if $owners;
         }
         return ( undef, $last_status, $last_response, 1 )
@@ -571,7 +582,7 @@ sub _wait_for_session_start {
         my $probe_log = _read_file($log_path);
         my @probe_collision_evidence;
         if ( defined $probe_log && $probe_log =~ /Permission denied/i ) {
-            my $owners = eval { [ Local::WebSocketProbe::listener_owners($port) ] };
+            my $owners = _listener_owner_snapshot($port);
             @probe_collision_evidence = ( $address, $port, $owners, $$ ) if $owners;
         }
         my $classification = _classify_session_start_probe( $status, $probe_log, @probe_collision_evidence );
@@ -681,6 +692,17 @@ sub _process_snapshot {
     return 'command=' . ( $command || '(empty)' )
       . '; state=' . ( $state || 'unknown' )
       . '; parent=' . ( $parent || 'unknown' );
+}
+
+# _listener_owner_snapshot($port)
+# Reads the listener owner array for one fixture port without changing its
+# shape. Input is the fixture port; output is an array reference or undef when
+# owner inspection fails or returns an unexpected value.
+sub _listener_owner_snapshot {
+    my ($port) = @_;
+    my $owners = eval { Local::WebSocketProbe::listener_owners($port) };
+    return if $@ || ref $owners ne 'ARRAY';
+    return $owners;
 }
 
 # _listener_owners_diagnostic($port, $label)

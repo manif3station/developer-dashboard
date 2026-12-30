@@ -8,7 +8,7 @@ use File::Path qw(make_path);
 use File::Temp qw(tempdir);
 use File::Find qw(find);
 use FindBin qw($Bin);
-use Test::More tests => 26;
+use Test::More tests => 28;
 
 my $repo_root = File::Spec->catdir( $Bin, '..' );
 my @source_roots = map { File::Spec->catdir( $repo_root, $_ ) } qw(lib bin);
@@ -97,6 +97,10 @@ my @quoted_calls = _plain_go_calls("my \$value = 'go sub { text only }';\n");
 is( scalar @quoted_calls, 0, 'the census ignores a plain go callback inside a quoted string' );
 my @pod_calls = _plain_go_calls("=head1 EXAMPLE\ngo sub { documentation_only() };\n=cut\n");
 is( scalar @pod_calls, 0, 'the census ignores POD beginning with a head directive' );
+my @good_calls = _plain_go_calls("good();\n");
+is( scalar @good_calls, 0, 'the census does not treat good() as a go call' );
+my @goto_calls = _plain_go_calls("goto_x();\n");
+is( scalar @goto_calls, 0, 'the census does not treat goto_x() as a go call' );
 my @for_calls = _plain_go_calls("=for comment go sub { documentation_only() }\n\n go sub { executable_call() }\n");
 is( scalar @for_calls, 1, 'the census resumes after a one-paragraph for directive' );
 my @encoding_calls = _plain_go_calls("=encoding UTF-8\ngo sub { executable_call() }\n");
@@ -223,7 +227,7 @@ sub _plain_go_calls {
     my $masked = _mask_source($source);
     my @lines = split /\n/, ( $source // q{} ), -1;
     my @calls;
-    while ( $masked =~ /(?<![\w])(?:[A-Za-z_]\w*(?:::\w+)*::)?go\s*(?:\(\s*(?:sub\b|\$[A-Za-z_]\w*|[A-Za-z_]\w*(?:::\w+)*)|sub\b|[A-Za-z_]\w*(?:::\w+)*\s*\()/g ) {
+    while ( $masked =~ /(?<![\w])(?:[A-Za-z_]\w*(?:::\w+)*::)?go\s*(?:\(\s*(?:sub\b|\$[A-Za-z_]\w*|[A-Za-z_]\w*(?:::\w+)*)|\s+sub\b|\s+[A-Za-z_]\w*(?:::\w+)*\s*\()/g ) {
         my $line_number = 1 + ( substr( $masked, 0, $-[0] ) =~ tr/\n/\n/ );
         my $line = $lines[ $line_number - 1 ] // q{};
         next if _go_has_trigger_options( $masked, $-[0] );
