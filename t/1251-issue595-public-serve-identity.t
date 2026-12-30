@@ -24,7 +24,7 @@ use Local::WebSocketProbe;
 
 plan skip_all => 'lsof is required to inspect only this fixture listener port'
   if $^O eq 'linux' && !grep { -x File::Spec->catfile( $_, 'lsof' ) } File::Spec->path;
-plan tests => 49;
+plan tests => 50;
 
 my @procfs_visibility_errors;
 my %reaped_child_pids;
@@ -245,10 +245,12 @@ SKIP: {
         'the d2 serve child leads the private process group created by its spawn' );
 }
 SKIP: {
-    skip 'process-group membership proof uses Linux procfs', 1 if $^O ne 'linux';
+    skip 'process-group membership proof uses Linux procfs', 2 if $^O ne 'linux';
     ok( defined $neighbour_pid && !process_exited($neighbour_pid)
           && defined $serve_pid && _process_group_id($neighbour_pid) != $serve_pid,
         'an unrelated live child is outside the serve process group' );
+    ok( defined $serve_pid && !_process_group_has_members( $serve_pid, $serve_pid ),
+        'a live child in the same session but a different process group is not counted as a serve-group member' );
 }
 
 my $http = LWP::UserAgent->new( timeout => 5, max_redirect => 0 );
@@ -1009,11 +1011,15 @@ sub _process_group_has_members {
     my ( $pgid, $exclude_pid ) = @_;
     return 0 if !defined $pgid || $pgid !~ /\A[1-9][0-9]*\z/;
     my ( $stdout, $stderr, $exit ) = capture {
-        system( 'ps', '-o', 'pid=', '-g', $pgid );
+        system( 'ps', '-e', '-o', 'pid=,pgid=' );
     };
     return 0 if $exit == 256;
-    die "ps could not inspect fixture process group $pgid (exit $exit): $stderr" if $exit;
-    my @members = grep { /\A[1-9][0-9]*\z/ } split /\s+/, $stdout;
+    die "ps could not inspect process-group membership (exit $exit): $stderr" if $exit;
+    my @members;
+    for my $line ( split /\n/, $stdout ) {
+        my ( $pid, $reported_pgid ) = $line =~ /\A\s*([1-9][0-9]*)\s+([1-9][0-9]*)\s*\z/;
+        push @members, 0 + $pid if defined $pid && $reported_pgid == $pgid;
+    }
     return scalar grep { !defined $exclude_pid || $_ != $exclude_pid } @members;
 }
 
@@ -1120,6 +1126,6 @@ The final cleanup assertion also models PID reuse directly: a previously reaped 
 
 =head1 LIMITS
 
-The listener PID and process-group membership checks read Linux procfs and are named skips elsewhere. The WebSocket and public CLI checks are portable. It verifies that a malformed RSV frame is refused without taking down the public service and that shutdown leaves a separately spawned child alive. This pin does not prove threadless Perl, private control-frame refusal, bounded control queues, revocation delivery, or Windows/macOS process identity.
+The listener PID and process-group leader checks read Linux procfs and are named skips elsewhere. Exact process-group membership is checked by listing PID and PGID pairs and matching the group identifier; a process in the same session but another group is not a member. The WebSocket and public CLI checks are portable. It verifies that a malformed RSV frame is refused without taking down the public service and that shutdown leaves a separately spawned child alive. This pin does not prove threadless Perl, private control-frame refusal, bounded control queues, revocation delivery, or Windows/macOS process identity.
 
 =cut

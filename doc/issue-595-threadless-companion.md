@@ -25,23 +25,35 @@ Both WebSocket modules call GoRoutine's stdin-EOF helper by its fully
 qualified name, keeping module loading independent of whether that helper is
 listed as an export.
 The channel is private process control and adds no network command endpoint.
-The startup frame carries the small allowlisted set of runtime path and user
-environment values needed to rebuild layered paths in the companion, plus a
-separate full environment snapshot for command launches. Both are encoded as
-base64 key/value byte pairs in the bounded private frame. This preserves the
-parent's command environment without applying unrelated values to companion
-bootstrap state.
+The parent and child share one allowlist of runtime path and user variables,
+including `DEVELOPER_DASHBOARD_CHECKERS`, so the child applies the same
+collector filter without inheriting arbitrary caller variables. The startup
+frame also carries a separate full environment snapshot for command launches;
+each command receives the parent values plus skill and runtime-layer overrides,
+including parent values that no layer changed.
+Both environments are encoded as base64 key/value byte pairs in the bounded
+private frame. On POSIX, the companion starts in its own process group so a
+terminal SIGINT aimed at the web parent does not directly interrupt the child;
+the control pipe remains the orderly shutdown path.
 On Windows, ACL verification retries a non-owner identity mismatch with the
 canonical account returned by bounded `whoami`, while keeping account names
 out of failure categories and diagnostics.
+The owner-only challenge ACL applies reset, inheritance removal, and the
+current-user grant in one bounded `icacls` invocation. A failure is surfaced;
+the code does not leave a separate reset step whose inherited parent ACEs can
+remain after a later grant command fails. The parent keeps the last complete
+producer snapshot if a Windows registry replacement removes the old file
+between its existence check and open. If child shutdown reaps the process but
+readiness-file cleanup fails, the controller saves the exit result and retries
+only cleanup, without waiting on the same PID a second time.
 If a serving-loop callback throws, the supervisor explicitly tears down that
 generation's producers, client sockets, listener, and empty registry before
 starting another generation. Cleanup failures remain visible and stop the
 supervisor. During shutdown, the owner waits two seconds for EOF-driven exit;
 if the child remains alive, it reports the timeout and retains the pid so the
 caller can retry. It does not kill a companion that may still own producers.
-If the companion has exited but registry cleanup fails, start remains blocked;
-a later stop retries registry cleanup without stopping the child again.
+If cleanup fails after the companion has exited, another start remains blocked
+until stop retries readiness cleanup with the saved child exit result.
 
 ## Preserved service contracts
 
@@ -49,9 +61,9 @@ The companion applies the existing bind, authentication, session-revocation,
 and WebSocket protocol rules at the listener. TLS mode validates and uses the
 configured dashboard certificate before binding. Control frames are bounded,
 malformed frames fail explicitly, and producer state is reported to the web
-parent through the registry snapshot file. A missing or failed setup is
-reported as a start error; the product does not serve a degraded web-only
-state while claiming the stream started.
+parent through the registry snapshot file. If companion startup fails while
+serving plain HTTP, the failure is logged and HTTP pages continue to work
+without live streams.
 
 ## Ticket-specific verification
 

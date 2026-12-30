@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Issue 595: WebSocket command launches lost unchanged parent variables when
+  the companion started from a scrubbed environment, and the checker filter
+  was absent from its runtime allowlist. Command overlays now include the full
+  merged parent and skill environment, while parent and companion share one
+  explicit runtime allowlist. POSIX companions use a separate process group so
+  terminal interrupts do not signal both processes. A registry file replaced
+  between existence check and open now preserves the last complete snapshot,
+  and readiness cleanup retries reuse the saved child exit status. Windows
+  challenge-file ACL reset, inheritance removal and owner grant now run in one
+  bounded invocation.
 - Issue 595: WebSocket module loading could fail when the GoRoutine facade
   exposed `stdin_eof` for qualified calls but did not list it as an export.
   Both WebSocket modules now call the helper by its fully qualified name, and

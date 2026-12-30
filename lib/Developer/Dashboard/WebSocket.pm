@@ -26,6 +26,7 @@ use Developer::Dashboard::EnvLoader;
 use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn process_exited terminate_process wait_process write_stdin close_stdin);
 use Developer::Dashboard::JSON qw(json_encode json_encode_with_options);
 use Developer::Dashboard::Platform qw(is_windows);
+use Developer::Dashboard::WebSocket::Companion::Environment qw(runtime_environment_keys);
 use Developer::Dashboard::Web::Source qw(source_authority authority_parts effective_authority_port valid_port);
 use POSIX ();
 
@@ -454,12 +455,7 @@ sub start {
             ssl_cert_file => $ssl_cert_file,
             ssl_key_file  => $ssl_key_file,
             ssl_cert_digest => $ssl_cert_digest,
-            runtime_environment => _encode_environment_pairs( \%ENV, [
-                qw(HOME USERPROFILE HOMEDRIVE HOMEPATH TMPDIR TMP TEMP USER LOGNAME USERNAME
-                  DD_STATE_ROOT_USER DEVELOPER_DASHBOARD_STATE_ROOT DEVELOPER_DASHBOARD_CONFIGS
-                  DEVELOPER_DASHBOARD_CONFIG_OVERLAY DEVELOPER_DASHBOARD_RUNTIME_LAYERS
-                  DEVELOPER_DASHBOARD_BOOKMARKS)
-            ] ),
+            runtime_environment => _encode_environment_pairs( \%ENV, [ runtime_environment_keys() ] ),
             command_environment => _encode_environment_pairs( \%ENV ),
         };
         require Developer::Dashboard::WebSocket::Companion;
@@ -675,8 +671,11 @@ sub producer_count {
 sub _drain_registry {
     my ($self) = @_;
     if ( $self->{running} && defined $self->{registry_file} && -e $self->{registry_file} ) {
-        open my $fh, '<:raw', $self->{registry_file}
-          or die "cannot read WebSocket producer registry: $!\n";
+        my $fh = _open_registry_for_read( $self->{registry_file} );
+        if ( !$fh ) {
+            return if $!{ENOENT};
+            die "cannot read WebSocket producer registry: $!\n";
+        }
         my %current;
         while ( my $line = <$fh> ) {
             die "WebSocket producer registry contains an invalid identity record\n"
@@ -710,6 +709,15 @@ sub _drain_registry {
         }
     }
     return;
+}
+
+# _open_registry_for_read($path)
+# Opens one producer registry snapshot as raw bytes. Input: registry file path.
+# Output: open file handle, or undef with the operating-system error in $!.
+sub _open_registry_for_read {
+    my ($path) = @_;
+    open my $fh, '<:raw', $path or return;
+    return $fh;
 }
 
 # _subscription_form($producer)
@@ -3926,9 +3934,9 @@ sub _new_collector_producer {
 # of the server environment, with the EnvAudit inventory and @INC
 # localised alongside it (the same isolation EnvLoader's own
 # into-hash loads use), so the server process's own environment is
-# never mutated; the result is only the keys the base and the
-# layers add or change, which is exactly the overlay spawn's env
-# option applies to the child. No environment value is placed in
+# never mutated; the complete merged snapshot is returned because
+# the companion's bootstrap environment is deliberately scrubbed
+# and cannot supply unchanged parent values. No environment value is placed in
 # the subscription identity or the status stream.
 # Input: configuration, the dispatcher, the skill name, and the
 # dispatcher's command spec for the command.
@@ -3949,7 +3957,6 @@ sub _command_env_overlay {
         my %server_environment = ref $cfg->{command_environment} eq 'HASH'
           ? %{ $cfg->{command_environment} }
           : %ENV;
-        my %before = %server_environment;
         my %merged;
         {
             local %ENV = ( %server_environment, %base );
@@ -3971,10 +3978,6 @@ sub _command_env_overlay {
             # value never enters the overlay.
             next if $key eq 'DEVELOPER_DASHBOARD_ENV_AUDIT';
             next if !defined $merged{$key};
-            next
-              if exists $before{$key}
-              && defined $before{$key}
-              && $before{$key} eq $merged{$key};
             $out{$key} = $merged{$key};
         }
         \%out;

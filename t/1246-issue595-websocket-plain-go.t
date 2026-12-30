@@ -8,7 +8,7 @@ use File::Path qw(make_path);
 use File::Temp qw(tempdir);
 use File::Find qw(find);
 use FindBin qw($Bin);
-use Test::More tests => 25;
+use Test::More tests => 26;
 
 my $repo_root = File::Spec->catdir( $Bin, '..' );
 my @source_roots = map { File::Spec->catdir( $repo_root, $_ ) } qw(lib bin);
@@ -130,6 +130,8 @@ is( scalar @symbolic_dispatch, 1,
     'the census flags symbolic coderef dispatch for review' );
 my @value_calls = _plain_go_calls("Developer::Dashboard::GoRoutine::go(\$code);\n");
 is( scalar @value_calls, 1, 'the census detects go($code) call shapes' );
+my @named_calls = _plain_go_calls("go run_service();\n");
+is( scalar @named_calls, 1, 'the census detects a named go callback call' );
 my $fixture_root = tempdir( CLEANUP => 1 );
 my $fixture_bin = File::Spec->catdir( $fixture_root, 'bin' );
 make_path($fixture_bin);
@@ -221,7 +223,7 @@ sub _plain_go_calls {
     my $masked = _mask_source($source);
     my @lines = split /\n/, ( $source // q{} ), -1;
     my @calls;
-    while ( $masked =~ /(?<![\w])(?:[A-Za-z_]\w*(?:::\w+)*::)?go\s*(?:\(\s*(?:sub\b|\$[A-Za-z_]\w*|[A-Za-z_]\w*(?:::\w+)*)|sub\b)/g ) {
+    while ( $masked =~ /(?<![\w])(?:[A-Za-z_]\w*(?:::\w+)*::)?go\s*(?:\(\s*(?:sub\b|\$[A-Za-z_]\w*|[A-Za-z_]\w*(?:::\w+)*)|sub\b|[A-Za-z_]\w*(?:::\w+)*\s*\()/g ) {
         my $line_number = 1 + ( substr( $masked, 0, $-[0] ) =~ tr/\n/\n/ );
         my $line = $lines[ $line_number - 1 ] // q{};
         next if _go_has_trigger_options( $masked, $-[0] );
@@ -393,7 +395,7 @@ t/1246-issue595-websocket-plain-go.t - census product sources for plain go callb
 
 =head1 PURPOSE
 
-This Issue 595 source pin scans product Perl sources under C<lib/> and C<bin/>, plus C<app.psgi>, for direct plain C<go(sub { ... })> calls, explicit Perl ithreads APIs, and unresolved dispatch forms that could reach C<go>. It masks POD, comments, and ordinary quoted strings before judging executable source. C<go> calls with a top-level trigger option such as C<every> are main-interpreter routines and are allowed. The documented C<GoRoutine> API bridge is checked as a separately named survivor.
+This Issue 595 source pin scans product Perl sources under C<lib/> and C<bin/>, plus C<app.psgi>, for direct plain C<go(sub { ... })> calls, named C<go some_function(...)> calls, explicit Perl ithreads APIs, and unresolved dispatch forms that could reach C<go>. It masks POD, comments, and ordinary quoted strings before judging executable source. C<go> calls with a top-level trigger option such as C<every> are main-interpreter routines and are allowed. The documented C<GoRoutine> API bridge is checked as a separately named survivor.
 
 =head1 WHY IT EXISTS
 
@@ -421,8 +423,8 @@ Run this source pin on its own:
 
 =head1 LIMITS
 
-This detects bare and fully-qualified direct calls plus explicit coderef references and simple aliases. It does not resolve typeglob aliases, dynamically constructed calls, C<can()> lookups, or arbitrary indirect variable invocation. Explicit thread API references are checked outside C<GoRoutine.pm>, whose engine supports the public plain C<go> API. The pin does not prove a threadless end-to-end WebSocket subscribe/delta/command round trip, which remains a separate runtime and platform proof.
+This detects bare and fully-qualified direct calls, named calls, explicit coderef references, and simple aliases. It does not resolve typeglob aliases, dynamically constructed calls, C<can()> lookups, or arbitrary indirect variable invocation. Explicit thread API references are checked outside C<GoRoutine.pm>, whose engine supports the public plain C<go> API. The pin does not prove a threadless end-to-end WebSocket subscribe/delta/command round trip, which remains a separate runtime and platform proof.
 
-The scanner stops at C<__END__>, masks POD blocks beginning at C<=pod>, C<=head1> through C<=head6>, C<=over>, or C<=item> through C<=cut>, masks C<=begin FORMAT> through the matching C<=end FORMAT>, one-paragraph C<=for>, and one-line C<=encoding> directives, and masks ordinary single- and double-quoted strings and Perl comments. Focused fixtures pin multiline and fully-qualified calls, bare and fully-qualified coderef references, copied typeglob aliases, literal C<can('go')> lookups, symbolic C<&{...}> dispatch, inline comments, quoted strings, and each POD scope. The census reports indirect forms as unresolved review items because it does not resolve names or prove the runtime target. It is not a complete Perl parser; quote operators, regex literals, heredoc bodies, and arbitrary dynamic call construction remain outside its lexical model.
+The scanner stops at C<__END__>, masks POD blocks beginning at C<=pod>, C<=head1> through C<=head6>, C<=over>, or C<=item> through C<=cut>, masks C<=begin FORMAT> through the matching C<=end FORMAT>, one-paragraph C<=for>, and one-line C<=encoding> directives, and masks ordinary single- and double-quoted strings and Perl comments. Focused fixtures pin multiline, fully-qualified, and named calls, bare and fully-qualified coderef references, copied typeglob aliases, literal C<can('go')> lookups, symbolic C<&{...}> dispatch, inline comments, quoted strings, and each POD scope. The census reports indirect forms as unresolved review items because it does not resolve names or prove the runtime target. It is not a complete Perl parser; quote operators, regex literals, heredoc bodies, and arbitrary dynamic call construction remain outside its lexical model.
 
 =cut

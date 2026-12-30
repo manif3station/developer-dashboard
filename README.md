@@ -322,18 +322,26 @@ ithreads Perl. Check `perl -V:useithreads` rather than assuming how a Perl
 was built. The WebSocket runtime calls GoRoutine's stdin-EOF helper by its
 fully qualified name, so loading either WebSocket module does not depend on
 that helper being exported. The companion receives an allowlisted runtime
-environment for layered path setup and a separate parent environment snapshot
-for command launches. If shutdown does not complete after the control pipe
-closes, the owner keeps the child pid and permits a later stop retry instead
-of killing a process that may still own command producers. A serving-loop
-exception triggers explicit producer, client, listener, and registry cleanup
-before a replacement generation starts; cleanup failures stop the supervisor.
-If registry cleanup fails after the companion exits, start stays blocked and a
-later stop retries registry cleanup without stopping the companion again.
+environment for layered path setup and the same checker filter as the parent,
+plus a separate full parent environment snapshot for command launches. Skill
+and runtime layers update this command snapshot without losing unchanged
+values. POSIX companions run in a separate process group so terminal-directed
+SIGINT does not signal both the web parent and companion. If shutdown does not
+complete after the control pipe closes, the owner keeps the child pid and
+permits a later stop retry instead of killing a process that may still own
+command producers. If the child has exited but readiness-file cleanup fails,
+the saved exit result lets a later stop retry cleanup without waiting on the
+same pid again. A serving-loop exception triggers explicit producer, client,
+listener, and registry cleanup before a replacement generation starts;
+cleanup failures stop the supervisor. A Windows registry replacement race
+keeps the last complete producer snapshot for the next read. A failed
+companion startup leaves plain HTTP pages available, with live streams
+unavailable.
 Windows challenge-file ACL verification retries an account-name mismatch with
 the canonical identity from bounded `whoami` and keeps the fail-closed result
-if the identities still do not match.
-When the all-collectors stream is available, each tab gets
+if the identities still do not match. The owner-only challenge ACL combines
+reset, inheritance removal, and the owner grant in one bounded `icacls`
+invocation. When the all-collectors stream is available, each tab gets
 its own status snapshot and later collector changes reach every open tab on
 the next tick. A temporary empty builder result does not wipe tabs; a valid
 empty projection from deleted collectors or collectors hidden with

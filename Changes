@@ -1,5 +1,21 @@
 Unreleased
 
+  - The WebSocket companion now receives the dashboard checker filter through
+    the same shared runtime allowlist as the parent, and command launches get
+    the complete merged parent and skill environment, including unchanged
+    values. POSIX companions start in a separate process group so terminal
+    SIGINT does not strike both parent and child. Producer-registry reads keep
+    the last complete snapshot across Windows replacement races; shutdown
+    retries reuse the already-reaped exit result after readiness cleanup fails.
+    The Issue 595 control and process-identity pins cover these paths.
+  - The Issue 595 setup and architecture guides now distinguish the
+    threadless WebSocket companion from plain GoRoutine callbacks and show
+    browser traffic reaching the companion directly. Plain HTTP remains
+    available if companion startup fails, with live streams unavailable.
+  - Windows owner-only challenge ACL setup now runs reset, inheritance
+    removal, and the owner grant in one bounded icacls invocation, so a
+    separate failed grant cannot leave the reset parent ACL in place. The
+    Issue 595 caller pin covers successful and failed ACL invocations.
   - The WebSocket runtime now checks the GoRoutine stdin-EOF helper by its
     fully qualified name, so loading the runtime does not depend on that
     helper appearing in the export list. The Issue 595 compatibility pin

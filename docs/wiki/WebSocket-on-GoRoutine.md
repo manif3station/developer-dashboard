@@ -43,15 +43,17 @@ family when nobody is listening.
 ## The shape at a glance
 
 ```
-  Browser page                 Web process          Companion process
-  ------------                 ------------          -----------------
-  D2WS bridge  -- websocket -> HTTP parent -- pipe -> control/readiness
-  (/js/websocket.js)                               owns listener, clients
-  handlers per identity                           and producers
-                                                    |             |
-                                              registry file      spawn
-                                                    v             v
-                                                 snapshots    command trees
+  Browser page                    Web process          Companion process
+  ------------                    ------------          -----------------
+  D2WS bridge  -- WebSocket -------------------------> listener and clients
+  (/js/websocket.js)                                      service loop
+                                                           |
+  web lifecycle  -- framed control pipe ------------> startup / shutdown
+  registry reads <--------- registry file ----------- producer snapshots
+                                                           |
+                                                          spawn
+                                                           v
+                                                     command trees
 ```
 
 The transport is Perl core only: `IO::Socket::INET`, `IO::Select`,
@@ -115,10 +117,10 @@ Lifecycle follows the web, including on a Perl without ithreads.
 Starting the web service starts the stream server on its companion
 port (7531 by default, the web's host setting, loopback by default);
 stopping the web closes the control pipe and waits for the companion
-to release the listener. A failed startup reports its setup error;
-there is no warning-and-no-streams fallback. There is no separate
-daemon, unit file, port to babysit in another tool, or version skew
-between the page server and the stream server.
+to release the listener. If companion startup fails while serving plain
+HTTP, the failure is logged and HTTP pages continue to work without live
+streams. The stream service still has no separate daemon, unit file, or
+independent release version to manage.
 
 ## Identity is the product
 

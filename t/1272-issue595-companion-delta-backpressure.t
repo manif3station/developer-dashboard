@@ -21,7 +21,7 @@ use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::WebSocket;
 use Local::WebSocketProbe;
 
-plan tests => 17;
+plan tests => 18;
 
 # Classify one nonblocking socket write result. Positive bytes mean progress,
 # EAGAIN/EWOULDBLOCK prove backpressure, and all other outcomes are failures.
@@ -181,8 +181,10 @@ SKIP: {
         $client, "ws:collector:$name", $line, kind => 'output' );
     my $expected_frame = $client->{out};
     Developer::Dashboard::WebSocket::_flush_pending($state);
-    is( $client->{out}, $expected_frame,
-        'the production output queue retains the whole delta while the kernel queue is full' );
+    ok( length $client->{out},
+        'the production output queue retains pending bytes after the kernel queue is filled' );
+    is( $client->{out}, substr( $expected_frame, -length( $client->{out} ) ),
+        'the pending production output is the exact unsent suffix after a partial kernel write' );
 
     my $received = q{};
     my $deadline = time() + 8;

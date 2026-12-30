@@ -27,9 +27,28 @@ my $threadless = !defined $Config::Config{useithreads}
   || $Config::Config{useithreads} eq 'undef';
 plan skip_all => 'this product HTTPS pin requires the workflow-built threadless Perl'
   if !$threadless;
-plan tests => 11;
+plan tests => 13;
 
 ok( $threadless, 'the deciding HTTPS test uses a threadless Perl' );
+
+my $silent_listener = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1, Proto => 'tcp',
+) or die "cannot create silent HTTP fixture listener: $!";
+my $silent_client = IO::Socket::INET->new(
+    PeerAddr => '127.0.0.1', PeerPort => $silent_listener->sockport, Proto => 'tcp', Timeout => 1,
+) or die "cannot connect silent HTTP fixture client: $!";
+my $silent_server = $silent_listener->accept or die "cannot accept silent HTTP fixture client: $!";
+my $silent_started = clock_gettime(CLOCK_MONOTONIC);
+my ( $silent_response, $silent_error ) = _read_http_response(
+    $silent_client, $silent_started + 0.05 );
+my $silent_elapsed = clock_gettime(CLOCK_MONOTONIC) - $silent_started;
+like( $silent_error, qr/HTTP response deadline expired/,
+    'the plain HTTP probe reports a response-read deadline when its peer stalls' );
+ok( $silent_elapsed < 0.5,
+    'the plain HTTP probe returns within its response-read deadline bound' );
+close $silent_client or die "cannot close silent HTTP fixture client: $!";
+close $silent_server or die "cannot close silent HTTP fixture server: $!";
+close $silent_listener or die "cannot close silent HTTP fixture listener: $!";
 
 my $repo_root = File::Spec->catdir( $Bin, '..' );
 my $dashboard = File::Spec->catfile( $repo_root, 'bin', 'd2' );
@@ -172,13 +191,37 @@ sub _wait_for_http {
         if ($socket) {
             print {$socket} "GET / HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n"
               or die "cannot write plain HTTP fixture request: $!";
-            my $response = do { local $/; <$socket> } // q{};
+            my ( $response, $read_error ) = _read_http_response(
+                $socket, clock_gettime(CLOCK_MONOTONIC) + 5 );
             close $socket or die "cannot close plain HTTP fixture socket: $!";
+            die "$read_error\n" if defined $read_error;
             return $response if length $response;
         }
         sleep 0.05;
     }
     return q{};
+}
+
+# _read_http_response($socket, $deadline)
+# Reads a plain HTTP response until close or an absolute monotonic deadline.
+# Inputs are a connected socket and deadline; output is response bytes and an
+# optional diagnostic when the response stalls or a read fails.
+sub _read_http_response {
+    my ( $socket, $deadline ) = @_;
+    die "HTTP response read requires a connected socket and deadline\n"
+      if !$socket || !defined $deadline || $deadline <= 0;
+    my $selector = IO::Select->new($socket);
+    my $response = q{};
+    while (1) {
+        my $remaining = $deadline - clock_gettime(CLOCK_MONOTONIC);
+        return ( $response, 'HTTP response deadline expired' ) if $remaining <= 0;
+        return ( $response, 'HTTP response deadline expired' ) if !$selector->can_read($remaining);
+        my $chunk = q{};
+        my $read = sysread( $socket, $chunk, 4096 );
+        return ( $response, "cannot read HTTP response: $!" ) if !defined $read;
+        return ( $response, undef ) if $read == 0;
+        $response .= $chunk;
+    }
 }
 
 # _wait_for_https($port)
@@ -379,6 +422,10 @@ Run this pin on the native macOS threadless Perl lane when changing service star
   d2 exec prove -blv t/1253-issue595-threadless-https-serve.t
 
 The test uses a temporary home, distinct operating-system-selected loopback ports, a local echo collector, the product CLI, a TLS HTTP client, and a TLS WebSocket client. It does not contact external services.
+
+The plain HTTP probe applies a separate monotonic response-read deadline after
+connect. A silent accepted connection reports a deadline diagnostic rather than
+blocking the integration pin indefinitely.
 
 After the HTTPS request, the test forks a short-lived child and verifies that its inherited END hook cannot stop the service owned by the test parent.
 

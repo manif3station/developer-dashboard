@@ -21,7 +21,10 @@ use Developer::Dashboard::GoRoutine qw(
   write_stdin
 );
 use Developer::Dashboard::WebSocket::ControlChannel;
-use Developer::Dashboard::WebSocket::Companion::Environment qw(windows_child_environment);
+use Developer::Dashboard::WebSocket::Companion::Environment qw(
+  runtime_environment_keys
+  windows_child_environment
+);
 
 our $VERSION = '6.59';
 
@@ -39,6 +42,8 @@ sub new {
 sub start {
     my ( $self, $configuration ) = @_;
     die $self->{stop_error} if defined $self->{stop_error};
+    die "WebSocket companion cleanup must be retried before another start\n"
+      if exists $self->{reaped_exit_status};
     die "WebSocket companion configuration must be a hash reference\n"
       if ref $configuration ne 'HASH';
     die "WebSocket companion is already running\n"
@@ -65,6 +70,11 @@ sub start {
             $Config::Config{sitearchexp},
             $Config::Config{sitelib},
         );
+    }
+    else {
+        # Keep terminal-directed POSIX signals on the web parent's process
+        # group. The companion still shuts down through the owned control pipe.
+        $spawn_options->{process_group} = 1;
     }
     my ( $ready_fh, $ready_file ) = tempfile(
         'dd-ws-ready-XXXXXXXX',
@@ -239,9 +249,12 @@ sub stop {
         die "WebSocket companion $pid remains owned after control-pipe closure; retry stop after it exits\n";
     }
 
-    my $exit = wait_process($pid);
+    my $exit = exists $self->{reaped_exit_status}
+      ? $self->{reaped_exit_status}
+      : wait_process($pid);
+    $self->{reaped_exit_status} = $exit;
     if ( defined $self->{ready_file} && -e $self->{ready_file} ) {
-        unlink $self->{ready_file}
+        _remove_ready_file( $self->{ready_file} )
           or die "cannot remove WebSocket companion readiness file: $!\n";
     }
     delete $self->{ready_file};
@@ -249,8 +262,20 @@ sub stop {
         $self->{stop_error} = "WebSocket companion $pid exited with status $exit; serving teardown was not proven stopped\n";
         die $self->{stop_error};
     }
+    delete $self->{reaped_exit_status};
     $self->{pid} = undef;
     return 1;
+}
+
+# _remove_ready_file($path)
+# Removes one readiness result file, treating a concurrent removal as success.
+# Input: readiness file path. Output: true when it is absent, or undef with $!
+# describing a non-ENOENT removal failure.
+sub _remove_ready_file {
+    my ($path) = @_;
+    return 1 if unlink $path;
+    return 1 if $!{ENOENT};
+    return;
 }
 
 # run_child()
@@ -301,12 +326,7 @@ sub run_child {
         }
         return 0;
     }
-    my @runtime_keys = qw(
-      HOME USERPROFILE HOMEDRIVE HOMEPATH TMPDIR TMP TEMP USER LOGNAME USERNAME
-      DD_STATE_ROOT_USER DEVELOPER_DASHBOARD_STATE_ROOT DEVELOPER_DASHBOARD_CONFIGS
-      DEVELOPER_DASHBOARD_CONFIG_OVERLAY DEVELOPER_DASHBOARD_RUNTIME_LAYERS
-      DEVELOPER_DASHBOARD_BOOKMARKS
-    );
+    my @runtime_keys = runtime_environment_keys();
     my $runtime_environment = _environment_from_pairs(
         $configuration->{runtime_environment} || [], \@runtime_keys );
     while ( my ( $key, $value ) = each %{$runtime_environment} ) {
@@ -721,7 +741,9 @@ control channel and exits when the parent closes that pipe. On Windows it
 keeps the explicitly constructed Perl and system DLL C<PATH> and configured
 Perl site library paths while removing all other inherited environment values,
 so installed modules and their native socket objects load as a matching pair
-when the serving loop starts.
+when the serving loop starts. On POSIX the child starts in a private process
+group so terminal-directed signals for the web parent do not directly hit the
+companion.
 
 =head1 WHY IT EXISTS
 
@@ -731,7 +753,9 @@ threads. The controller centralises child identity and pipe lifetime, and the
 child clears inherited environment values before it reads control data. On
 Windows it retains only the controlled runtime C<PATH>, C<PERL5LIB>,
 C<SystemRoot> and C<WINDIR> entries built for that child, matching those
-environment names without regard to letter case as Windows requires. The child uses a fully
+environment names without regard to letter case as Windows requires. The
+parent and child use one shared allowlist for dashboard path roots and
+C<DEVELOPER_DASHBOARD_CHECKERS>. The child uses a fully
 qualified C<Developer::Dashboard::GoRoutine::stdin_eof> call so loading the
 controller does not require every lightweight GoRoutine facade to advertise
 that child-only helper as an importable name.
@@ -774,7 +798,10 @@ because that process may still own command producers. A non-zero exit records
 a persistent failed-stop result, so later
 C<start> or C<stop> calls repeat the failure instead of treating the companion
 as cleanly stopped or launching another generation. It does not signal a
-process it did not start.
+process it did not start. If the child was reaped but readiness-file removal
+fails, C<stop> retains that exit result and retries only the cleanup; another
+C<start> is refused until cleanup succeeds. This avoids waiting for an already
+reaped PID a second time.
 
 The test-only C<control-probe> child mode can accept C<control_eof_file> in
 its startup configuration. After consuming the startup frame, it writes

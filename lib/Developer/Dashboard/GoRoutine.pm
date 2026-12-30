@@ -3302,6 +3302,24 @@ Takes: a process id. Returns: 1 when this call closed an open
 pipe, and 0 when the pid had no open stdin pipe. Throws: nothing;
 calling it twice is safe.
 
+=head2 stdin_eof
+
+Exported. Checks whether the current process's stdin control pipe has reached
+end of input. The WebSocket companion polls this after it has consumed its
+startup frame so parent shutdown and parent crash both release the companion
+without a TCP control listener.
+
+Takes: no arguments. Returns: 1 when the parent has closed the pipe and no
+unexpected bytes remain, and 0 while the pipe remains open. Throws when stdin
+cannot be inspected or when data arrives after the startup frame; unexpected
+data is a protocol error and is never reported as ordinary EOF.
+
+Example:
+
+  while (!Developer::Dashboard::GoRoutine::stdin_eof()) {
+      sleep 0.01;
+  }
+
 =head2 reap_child
 
 Not exported: call it as

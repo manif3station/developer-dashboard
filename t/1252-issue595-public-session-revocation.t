@@ -8,6 +8,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
+use IO::Select;
 use IO::Socket::INET;
 use JSON::XS;
 use Test::More;
@@ -26,7 +27,7 @@ my $bind_ip = _routed_non_loopback_ipv4();
 plan skip_all => 'no routed non-loopback IPv4 address is available for the public session-gate pin'
   if !defined $bind_ip;
 
-plan tests => 41;
+plan tests => 45;
 
 my $owner_diagnostic;
 {
@@ -122,6 +123,49 @@ is( _classify_session_start_probe( 'HTTP/1.1 101 Switching Protocols', q{} ), 'r
     'a successful handshake without a bind-collision log proves service readiness' );
 is( _classify_session_start_probe( 'HTTP/1.1 403 Forbidden', q{} ), 'not-ready',
     'a non-upgrade response without a bind-collision log is not treated as a retry signal' );
+
+my $silent_listener = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1, Proto => 'tcp',
+) or die "cannot create silent response fixture listener: $!";
+my $silent_client = IO::Socket::INET->new(
+    PeerAddr => '127.0.0.1', PeerPort => $silent_listener->sockport, Proto => 'tcp', Timeout => 1,
+) or die "cannot connect silent response fixture client: $!";
+my $silent_server = $silent_listener->accept
+  or die "cannot accept silent response fixture client: $!";
+my $silent_read_started = clock_gettime(CLOCK_MONOTONIC);
+my ( $silent_response, $silent_error ) = _read_http_response(
+    $silent_client, $silent_read_started + 0.05 );
+my $silent_read_elapsed = clock_gettime(CLOCK_MONOTONIC) - $silent_read_started;
+like( $silent_error, qr/response deadline expired/,
+    'a stalled public HTTP response reports its read deadline' );
+ok( $silent_read_elapsed < 0.5,
+    'a stalled public HTTP response returns within its read deadline bound' );
+is( $silent_response, q{}, 'a stalled HTTP response retains the empty partial response' );
+close $silent_client or die "cannot close silent response fixture client: $!";
+close $silent_server or die "cannot close silent response fixture server: $!";
+close $silent_listener or die "cannot close silent response fixture listener: $!";
+
+my $owner_error_log = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'owner-inspection-error.log' );
+open my $owner_error_fh, '>', $owner_error_log or die "cannot create owner error fixture: $!";
+print {$owner_error_fh} "Unable to bind the websocket listener on 127.0.0.1:54321: Permission denied\n"
+  or die "cannot write owner error fixture: $!";
+close $owner_error_fh or die "cannot close owner error fixture: $!";
+my $owner_probe_safe;
+{
+    no warnings qw(redefine once);
+    local *Local::WebSocketProbe::listener_owners = sub {
+        die "listener owner probe failed deliberately\n";
+    };
+    local *_read_file = sub { return "Permission denied\n" };
+    local *Local::WebSocketProbe::ws_handshake = sub { return ( undef, undef, undef, undef, undef ) };
+    $owner_probe_safe = eval {
+        _wait_for_session_start( 54321, '127.0.0.1', '127.0.0.1:54321', '127.0.0.1',
+            $owner_error_log, 0.01 );
+        1;
+    };
+}
+ok( $owner_probe_safe,
+    'listener-owner inspection failure does not escape the startup wait or mask the bind diagnostic' );
 
 my $repo_root = File::Spec->catdir( $Bin, '..' );
 my $dashboard = File::Spec->catfile( $repo_root, 'bin', 'd2' );
@@ -353,11 +397,8 @@ ok( @{$listener_owners_before_shutdown},
   or diag "pre-shutdown listener owners=[]; serve child: " . _process_snapshot($serve_pid);
 my $stopped = _stop_exact_child($serve_pid);
 ok( $stopped, 'the test stops and reaps its exact public serve child' );
-my $listener_owners_after_shutdown = Local::WebSocketProbe::listener_owners($ws_port);
-my $original_listener_owners_gone = _original_listener_owners_gone(
-    $listener_owners_before_shutdown,
-    $listener_owners_after_shutdown,
-);
+my ( $original_listener_owners_gone, $listener_owners_after_shutdown ) =
+  _wait_for_original_listener_owners_gone( $listener_owners_before_shutdown, $ws_port, 3 );
 ok( $original_listener_owners_gone,
     'every original WebSocket listener owner is gone after exact serve shutdown' )
   or diag 'original owners before shutdown=[' . join( q{,}, @{$listener_owners_before_shutdown} )
@@ -516,9 +557,8 @@ sub _wait_for_session_start {
         my $log = _read_file($log_path);
         my @collision_evidence;
         if ( defined $log && $log =~ /Permission denied/i ) {
-            @collision_evidence = (
-                $address, $port, Local::WebSocketProbe::listener_owners($port), $$,
-            );
+            my $owners = eval { [ Local::WebSocketProbe::listener_owners($port) ] };
+            @collision_evidence = ( $address, $port, $owners, $$ ) if $owners;
         }
         return ( undef, $last_status, $last_response, 1 )
           if _is_explicit_port_bind_collision( $log, @collision_evidence );
@@ -531,9 +571,8 @@ sub _wait_for_session_start {
         my $probe_log = _read_file($log_path);
         my @probe_collision_evidence;
         if ( defined $probe_log && $probe_log =~ /Permission denied/i ) {
-            @probe_collision_evidence = (
-                $address, $port, Local::WebSocketProbe::listener_owners($port), $$,
-            );
+            my $owners = eval { [ Local::WebSocketProbe::listener_owners($port) ] };
+            @probe_collision_evidence = ( $address, $port, $owners, $$ ) if $owners;
         }
         my $classification = _classify_session_start_probe( $status, $probe_log, @probe_collision_evidence );
         if ( $classification eq 'collision' ) {
@@ -742,23 +781,40 @@ sub _public_login_cookie {
         close $socket;
         return ( undef, undef, $observed_source, $error );
     };
-    my $response = '';
-    while (1) {
-        my $chunk = '';
-        my $read = sysread( $socket, $chunk, 4096 );
-        if ( !defined $read ) {
-            my $error = "cannot read public login response: $!";
-            close $socket;
-            return ( undef, undef, $observed_source, "$error\n$response" );
-        }
-        last if $read == 0;
-        $response .= $chunk;
+    my ( $response, $read_error ) = _read_http_response(
+        $socket, clock_gettime(CLOCK_MONOTONIC) + 30 );
+    if ( defined $read_error ) {
+        close $socket;
+        return ( undef, undef, $observed_source, "$read_error\n$response" );
     }
     close $socket or die "cannot close public login socket: $!";
     my ($status) = $response =~ /\AHTTP\/1\.[01]\s+(\d{3})\b/;
     my ($cookie_id) = $response =~ /^Set-Cookie:\s*dashboard_session=([^;\r\n]+)/im;
     my $cookie = defined $cookie_id ? "dashboard_session=$cookie_id" : undef;
     return ( $status, $cookie, $observed_source, $response );
+}
+
+# _read_http_response($socket, $deadline)
+# Reads a public HTTP response without blocking beyond its absolute monotonic
+# deadline. Inputs are a connected socket and deadline; output is response bytes
+# and an optional diagnostic string.
+sub _read_http_response {
+    my ( $socket, $deadline ) = @_;
+    die "HTTP response read requires a connected socket and deadline\n"
+      if !$socket || !defined $deadline || $deadline <= 0;
+    my $selector = IO::Select->new($socket);
+    my $response = q{};
+    while (1) {
+        my $remaining = $deadline - clock_gettime(CLOCK_MONOTONIC);
+        return ( $response, 'public HTTP response deadline expired' ) if $remaining <= 0;
+        return ( $response, 'public HTTP response deadline expired' )
+          if !$selector->can_read($remaining);
+        my $chunk = q{};
+        my $read = sysread( $socket, $chunk, 4096 );
+        return ( $response, "cannot read public HTTP response: $!" ) if !defined $read;
+        return ( $response, undef ) if $read == 0;
+        $response .= $chunk;
+    }
 }
 
 # _wait_for_listener_gone($address, $port, $seconds)
@@ -787,6 +843,26 @@ sub _original_listener_owners_gone {
     my %after = map { $_ => 1 } @{$after};
     return 0 if grep { $after{$_} } @{$before};
     return 1;
+}
+
+# _wait_for_original_listener_owners_gone($before, $port, $seconds)
+# Polls listener ownership until every pre-shutdown process is gone or the
+# deadline expires. Inputs are original owner PIDs, port and timeout; output is
+# a boolean plus the final observed owner PID array.
+sub _wait_for_original_listener_owners_gone {
+    my ( $before, $port, $seconds ) = @_;
+    die "listener owner shutdown wait requires owner array, port and positive timeout\n"
+      if ref $before ne 'ARRAY' || !defined $port || $port !~ /\A[1-9][0-9]*\z/
+      || !defined $seconds || $seconds <= 0;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
+    my $after = [];
+    while (1) {
+        $after = Local::WebSocketProbe::listener_owners($port);
+        return ( 1, $after ) if _original_listener_owners_gone( $before, $after );
+        last if clock_gettime(CLOCK_MONOTONIC) >= $deadline;
+        sleep 0.05;
+    }
+    return ( 0, $after );
 }
 
 # _wait_for_payload($socket, $pattern, $seconds, $received, $frames)
@@ -863,8 +939,12 @@ Run this pin when changing the public WebSocket session gate, session revocation
 The test selects the routed local IPv4 address without sending traffic to the route probe, creates a private temporary dashboard home, starts C<d2 serve>, and bounds handshake, payload and shutdown waits with monotonic deadlines. It holds the first WebSocket port to force a real startup collision, then accepts a retry only when the service log contains an explicit address-in-use diagnostic. On Windows, C<Permission denied> is accepted only when the exact logged host and port are still owned solely by this fixture. The failed serve child is stopped and reaped before a fresh, non-reused port pair is configured. A missing listener or failed source bind is still a test failure. The source probe explicitly binds to the selected non-loopback address and records the kernel-reported local source. The test posts credentials to the public C</login> route through a separate HTTP socket explicitly bound to that same address, verifies the returned cookie and source, and uses that public cookie for the live WebSocket subscription. The later valid-session client also binds to the stored address and is checked against it. For the session-gate steps it sends the service's currently trusted loopback Host alias because the current host policy rejects a non-loopback Host; a separate assertion pins that rejection. After revocation, the client reads the named C<session_revoked> refusal, reads the server close frame, and confirms the transport has closed. It skips the whole pin only when no routed non-loopback IPv4 source is available.
 
 Failure diagnostics include service-process state and listener owners. Owner
-inspection errors remain fatal and visible. The post-shutdown checks distinguish
-the original listener process from a new process that may reuse the same port.
+inspection errors remain fatal and visible, while owner inspection failure
+during startup polling is treated as missing collision evidence so it cannot
+replace the underlying bind diagnostic. The public login response read has its
+own monotonic deadline. Post-shutdown owner checks poll for the original
+listener generation to disappear within a fixed bound, then distinguish it
+from a new process that may reuse the same port.
 
 =head1 WHAT USES IT
 

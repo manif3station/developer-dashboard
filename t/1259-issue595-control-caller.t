@@ -6,8 +6,8 @@ use warnings;
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 87;
-use Errno qw(EACCES);
+use Test::More tests => 100;
+use Errno qw(EACCES ENOENT);
 use Time::HiRes qw(time sleep);
 
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
@@ -26,15 +26,11 @@ my %runtime_environment = (
     DEVELOPER_DASHBOARD_CONFIG_OVERLAY => '/private/dashboard-overlay',
     DEVELOPER_DASHBOARD_RUNTIME_LAYERS => "/private/layer-one\n/private/layer-two",
     DEVELOPER_DASHBOARD_BOOKMARKS      => '/private/dashboard-bookmarks',
+    DEVELOPER_DASHBOARD_CHECKERS       => 'demo',
     TMPDIR                             => '/private/dashboard-tmp',
     SECRET_SENTINEL                    => 'must-not-enter-companion-environment',
 );
-my @runtime_keys = qw(
-    HOME USERPROFILE HOMEDRIVE HOMEPATH TMPDIR TMP TEMP USER LOGNAME USERNAME
-    DD_STATE_ROOT_USER DEVELOPER_DASHBOARD_STATE_ROOT DEVELOPER_DASHBOARD_CONFIGS
-    DEVELOPER_DASHBOARD_CONFIG_OVERLAY DEVELOPER_DASHBOARD_RUNTIME_LAYERS
-    DEVELOPER_DASHBOARD_BOOKMARKS
-);
+my @runtime_keys = Developer::Dashboard::WebSocket::Companion::Environment::runtime_environment_keys();
 my $runtime_pairs = Developer::Dashboard::WebSocket::_encode_environment_pairs(
     \%runtime_environment, \@runtime_keys );
 my $restored_runtime = Developer::Dashboard::WebSocket::Companion::_environment_from_pairs(
@@ -46,6 +42,102 @@ my $command_pairs = Developer::Dashboard::WebSocket::_encode_environment_pairs( 
 my $restored_command = Developer::Dashboard::WebSocket::Companion::_environment_from_pairs($command_pairs);
 is_deeply( $restored_command, \%runtime_environment,
     'the command environment keeps its full parent snapshot separately from companion bootstrap state' );
+my $command_environment_overlay;
+{
+    no warnings 'redefine';
+    no warnings 'once';
+    local *Developer::Dashboard::EnvLoader::load_skill_runtime_layers = sub {
+        $ENV{LAYER_ONLY}     = 'from-layer';
+        $ENV{REPLACED_VALUE} = 'from-layer';
+        return 1;
+    };
+    $command_environment_overlay = Developer::Dashboard::WebSocket::_command_env_overlay(
+        { command_environment => { PARENT_ONLY => 'preserve-me', REPLACED_VALUE => 'parent' }, paths => {} },
+        bless( {}, 'Local::Issue595CommandEnvironmentDispatcher' ),
+        'sample',
+        { skill_path => '/skill', command_name => 'run', env_skill_layers => [] },
+    );
+}
+is_deeply( $command_environment_overlay,
+    {
+        PARENT_ONLY   => 'preserve-me',
+        SKILL_ONLY    => 'from-skill',
+        LAYER_ONLY    => 'from-layer',
+        REPLACED_VALUE => 'from-layer',
+    },
+    'command environment includes unchanged parent values and skill-layer additions and overrides' );
+my $checker_runtime_environment;
+eval {
+    my @keys = Developer::Dashboard::WebSocket::Companion::Environment::runtime_environment_keys();
+    my $pairs = Developer::Dashboard::WebSocket::_encode_environment_pairs(
+        { DEVELOPER_DASHBOARD_CHECKERS => 'demo', PRIVATE_SENTINEL => 'excluded' }, \@keys );
+    $checker_runtime_environment = Developer::Dashboard::WebSocket::Companion::_environment_from_pairs(
+        $pairs, \@keys );
+    1;
+};
+is_deeply( $checker_runtime_environment, { DEVELOPER_DASHBOARD_CHECKERS => 'demo' },
+    'the shared companion allowlist transfers the checker filter and excludes unrelated values' );
+my $registry_race_path = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'registry-race' );
+open my $registry_race_fh, '>:raw', $registry_race_path
+  or die "cannot create the registry replacement race fixture: $!";
+print {$registry_race_fh} "written-snapshot\n" or die "cannot write the registry race fixture: $!";
+close $registry_race_fh or die "cannot close the registry race fixture: $!";
+my $registry_race_server = bless {
+    running      => 1,
+    registry_file => $registry_race_path,
+    producer_map => { previously_published => 1 },
+}, 'Developer::Dashboard::WebSocket';
+my $registry_race_ok;
+{
+    no warnings 'redefine';
+    no warnings 'once';
+    local *Developer::Dashboard::WebSocket::_open_registry_for_read = sub {
+        $! = ENOENT;
+        return;
+    };
+    $registry_race_ok = eval { $registry_race_server->_drain_registry; 1 };
+}
+ok( $registry_race_ok, 'a registry replacement disappearing before open is treated as a transient snapshot race' );
+is_deeply( $registry_race_server->{producer_map}, { previously_published => 1 },
+    'a transient registry replacement race keeps the last complete producer snapshot' );
+my $stop_ready_file = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'ready-frame' );
+open my $stop_ready_fh, '>:raw', $stop_ready_file
+  or die "cannot create the stop readiness cleanup fixture: $!";
+print {$stop_ready_fh} 'ready' or die "cannot write the stop readiness cleanup fixture: $!";
+close $stop_ready_fh or die "cannot close the stop readiness cleanup fixture: $!";
+my $wait_process_calls = 0;
+my $ready_remove_calls = 0;
+my $retryable_stop = bless { pid => 765432, ready_file => $stop_ready_file },
+  'Developer::Dashboard::WebSocket::Companion';
+my $first_stop_result;
+{
+    no warnings 'redefine';
+    no warnings 'once';
+    local *Developer::Dashboard::WebSocket::Companion::close_stdin = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::Companion::process_exited = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::Companion::wait_process = sub {
+        $wait_process_calls++;
+        return 0;
+    };
+    local *Developer::Dashboard::WebSocket::Companion::_remove_ready_file = sub {
+        $ready_remove_calls++;
+        if ( $ready_remove_calls == 1 ) {
+            $! = EACCES;
+            return;
+        }
+        CORE::unlink($_[0]) or die "cannot remove injected ready file: $!";
+        return 1;
+    };
+    $first_stop_result = eval { $retryable_stop->stop; 1 };
+    my $first_stop_error = $@;
+    ok( !$first_stop_result, 'a readiness cleanup failure remains visible after child reaping' );
+    like( $first_stop_error, qr/cannot remove WebSocket companion readiness file/,
+        'the readiness cleanup failure names the operation' );
+    is( $wait_process_calls, 1, 'the successful child exit is captured once before cleanup retries' );
+    my $retry_stop_result = eval { $retryable_stop->stop; 1 };
+    ok( $retry_stop_result, 'stop can retry readiness cleanup after the child has already been reaped' );
+    is( $wait_process_calls, 1, 'a cleanup retry does not reap the already-reaped pid again' );
+}
 my $invalid_environment = eval {
     Developer::Dashboard::WebSocket::Companion::_environment_from_pairs( [ ['%%%=', ''] ] );
     1;
@@ -167,11 +259,31 @@ my @acl_set_calls;
 }
 is_deeply( \@acl_set_calls,
     [
-        [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path, '/reset' ],
         [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path,
-          '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ],
+          '/reset', '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ],
     ],
-    'challenge ACL resets defaults then removes inheritance and grants the owner' );
+    'challenge ACL applies reset, inheritance removal and owner grant in one bounded ACL invocation' );
+my @acl_failed_calls;
+{
+    no warnings 'redefine';
+    local $ENV{DD_TEST_MODE};
+    delete $ENV{DD_TEST_MODE};
+    local *Developer::Dashboard::Platform::_windows_current_user = sub { 'DOMAIN\\user' };
+    local *Developer::Dashboard::Platform::_bounded_acl_capture = sub {
+        push @acl_failed_calls, [@_];
+        return ( '', "injected ACL failure\n", 1, 0, 3000 );
+    };
+    my $acl_failed = eval {
+        Developer::Dashboard::Platform::windows_acl_set_owner_only($acl_set_path);
+        1;
+    };
+    ok( !$acl_failed, 'a failed owner-only ACL invocation remains fatal' );
+    like( $@, qr/Unable to set owner-only ACL/, 'the ACL failure names the failed operation' );
+}
+is_deeply( \@acl_failed_calls,
+    [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path,
+        '/reset', '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ] ],
+    'a failed ACL operation does not leave a separate reset invocation to expose inherited ACEs' );
 my $requested_acl_path = 'd:/a/runner_temp/challenge.tmp';
 my $rendered_acl_path = 'D:\\A\\RUNNER_TEMP\\CHALLENGE.TMP';
 my $rendered_acl_output = "$rendered_acl_path DOMAIN\\user:(F)\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n";
@@ -438,6 +550,11 @@ my $owned_pid = $owned->start(
 );
 ok( defined $owned_pid && $owned_pid =~ /\A[1-9][0-9]*\z/ && $owned_pid != $$,
     'a caller can operate a distinct companion it started and owns' );
+SKIP: {
+    skip 'Windows does not expose POSIX process groups', 1 if $^O eq 'MSWin32';
+    is( getpgrp($owned_pid), $owned_pid,
+        'the companion has a process group separate from the web parent terminal group' );
+}
 opendir my $scratch_dir, $scratch or die "cannot inspect control-probe directory: $!";
 my @challenge_files = grep { /\Add-ws-challenge-/ } readdir $scratch_dir;
 closedir $scratch_dir or die "cannot close control-probe directory: $!";
@@ -569,6 +686,12 @@ sub _cleanup_owned_test_children {
 # Input: no arguments. Output: a non-negative integer.
 sub _owned_test_child_count { return scalar keys %owned_test_children }
 
+package Local::Issue595CommandEnvironmentDispatcher;
+
+sub skill_env {
+    return ( SKILL_ONLY => 'from-skill', REPLACED_VALUE => 'from-skill' );
+}
+
 __END__
 
 =head1 NAME
@@ -585,6 +708,11 @@ of missing, malformed, and command-shaped frames. It also pins the fixed,
 non-sensitive categories returned by the Windows owner-only ACL verifier,
 preserving quiet scalar verdicts and the list-context reason used in the
 companion startup error.
+It also checks the shared parent/companion runtime allowlist, preserves
+unchanged parent values in command environments, retains the last complete
+producer map across a registry replacement race, isolates the POSIX companion
+process group, and retries readiness cleanup without reaping an exited child
+twice.
 
 =head1 WHY IT EXISTS
 
@@ -632,7 +760,15 @@ fixture also changes drive-letter case and slash spelling, while asserting
 that the parsed identity and flags remain unchanged. A second raw-output
 fixture places an unparsed ACE-like line after a valid owner entry and requires
 the verifier to report the ACL as unverifiable rather than accepting the
-partial parse.
+partial parse. The setter pin requires reset, inheritance removal, and the
+owner grant to use one bounded C<icacls> invocation; its failure fixture proves
+that a failed owner-only operation remains visible without a separate reset
+invocation.
+The environment probe uses the same exported key allowlist as both production
+startup paths. The command overlay fixture checks inherited values alongside
+skill and runtime-layer changes. Registry and readiness cleanup races are
+injected at their narrow file-operation seams so the previous complete state
+and saved child exit status can be asserted without relying on timing.
 
 =head1 WHAT USES IT
 
