@@ -37,6 +37,8 @@ starting another generation. Cleanup failures remain visible and stop the
 supervisor. During shutdown, the owner waits two seconds for EOF-driven exit;
 if the child remains alive, it reports the timeout and retains the pid so the
 caller can retry. It does not kill a companion that may still own producers.
+If the companion has exited but registry cleanup fails, start remains blocked;
+a later stop retries registry cleanup without stopping the child again.
 
 ## Preserved service contracts
 

@@ -358,6 +358,7 @@ diag 'post-shutdown TCP probe connected to replacement listener owner(s) ['
   if !$listener_gone && $tcp_probe_accounted_for;
 
 END {
+    local $?;
     _stop_exact_child($serve_pid) if defined $serve_pid && $serve_pid && !process_exited($serve_pid);
 }
 

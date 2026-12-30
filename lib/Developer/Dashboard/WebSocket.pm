@@ -527,21 +527,32 @@ sub stop {
     my ($self) = @_;
     die $self->{stop_error} if !$self->{running} && $self->{stop_error};
     return 1 if !$self->{running};
-    my $stopped = eval { $self->{companion}->stop };
-    my $stop_error = $@;
-    if ( !$stopped ) {
-        $self->{stop_error} = $stop_error || "WebSocket companion did not stop cleanly\n";
-        die $self->{stop_error};
+    if ( !$self->{companion_stopped} ) {
+        my $stopped = eval { $self->{companion}->stop };
+        my $stop_error = $@;
+        if ( !$stopped ) {
+            $self->{stop_error} = $stop_error || "WebSocket companion did not stop cleanly\n";
+            die $self->{stop_error};
+        }
+        $self->{companion_stopped} = 1;
     }
-    $self->_drain_registry if defined $self->{registry_file} && -e $self->{registry_file};
-    if ( defined $self->{registry_file} && -e $self->{registry_file} ) {
-        unlink $self->{registry_file}
-          or die "cannot remove WebSocket registry file: $!\n";
+    my $registry_clean = eval {
+        $self->_drain_registry if defined $self->{registry_file} && -e $self->{registry_file};
+        if ( defined $self->{registry_file} && -e $self->{registry_file} ) {
+            unlink $self->{registry_file}
+              or die "cannot remove WebSocket registry file: $!\n";
+        }
+        1;
+    };
+    if ( !$registry_clean ) {
+        $self->{stop_error} = $@ || "WebSocket registry cleanup failed\n";
+        die $self->{stop_error};
     }
     $self->{running} = 0;
     $self->{listener} = undef;
     delete $self->{registry_file};
     $self->{producer_map} = {};
+    delete $self->{companion_stopped};
     delete $self->{stop_error};
     return 1;
 }
@@ -5875,7 +5886,9 @@ exit, then removes the registry file. A clean stop returns 1 and clears the
 child and producer state. If child shutdown or registry cleanup fails, C<stop>
 dies naming the unconfirmed action and retains the companion and registry
 state for retry. A live companion is not signalled because it can still own
-command producers. A server that never ran, or already stopped cleanly,
+command producers. If the companion stopped but registry cleanup failed, a
+later stop retries only registry cleanup; start remains blocked until cleanup
+succeeds. A server that never ran, or already stopped cleanly,
 returns 1. The bound port stays readable through C<port> until the next start.
 
 =head2 port

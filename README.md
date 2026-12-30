@@ -328,6 +328,8 @@ closes, the owner keeps the child pid and permits a later stop retry instead
 of killing a process that may still own command producers. A serving-loop
 exception triggers explicit producer, client, listener, and registry cleanup
 before a replacement generation starts; cleanup failures stop the supervisor.
+If registry cleanup fails after the companion exits, start stays blocked and a
+later stop retries registry cleanup without stopping the companion again.
 When the all-collectors stream is available, each tab gets
 its own status snapshot and later collector changes reach every open tab on
 the next tick. A temporary empty builder result does not wipe tabs; a valid

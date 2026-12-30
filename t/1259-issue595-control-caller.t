@@ -407,7 +407,10 @@ is( _owned_test_child_count(), 0, 'a successful child exit is reaped and removed
 
 my $ready_marker = File::Spec->catfile( $scratch, 'owned-control-ready.txt' );
 my $owned = Developer::Dashboard::WebSocket::Companion->new;
-END { eval { $owned->stop } if defined $owned }
+END {
+    local $?;
+    eval { $owned->stop } if defined $owned;
+}
 my $owned_pid = $owned->start(
     { mode => 'control-probe', ready_dir => $scratch, control_eof_file => $ready_marker },
 );

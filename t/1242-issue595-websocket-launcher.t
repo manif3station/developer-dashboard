@@ -9,7 +9,7 @@ use File::Temp qw(tempdir);
 use Encode qw(decode_utf8 encode_utf8);
 use Capture::Tiny qw(capture);
 use FindBin qw($Bin);
-use Test::More tests => 58;
+use Test::More tests => 60;
 use Time::HiRes qw(time sleep);
 
 use lib File::Spec->catdir( $Bin, 'lib' );
@@ -343,9 +343,10 @@ open my $retry_drain_fh, '>', $retry_drain_registry
 print {$retry_drain_fh} "{}\n" or die "cannot write '$retry_drain_registry': $!";
 close $retry_drain_fh or die "cannot close '$retry_drain_registry': $!";
 my $retry_drain_listener = bless {}, 'Local::FailedWebSocketListener';
+my $retry_drain_companion = bless( {}, 'Local::RetryableWebSocketCompanion' );
 my $retry_drain_server = bless {
     running       => 1,
-    companion     => bless( {}, 'Local::RetryableWebSocketCompanion' ),
+    companion     => $retry_drain_companion,
     listener      => $retry_drain_listener,
     registry_file => $retry_drain_registry,
     port          => 45679,
@@ -368,6 +369,8 @@ my ( $retry_drain_result, $retry_drain_error );
           && $retry_drain_server->{listener} == $retry_drain_listener
           && -e $retry_drain_registry,
         'registry drain failure retains WebSocket state and the registry for retry' );
+    like( $retry_drain_server->{stop_error}, qr/registry drain deliberately failed/,
+        'registry drain failure is recorded as an explicit stop error' );
     $retry_drain_result = eval { $retry_drain_server->stop; 1 };
     $retry_drain_error = $@;
 }
@@ -376,6 +379,8 @@ ok( $retry_drain_result, 'a later stop retries registry teardown after the compa
 ok( !$retry_drain_server->{running} && !defined $retry_drain_server->{listener}
       && !exists $retry_drain_server->{registry_file} && !-e $retry_drain_registry,
     'successful registry retry clears state and removes the registry file' );
+is( $retry_drain_companion->{stop_calls}, 1,
+    'retrying registry cleanup does not stop the already-stopped companion again' );
 
 my $stop_result = eval { $server->stop };
 my $stop_error = $@;
@@ -502,6 +507,8 @@ sub stop {
 package Local::RetryableWebSocketCompanion;
 
 sub stop {
+    my ($self) = @_;
+    ++$self->{stop_calls};
     return 1;
 }
 
