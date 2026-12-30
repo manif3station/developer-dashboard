@@ -5890,6 +5890,9 @@ command producers. If the companion stopped but registry cleanup failed, a
 later stop retries only registry cleanup; start remains blocked until cleanup
 succeeds. A server that never ran, or already stopped cleanly,
 returns 1. The bound port stays readable through C<port> until the next start.
+On Windows, challenge-file ACL verification retries an account-name mismatch
+with the canonical identity from bounded C<whoami> and keeps the fail-closed
+result if the identities still do not match.
 
 =head2 port
 

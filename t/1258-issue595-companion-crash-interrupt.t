@@ -63,10 +63,26 @@ like( $cleanup_sequence_error, qr/primary service stop: fixture primary stop fai
 
 my $requested_bind_error =
   'Unable to bind the websocket listener on 127.0.0.1:54321: Address already in use';
+my $requested_windows_bind_error =
+  'Unable to bind the websocket listener on 127.0.0.1:54321: Permission denied';
 ok( _retry_is_exact_occupied_port_collision(
         $requested_bind_error, '127.0.0.1', 54321, [ 41001 ], 41001,
     ),
     'an explicit bind error for the requested port and exact neighbour permits retry' );
+ok( _retry_is_exact_occupied_port_collision(
+        $requested_windows_bind_error, '127.0.0.1', 54321, [ 41001 ], 41001,
+    ),
+    'Windows access-denied bind output permits retry only for the exact owned port' );
+ok( !_retry_is_exact_occupied_port_collision(
+        'Unable to bind the websocket listener on 127.0.0.1:54322: Permission denied',
+        '127.0.0.1', 54321, [ 41001 ], 41001,
+    ),
+    'Windows access-denied output for a different port does not permit retry' );
+ok( !_retry_is_exact_occupied_port_collision(
+        'Unable to bind the websocket listener on 127.0.0.2:54321: Permission denied',
+        '127.0.0.1', 54321, [ 41001 ], 41001,
+    ),
+    'Windows access-denied output for a different host does not permit retry' );
 ok( !_retry_is_exact_occupied_port_collision(
         'Unable to bind the websocket listener on 127.0.0.1:54322: Address already in use',
         '127.0.0.1', 54321, [ 41001 ], 41001,
@@ -78,13 +94,13 @@ ok( !_retry_is_exact_occupied_port_collision(
     ),
     'a bind error naming a different host does not permit retry' );
 ok( !_retry_is_exact_occupied_port_collision(
-        $requested_bind_error, '127.0.0.1', 54321, [ 41002 ], 41001,
+        $requested_windows_bind_error, '127.0.0.1', 54321, [ 41002 ], 41001,
     ),
-    'a bind error owned by a process other than the exact neighbour does not permit retry' );
+    'Windows access-denied output from another process does not permit retry' );
 ok( !_retry_is_exact_occupied_port_collision(
-        $requested_bind_error, '127.0.0.1', 54321, [ 41001, 41002 ], 41001,
+        $requested_windows_bind_error, '127.0.0.1', 54321, [ 41001, 41002 ], 41001,
     ),
-    'multiple listener owners do not permit retry' );
+    'Windows access-denied output with multiple listener owners does not permit retry' );
 
 my $repo_root = File::Spec->catdir( $Bin, '..' );
 my $home = tempdir( CLEANUP => 1 );
@@ -569,6 +585,8 @@ sub _run_term_driver {
 sub _retry_is_exact_occupied_port_collision {
     # Authorizes a retry only when the bind diagnostic names the requested
     # host/port and the sole listener owner is the expected neighbour PID.
+    # Windows can report this occupied-port case as Permission denied;
+    # the exact host, port and owner checks are still mandatory for that form.
     # Inputs are error text, host, port, owner array, and expected PID; output
     # is true only for that exact occupied-port case.
     my ( $error, $host, $port, $owners, $expected_owner ) = @_;
@@ -579,7 +597,7 @@ sub _retry_is_exact_occupied_port_collision {
     return 0 if !defined $owners->[0] || $owners->[0] != $expected_owner;
     my $host_pattern = quotemeta $host;
     my $port_pattern = quotemeta $port;
-    return $error =~ /Unable to bind the websocket listener on $host_pattern:$port_pattern:\s*(?:Address already in use|Only one usage of each socket address)\b/i
+    return $error =~ /Unable to bind the websocket listener on $host_pattern:$port_pattern:\s*(?:Address already in use|Only one usage of each socket address|Permission denied)\b/i
       ? 1 : 0;
 }
 
@@ -665,7 +683,7 @@ Run this pin while changing companion supervision, process identity, control-pip
 
   d2 exec prove -blv t/1258-issue595-companion-crash-interrupt.t
 
-The test uses temporary dashboard homes, local loopback ports, one fixture-owned neighbour, and the platform's listener inspection helper. It does not contact external services or inspect unrelated listeners. Both the TERM and POSIX SIGINT drivers first attempt the neighbour's known occupied port. A retry is allowed only when the bind diagnostic names that exact host and port and the sole listener owner is the recorded neighbour PID. Each readiness record must then name a different live listener owned only by the new companion; a failed or unrelated bind does not trigger the retry.
+The test uses temporary dashboard homes, local loopback ports, one fixture-owned neighbour, and the platform's listener inspection helper. It does not contact external services or inspect unrelated listeners. Both the TERM and POSIX SIGINT drivers first attempt the neighbour's known occupied port. A retry is allowed only when the bind diagnostic names that exact host and port and the sole listener owner is the recorded neighbour PID. Windows may report this occupied-port case as C<Permission denied>; that text never permits a retry without the same exact endpoint and owner proof. Each readiness record must then name a different live listener owned only by the new companion; a failed or unrelated bind does not trigger the retry.
 
 Its END block runs cleanup through a labelled sequence. If stopping the primary
 service fails, cleanup still attempts the neighbour, TERM driver and companion,

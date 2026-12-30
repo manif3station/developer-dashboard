@@ -26,7 +26,7 @@ my $bind_ip = _routed_non_loopback_ipv4();
 plan skip_all => 'no routed non-loopback IPv4 address is available for the public session-gate pin'
   if !defined $bind_ip;
 
-plan tests => 37;
+plan tests => 41;
 
 my $owner_diagnostic;
 {
@@ -91,6 +91,26 @@ ok( _is_explicit_port_bind_collision("bind failed: Address already in use\n")
         'bind failed: Only one usage of each socket address (protocol/network address/port) is normally permitted.'
       ),
     'the startup retry marker accepts explicit Unix and Windows address-in-use errors' );
+ok( _is_explicit_port_bind_collision(
+        'Unable to bind the websocket listener on 127.0.0.1:54321: Permission denied',
+        '127.0.0.1', 54321, [ $$ ], $$,
+    ),
+    'Windows access-denied output permits retry when the exact port belongs to the fixture' );
+ok( !_is_explicit_port_bind_collision(
+        'Unable to bind the websocket listener on 127.0.0.1:54322: Permission denied',
+        '127.0.0.1', 54321, [ $$ ], $$,
+    ),
+    'Windows access-denied output for a different port does not permit retry' );
+ok( !_is_explicit_port_bind_collision(
+        'Unable to bind the websocket listener on 127.0.0.2:54321: Permission denied',
+        '127.0.0.1', 54321, [ $$ ], $$,
+    ),
+    'Windows access-denied output for a different host does not permit retry' );
+ok( !_is_explicit_port_bind_collision(
+        'Unable to bind the websocket listener on 127.0.0.1:54321: Permission denied',
+        '127.0.0.1', 54321, [ 43001 ], $$,
+    ),
+    'Windows access-denied output does not permit retry for a different port owner' );
 ok( !_is_explicit_port_bind_collision("listener readiness expired without an error\n"),
     'missing readiness without a bind-error marker remains a failure' );
 is( _classify_session_start_probe(
@@ -447,27 +467,43 @@ sub _retry_session_port_collision {
 }
 
 # _is_explicit_port_bind_collision($log)
-# Recognises only the operating-system address-in-use bind diagnostic.
-# Input is the service startup log; output is true only for a logged collision.
+# Recognises address-in-use diagnostics and Windows access-denied output only
+# when the exact requested endpoint has the fixture as its sole owner.
+# Inputs are the service log and optional endpoint/owner evidence; output is
+# true only for an explicit collision or a proven Windows test-held collision.
 sub _is_explicit_port_bind_collision {
-    my ($log) = @_;
+    # Windows can report an occupied test-held port as Permission denied.
+    # That text is accepted only when the exact endpoint's sole owner is the
+    # fixture process; unrelated access-denied failures remain fatal.
+    my ( $log, $host, $port, $owners, $expected_owner ) = @_;
     return 0 if !defined $log || ref $log;
-    return $log =~ /(?:Address already in use|Only one usage of each socket address)/i ? 1 : 0;
+    return 1 if $log =~ /(?:Address already in use|Only one usage of each socket address)/i;
+    return 0 if !defined $host || ref $host || !defined $port || $port !~ /\A[1-9][0-9]*\z/;
+    return 0 if !defined $expected_owner || $expected_owner !~ /\A[1-9][0-9]*\z/;
+    return 0 if ref($owners) ne 'ARRAY' || @{$owners} != 1;
+    return 0 if !defined $owners->[0] || $owners->[0] != $expected_owner;
+    my $host_pattern = quotemeta $host;
+    my $port_pattern = quotemeta $port;
+    return $log =~ /Unable to bind the websocket listener on $host_pattern:$port_pattern:\s*Permission denied\b/i
+      ? 1 : 0;
 }
 
-# _classify_session_start_probe($status, $log)
+# _classify_session_start_probe($status, $log, @collision_evidence)
 # Classifies one source-bound startup probe, giving explicit child bind errors
 # precedence over a response from a competing listener. Inputs are the HTTP
-# status line and current service log; output is collision, ready or not-ready.
+# status line, service log and optional host/port/owner evidence; output is
+# collision, ready or not-ready.
 sub _classify_session_start_probe {
-    my ( $status, $log ) = @_;
-    return 'collision' if _is_explicit_port_bind_collision($log);
+    my ( $status, $log, @collision_evidence ) = @_;
+    return 'collision' if _is_explicit_port_bind_collision( $log, @collision_evidence );
     return 'ready' if defined $status && $status =~ /\AHTTP\/1\.1 101\b/;
     return 'not-ready';
 }
 
 # _wait_for_session_start($port, $address, $host_header, $local_addr, $log, $seconds)
 # Waits for a successful WebSocket handshake or a logged port bind collision.
+# A Windows Permission denied entry additionally needs the exact fixture-owned
+# endpoint before the wait reports a collision.
 # Inputs are destination port/address, Host header, source address, log path and
 # timeout; output is socket/status/raw response and an explicit collision flag.
 sub _wait_for_session_start {
@@ -477,15 +513,29 @@ sub _wait_for_session_start {
     my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
     my ( $last_status, $last_response );
     while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
+        my $log = _read_file($log_path);
+        my @collision_evidence;
+        if ( defined $log && $log =~ /Permission denied/i ) {
+            @collision_evidence = (
+                $address, $port, Local::WebSocketProbe::listener_owners($port), $$,
+            );
+        }
         return ( undef, $last_status, $last_response, 1 )
-          if _is_explicit_port_bind_collision( _read_file($log_path) );
+          if _is_explicit_port_bind_collision( $log, @collision_evidence );
         my ( $socket, $status, undef, undef, $response_head ) = Local::WebSocketProbe::ws_handshake(
             $port,
             host        => $address,
             host_header => $host_header,
             local_addr  => $local_addr,
         );
-        my $classification = _classify_session_start_probe( $status, _read_file($log_path) );
+        my $probe_log = _read_file($log_path);
+        my @probe_collision_evidence;
+        if ( defined $probe_log && $probe_log =~ /Permission denied/i ) {
+            @probe_collision_evidence = (
+                $address, $port, Local::WebSocketProbe::listener_owners($port), $$,
+            );
+        }
+        my $classification = _classify_session_start_probe( $status, $probe_log, @probe_collision_evidence );
         if ( $classification eq 'collision' ) {
             close $socket if $socket;
             return ( undef, $status, $response_head, 1 );
@@ -810,7 +860,7 @@ Run this pin when changing the public WebSocket session gate, session revocation
 
   d2 exec prove -blv t/1252-issue595-public-session-revocation.t
 
-The test selects the routed local IPv4 address without sending traffic to the route probe, creates a private temporary dashboard home, starts C<d2 serve>, and bounds handshake, payload and shutdown waits with monotonic deadlines. It holds the first WebSocket port to force a real startup collision, then accepts a retry only when the service log contains an explicit address-in-use diagnostic. The failed serve child is stopped and reaped before a fresh, non-reused port pair is configured. A missing listener or failed source bind is still a test failure. The source probe explicitly binds to the selected non-loopback address and records the kernel-reported local source. The test posts credentials to the public C</login> route through a separate HTTP socket explicitly bound to that same address, verifies the returned cookie and source, and uses that public cookie for the live WebSocket subscription. The later valid-session client also binds to the stored address and is checked against it. For the session-gate steps it sends the service's currently trusted loopback Host alias because the current host policy rejects a non-loopback Host; a separate assertion pins that rejection. After revocation, the client reads the named C<session_revoked> refusal, reads the server close frame, and confirms the transport has closed. It skips the whole pin only when no routed non-loopback IPv4 source is available.
+The test selects the routed local IPv4 address without sending traffic to the route probe, creates a private temporary dashboard home, starts C<d2 serve>, and bounds handshake, payload and shutdown waits with monotonic deadlines. It holds the first WebSocket port to force a real startup collision, then accepts a retry only when the service log contains an explicit address-in-use diagnostic. On Windows, C<Permission denied> is accepted only when the exact logged host and port are still owned solely by this fixture. The failed serve child is stopped and reaped before a fresh, non-reused port pair is configured. A missing listener or failed source bind is still a test failure. The source probe explicitly binds to the selected non-loopback address and records the kernel-reported local source. The test posts credentials to the public C</login> route through a separate HTTP socket explicitly bound to that same address, verifies the returned cookie and source, and uses that public cookie for the live WebSocket subscription. The later valid-session client also binds to the stored address and is checked against it. For the session-gate steps it sends the service's currently trusted loopback Host alias because the current host policy rejects a non-loopback Host; a separate assertion pins that rejection. After revocation, the client reads the named C<session_revoked> refusal, reads the server close frame, and confirms the transport has closed. It skips the whole pin only when no routed non-loopback IPv4 source is available.
 
 Failure diagnostics include service-process state and listener owners. Owner
 inspection errors remain fatal and visible. The post-shutdown checks distinguish
