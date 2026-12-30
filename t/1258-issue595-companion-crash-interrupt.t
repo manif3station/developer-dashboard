@@ -61,6 +61,17 @@ is_deeply( \@cleanup_attempts, [qw(primary neighbour term interrupt)],
 like( $cleanup_sequence_error, qr/primary service stop: fixture primary stop failed/,
     'the aggregated cleanup error preserves the original primary stop failure' );
 
+my $clean_start_server = bless {}, 'Local::Issue595::FailedStart';
+my $clean_start_result = eval { _stop_failed_companion_start($clean_start_server); 1 };
+ok( $clean_start_result, 'a failed occupied-port start is stopped before retry' );
+is( $clean_start_server->{stop_calls}, 1, 'the failed controller receives one stop check' );
+my $unclean_start_server = bless { fail_stop => 1 }, 'Local::Issue595::FailedStart';
+my $unclean_start_result = eval { _stop_failed_companion_start($unclean_start_server); 1 };
+ok( !$unclean_start_result && $@ =~ /failed-start cleanup was not confirmed/,
+    'an unconfirmed occupied-port cleanup prevents retry' );
+is( $unclean_start_server->{stop_calls}, 1,
+    'the cleanup failure is surfaced without retrying the stop check' );
+
 my $requested_bind_error =
   'Unable to bind the websocket listener on 127.0.0.1:54321: Address already in use';
 my $requested_windows_bind_error =
@@ -576,6 +587,7 @@ sub _run_term_driver {
           if !_retry_is_exact_occupied_port_collision(
             $start_error, '127.0.0.1', $port, $owners, $expected_owner,
           );
+        _stop_failed_companion_start($server);
         my $failed_companion = $server->{companion};
         my $failed_pid = $failed_companion ? $failed_companion->pid : undef;
         die "occupied-port startup left its failed companion alive\n"
@@ -586,6 +598,18 @@ sub _run_term_driver {
     }
     _write_line( $ready_path, 'READY ' . $server->port . ' ' . $server->{companion}->pid . "\n" );
     while (1) { sleep 1 }
+}
+
+sub _stop_failed_companion_start {
+    # Confirms the failed controller cleaned its companion and registry before
+    # the occupied-port fixture replaces that controller. Input is the failed
+    # WebSocket controller; output is true or a visible cleanup exception.
+    my ($server) = @_;
+    my $stopped = eval { $server->stop; 1 };
+    die "occupied-port startup cleanup failed: "
+      . ( $@ || 'stop returned false without an error message' )
+      if !$stopped;
+    return 1;
 }
 
 sub _retry_is_exact_occupied_port_collision {
@@ -665,6 +689,13 @@ sub stop {
     die "fixture neighbour stop failed\n";
 }
 
+package Local::Issue595::FailedStart;
+sub stop {
+    my ($self) = @_;
+    $self->{stop_calls}++;
+    die "failed-start cleanup was not confirmed\n" if $self->{fail_stop};
+    return 1;
+}
 package main;
 
 __END__

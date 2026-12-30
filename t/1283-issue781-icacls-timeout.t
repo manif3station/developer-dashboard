@@ -81,6 +81,7 @@ use lib "$Bin/lib";
 use Developer::Dashboard::Platform ();
 use Local::BoundedCommand qw(run_bounded);
 
+my $native_system_root = $ENV{SystemRoot};
 local $ENV{SystemRoot} = 'C:\\Windows';
 is( Developer::Dashboard::Platform::_windows_system32_whoami(),
     'C:\\Windows\\System32\\whoami.exe',
@@ -193,7 +194,7 @@ if ( $mode eq 'fail' ) {
     print STDERR "icacls781 refused\n";
     exit 3;
 }
-if ( grep { $_ eq '/reset' || $_ eq '/inheritance:r' } @argv ) {
+if ( grep { $_ eq '/reset' || $_ eq '/inheritancelevel:r' } @argv ) {
     print "Successfully processed 1 files\n";
     exit 0;
 }
@@ -398,7 +399,7 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
     my $run = drive( seat => 'set', paths => [$dir], mode => 'ok' );
     like( $run->{result}, qr/answer=set=\Q$dir\E/, 'control: the set succeeds and answers the path' )
       or diag diag_run($run);
-    like( $run->{marker_text}, qr/\t\Q$ENV{SystemRoot}\E\\System32\\icacls\.exe\t\Q$dir\E\t\/reset\t\/inheritance:r\t\/grant:r\tDOM\\user:\(OI\)\(CI\)F\n/,
+    like( $run->{marker_text}, qr/\t\Q$ENV{SystemRoot}\E\\System32\\icacls\.exe\t\Q$dir\E\t\/reset\t\/inheritancelevel:r\t\/grant:r\tDOM\\user:\(OI\)\(CI\)F\n/,
         'control: reset and owner-only grant use one icacls invocation' ) or diag diag_run($run);
     is( $run->{err_text}, '', 'control: the happy set adds no output' );
 }
@@ -581,6 +582,7 @@ SKIP: {
 
 SKIP: {
     skip 'native owner-only ACL validation runs on Windows CI', 4 if $^O ne 'MSWin32';
+    local $ENV{SystemRoot} = $native_system_root;
     local $ENV{DD_TEST_MODE};
     my $native_dir = File::Spec->catdir( $work, 'native-owner-only-dir' );
     make_path($native_dir);
