@@ -7,6 +7,7 @@ use File::Basename qw(dirname);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempfile);
+use Config ();
 use Crypt::URandom qw(urandom);
 use Encode qw(encode_utf8);
 use Errno qw(EAGAIN EINTR);
@@ -61,6 +62,8 @@ sub start {
             dirname($^X),
             $system_root,
             $strawberry_c_bin,
+            $Config::Config{sitearchexp},
+            $Config::Config{sitelib},
         );
     }
     my ( $ready_fh, $ready_file ) = tempfile(
@@ -639,7 +642,7 @@ sub _read_exact {
 # _scrub_child_environment()
 # Removes inherited environment values from the companion before its loop.
 # Input: none. Output: nothing; preserves only the explicit Windows runtime
-# PATH and system-root bootstrap keys.
+# PATH, Perl library path and system-root bootstrap keys.
 sub _scrub_child_environment {
     _scrub_environment_hash( \%ENV, $^O );
     return;
@@ -648,14 +651,14 @@ sub _scrub_child_environment {
 # _scrub_environment_hash($environment, $platform)
 # Removes every environment entry except the Windows runtime bootstrap keys.
 # Inputs are a mutable hash reference and an operating-system name. On Windows,
-# PATH, SystemRoot and WINDIR matching ignores key case; output is the same hash
+# PATH, PERL5LIB, SystemRoot and WINDIR matching ignores key case; output is the same hash
 # reference containing only those allowed entries, or an empty hash elsewhere.
 sub _scrub_environment_hash {
     my ( $environment, $platform ) = @_;
     die "child environment must be a hash reference\n" if ref $environment ne 'HASH';
     die "child environment platform is required\n" if !defined $platform || ref $platform;
     my %keep;
-    %keep = map { $_ => 1 } qw(path systemroot windir) if $platform eq 'MSWin32';
+    %keep = map { $_ => 1 } qw(path perl5lib systemroot windir) if $platform eq 'MSWin32';
     delete @{$environment}{ grep { !$keep{ lc $_ } } keys %{$environment} };
     return $environment;
 }
@@ -675,8 +678,9 @@ Developer::Dashboard::WebSocket::Companion - own a private WebSocket companion p
 This module starts and reaps a separate Perl process over the Dashboard native
 process API. The child inherits a private stdin pipe used as the parent's
 control channel and exits when the parent closes that pipe. On Windows it
-keeps the explicitly constructed Perl and system DLL C<PATH> while removing
-all other inherited environment values, so native socket modules can load
+keeps the explicitly constructed Perl and system DLL C<PATH> and configured
+Perl site library paths while removing all other inherited environment values,
+so installed modules and their native socket objects load as a matching pair
 when the serving loop starts.
 
 =head1 WHY IT EXISTS
@@ -685,9 +689,9 @@ Issue 595 moves WebSocket service ownership out of the web parent so the
 runtime does not depend on a plain GoRoutine callback or Perl interpreter
 threads. The controller centralises child identity and pipe lifetime, and the
 child clears inherited environment values before it reads control data. On
-Windows it retains only the controlled runtime C<PATH>, C<SystemRoot> and
-C<WINDIR> entries built for that child, matching those environment names
-without regard to letter case as Windows requires. The child uses a fully
+Windows it retains only the controlled runtime C<PATH>, C<PERL5LIB>,
+C<SystemRoot> and C<WINDIR> entries built for that child, matching those
+environment names without regard to letter case as Windows requires. The child uses a fully
 qualified C<Developer::Dashboard::GoRoutine::stdin_eof> call so loading the
 controller does not require every lightweight GoRoutine facade to advertise
 that child-only helper as an importable name.

@@ -5,7 +5,7 @@ use warnings;
 
 use File::Spec;
 use FindBin qw($Bin);
-use Test::More tests => 55;
+use Test::More tests => 58;
 
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
 use lib File::Spec->catdir( $Bin, 'lib' );
@@ -17,6 +17,8 @@ my $child_environment = windows_child_environment(
     'C:\\Strawberry\\perl\\bin',
     'C:\\Windows',
     'C:\\Strawberry\\c\\bin',
+    'C:\\Strawberry\\perl\\site\\lib\\MSWin32-x64-multi-thread',
+    'C:\\Strawberry\\perl\\site\\lib',
 );
 is_deeply(
     [ split /;/, $child_environment->{PATH} ],
@@ -27,12 +29,16 @@ is( $child_environment->{SystemRoot}, 'C:\\Windows',
     'the isolated Windows companion environment preserves the Windows system root' );
 is( $child_environment->{WINDIR}, 'C:\\Windows',
     'the isolated Windows companion environment preserves the Windows directory alias' );
-is_deeply( [ sort keys %{$child_environment} ], [qw(PATH SystemRoot WINDIR)],
-    'the companion environment contains no application or caller variables' );
+is( $child_environment->{PERL5LIB},
+    'C:\\Strawberry\\perl\\site\\lib\\MSWin32-x64-multi-thread;C:\\Strawberry\\perl\\site\\lib',
+    'the companion environment keeps matching installed Perl modules and native XS objects together' );
+is_deeply( [ sort keys %{$child_environment} ], [qw(PATH PERL5LIB SystemRoot WINDIR)],
+    'the companion environment contains only explicit runtime and module paths' );
 my %mixed_case_environment = (
     Path          => 'C:\\Strawberry\\perl\\bin',
     systemroot    => 'C:\\Windows',
     WinDir        => 'C:\\Windows',
+    perl5lib      => 'C:\\Strawberry\\perl\\site\\lib',
     DD_CALLER_KEY => 'must be removed',
 );
 my $mixed_case_scrubbed = eval {
@@ -49,6 +55,7 @@ is_deeply(
         Path       => 'C:\\Strawberry\\perl\\bin',
         systemroot => 'C:\\Windows',
         WinDir     => 'C:\\Windows',
+        perl5lib   => 'C:\\Strawberry\\perl\\site\\lib',
     },
     'mixed-case runtime keys survive while unrelated caller variables are removed',
 );
@@ -75,6 +82,20 @@ my $injected_strawberry_c_bin = eval {
 };
 ok( !$injected_strawberry_c_bin && $@ =~ /Strawberry C runtime directory.*semicolon/i,
     'the optional Strawberry C runtime directory cannot inject another Windows PATH directory' );
+my $injected_site_path = eval {
+    windows_child_environment( 'C:\\Perl\\bin', 'C:\\Windows', undef,
+        'C:\\Perl\\site\\lib;C:\\Unexpected', 'C:\\Perl\\site\\lib' );
+    1;
+};
+ok( !$injected_site_path && $@ =~ /Perl library directory.*semicolon/i,
+    'a site library value cannot inject another Windows module path' );
+my $relative_site_path = eval {
+    windows_child_environment( 'C:\\Perl\\bin', 'C:\\Windows', undef,
+        'relative\\site\\lib', 'C:\\Perl\\site\\lib' );
+    1;
+};
+ok( !$relative_site_path && $@ =~ /Perl library directory must be absolute/i,
+    'a relative site library directory is rejected before child launch' );
 
 my $companion_source = File::Spec->catfile( $Bin, '..', 'lib', 'Developer', 'Dashboard', 'WebSocket', 'Companion.pm' );
 open my $companion_fh, '<', $companion_source or die "cannot read $companion_source: $!";

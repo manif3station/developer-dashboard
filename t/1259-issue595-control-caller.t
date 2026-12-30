@@ -6,7 +6,7 @@ use warnings;
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 70;
+use Test::More tests => 72;
 use Errno qw(EACCES);
 use Time::HiRes qw(time sleep);
 
@@ -68,6 +68,25 @@ ok( !$unowned_sent, 'an unstarted controller cannot submit a control command' );
 like( $@, qr/is not running/i, 'an unowned command attempt fails with an explicit process-ownership error' );
 
 my $scratch = tempdir( CLEANUP => 1 );
+my $acl_set_path = File::Spec->catfile( $scratch, 'private-challenge.tmp' );
+open my $acl_set_fh, '>', $acl_set_path or die "cannot create ACL setter fixture: $!";
+close $acl_set_fh or die "cannot close ACL setter fixture: $!";
+my @acl_set_argv;
+{
+    no warnings 'redefine';
+    local $ENV{DD_TEST_MODE};
+    delete $ENV{DD_TEST_MODE};
+    local *Developer::Dashboard::Platform::_windows_current_user = sub { 'DOMAIN\\user' };
+    local *Developer::Dashboard::Platform::_bounded_acl_capture = sub {
+        @acl_set_argv = @_;
+        return ( '', '', 0, 0, 3000 );
+    };
+    is( Developer::Dashboard::Platform::windows_acl_set_owner_only($acl_set_path), $acl_set_path,
+        'owner-only challenge protection returns the protected file path' );
+}
+is_deeply( \@acl_set_argv,
+    [ 'icacls', $acl_set_path, '/reset', '/inheritance:r', '/grant:r', 'DOMAIN\\user:F' ],
+    'challenge ACL reset removes pre-existing explicit grants before granting the owner' );
 my $requested_acl_path = 'd:/a/runner_temp/challenge.tmp';
 my $rendered_acl_path = 'D:\\A\\RUNNER_TEMP\\CHALLENGE.TMP';
 my $rendered_acl_output = "$rendered_acl_path DOMAIN\\user:(F)\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n";

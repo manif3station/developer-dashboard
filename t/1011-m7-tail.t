@@ -495,16 +495,16 @@ sub _m7_acl_spawns {
         close $fh or die "Unable to write $file: $!";
         is( Developer::Dashboard::Platform::windows_acl_set_owner_only($file), $file,
             'acl set owner only: file returns its path' );
-        is( $seen->[-1][4], 'ACME\jsmith:F', 'acl set owner only: file grant has no inherit flags' );
+        is( $seen->[-1][5], 'ACME\jsmith:F', 'acl set owner only: file grant has no inherit flags' );
         my $subdir = File::Spec->catdir( $dir, 'sub' );
         mkdir $subdir or die "Unable to mkdir $subdir: $!";
         is( Developer::Dashboard::Platform::windows_acl_set_owner_only($subdir), $subdir,
             'acl set owner only: directory returns its path' );
-        is( $seen->[-1][4], 'ACME\jsmith:(OI)(CI)F', 'acl set owner only: directory grant carries OI and CI' );
+        is( $seen->[-1][5], 'ACME\jsmith:(OI)(CI)F', 'acl set owner only: directory grant carries OI and CI' );
         is_deeply(
             _m7_acl_spawns($set_testimony),
-            [ [ 'icacls', $file, '/inheritance:r', '/grant:r', 'ACME\jsmith:F' ],
-              [ 'icacls', $subdir, '/inheritance:r', '/grant:r', 'ACME\jsmith:(OI)(CI)F' ] ],
+            [ [ 'icacls', $file, '/reset', '/inheritance:r', '/grant:r', 'ACME\jsmith:F' ],
+              [ 'icacls', $subdir, '/reset', '/inheritance:r', '/grant:r', 'ACME\jsmith:(OI)(CI)F' ] ],
             'acl set owner only: the icacls fake process itself testified both exact argvs' );
     }
     my $died = eval { Developer::Dashboard::Platform::windows_acl_set_owner_only(undef); 1 };
@@ -541,7 +541,7 @@ sub _m7_acl_spawns {
         ok( !$died, 'acl set owner only: failing icacls dies' );
         like( $@, qr/Unable to set owner-only ACL/, 'acl set owner only: failing icacls die message' );
         is_deeply( _m7_acl_spawns($acl_testimony),
-            [ [ 'icacls', File::Spec->catfile( $dir, 'file.txt' ), '/inheritance:r', '/grant:r', 'ACME\jsmith:F' ] ],
+            [ [ 'icacls', File::Spec->catfile( $dir, 'file.txt' ), '/reset', '/inheritance:r', '/grant:r', 'ACME\jsmith:F' ] ],
             'acl set owner only: the failing icacls fake itself testified its exact argv' );
     }
 }
