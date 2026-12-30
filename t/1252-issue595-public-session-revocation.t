@@ -4,6 +4,7 @@ use strict;
 use warnings;
 
 use Capture::Tiny qw(capture);
+use Errno qw(ECONNREFUSED);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
@@ -186,13 +187,18 @@ my $listener_wait_started = clock_gettime(CLOCK_MONOTONIC);
 my $listener_stayed_up = !_wait_for_listener_gone( '127.0.0.1', $listener_probe_port, 0.15 );
 my $listener_wait_elapsed = clock_gettime(CLOCK_MONOTONIC) - $listener_wait_started;
 ok( $listener_stayed_up && $listener_wait_elapsed >= 0.12,
-    'listener wait polls an open listener through its deadline and closes successful probes' );
+    'listener wait polls an open listener through its deadline and closes successful probes' )
+  or diag sprintf 'listener wait observed stayed_up=%d elapsed=%.6f', $listener_stayed_up, $listener_wait_elapsed;
 close $listener_probe or die "cannot close listener-wait probe: $!";
 my $refusal_wait_started = clock_gettime(CLOCK_MONOTONIC);
 my $refusal_confirmed = _wait_for_listener_gone( '127.0.0.1', $listener_probe_port, 3 );
 my $refusal_wait_elapsed = clock_gettime(CLOCK_MONOTONIC) - $refusal_wait_started;
+my $refusal_errno = 0 + $!;
+my $refusal_error = "$!";
 ok( $refusal_confirmed && $refusal_wait_elapsed < 1,
-    'listener wait returns promptly after the TCP connection is refused' );
+    'listener wait returns promptly after the TCP connection is refused' )
+  or diag sprintf 'refusal wait observed confirmed=%d elapsed=%.6f errno=%d (%s)',
+    $refusal_confirmed, $refusal_wait_elapsed, $refusal_errno, $refusal_error;
 
 my $repo_root = File::Spec->catdir( $Bin, '..' );
 my $dashboard = File::Spec->catfile( $repo_root, 'bin', 'd2' );
@@ -286,10 +292,14 @@ my ( $login_status, $cookie, $login_source, $login_response ) = _public_login_co
     'issue595-revoke', 'issue595-revoke-pin-password',
 );
 is( $login_status, 302, 'the bound public login POST returns its redirect response' )
-  or diag 'public login response: ' . ( $login_response // '(no response)' );
+  or diag 'public login response: ' . ( $login_response // '(no response)' )
+    . "\nserve child: " . _process_snapshot($serve_pid)
+    . "\nserve log: " . ( _read_file($log_file) || '(empty)' );
 like( $cookie // q{}, qr/\Adashboard_session=[A-Fa-f0-9]{64}\z/,
     'the public login response issues a dashboard session cookie' )
-  or diag 'public login response: ' . ( $login_response // '(no response)' );
+  or diag 'public login response: ' . ( $login_response // '(no response)' )
+    . "\nserve child: " . _process_snapshot($serve_pid)
+    . "\nserve log: " . ( _read_file($log_file) || '(empty)' );
 is( $login_source, $session_remote_addr,
     'the public login POST uses the exact non-loopback source stored for WebSocket admission' );
 
@@ -869,11 +879,11 @@ sub _wait_for_listener_gone {
         );
         if ($probe) {
             close $probe or die "cannot close listener probe: $!";
-            sleep 0.05;
+            Time::HiRes::sleep(0.05);
             next;
         }
-        return 1;
-        sleep 0.05;
+        return 1 if $! == ECONNREFUSED;
+        Time::HiRes::sleep(0.05);
     }
     return 0;
 }

@@ -342,8 +342,9 @@ background startup, stops the web child, and raises an error.
 Windows challenge-file ACL verification retries an account-name mismatch with
 the canonical identity from bounded `whoami` and keeps the fail-closed result
 if the identities still do not match. The owner-only challenge ACL combines
-reset, inheritance removal, and the owner grant in one bounded `icacls`
-invocation. If a Windows ACL update reports failure, a fresh ACL read must
+`/reset`, the supported `/inheritance:r` switch, and the owner grant in one
+bounded `icacls` invocation.
+If a Windows ACL update reports failure, a fresh ACL read must
 still prove the path is owner-only before startup can continue; broad or
 unreadable ACLs fail closed so runtime secrets are not used with inherited
 access. When the all-collectors stream is available, each tab gets

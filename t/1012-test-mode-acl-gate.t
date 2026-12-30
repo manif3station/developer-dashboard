@@ -54,13 +54,14 @@ use FindBin qw($Bin);
 use lib "$Bin/../lib";
 
 use Capture::Tiny qw(capture);
+use Cwd qw(getcwd);
 use Developer::Dashboard::Platform ();
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use Test::More;
 
-plan tests => 30;
+plan tests => 31;
 
 # The simulated ACL-incapable environment is in force for the whole
 # file, the way a test file on such a machine would set the switch
@@ -100,6 +101,8 @@ sub _genuinely_acl_capable_windows {
 sub _run_init {
     my ( $home, $test_mode ) = @_;
     my $d2 = File::Spec->catfile( $Bin, '..', 'bin', 'd2' );
+    my $original_cwd = getcwd();
+    chdir $home or die "Unable to chdir to isolated init home $home: $!";
     my ( $stdout, $stderr, $exit ) = capture {
         local $ENV{HOME}                = $home;
         local $ENV{DD_TEST_WINDOWS_ACL} = '0';
@@ -112,6 +115,7 @@ sub _run_init {
         }
         return $? >> 8;
     };
+    chdir $original_cwd or die "Unable to restore working directory $original_cwd: $!";
     return $exit;
 }
 
@@ -136,6 +140,8 @@ sub _run_init {
   SKIP: {
         skip 'this Windows host can genuinely set owner-only ACLs, so the fail-closed death does not occur here', 2
           if _genuinely_acl_capable_windows();
+        local $ENV{SystemRoot} = 'C:\\Windows';
+        local $ENV{USERNAME} = 'issue595-test-user';
         local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;  # 781
         my $lived = eval { _secure_dir_like_init($dir); 1 };
         my $err   = $@;
@@ -266,15 +272,15 @@ sub _run_init {
 # Same simulation as the degrade blocks above: the Platform helpers
 # PathRegistry imported are replaced, the setter dies with the CPAN
 # death, and the state root is a fresh path under the temp home, so
-# the first call takes the create branch; the second call re-opens
-# the mode so the existing-directory branch is entered as well.
+# the first call takes the create branch; a fresh registry on the second
+# call enters the existing-directory branch even when the first call died.
 {
     my $home = tempdir( CLEANUP => 1 );
     my $reg  = Developer::Dashboard::PathRegistry->new( home => $home );
     my $root = File::Spec->catdir( $home, 'dashboard-state-root' );
 
     my @warnings;
-    my ( $lived, $returned, $lived_again, $error );
+    my ( $lived, $returned, $lived_again, $error, $error_again );
     {
         local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $root;
         local $SIG{__WARN__} = sub { push @warnings, $_[0] };
@@ -286,15 +292,17 @@ sub _run_init {
         };
         $lived = eval { $returned = $reg->state_base_root; 1 };
         $error = $@;
-        if ($lived) {
-            chmod 0755, $root;
-            $lived_again = eval { $reg->state_base_root; 1 };
-        }
+        chmod 0755, $root if -d $root;
+        my $existing_reg = Developer::Dashboard::PathRegistry->new( home => $home );
+        $lived_again = eval { $existing_reg->state_base_root; 1 };
+        $error_again = $@;
     }
     ok( !$lived, 'an unverified state-dir ACL remains fatal when the owner-only setter fails' );
     is( $returned, undef, 'an unverified state directory is not returned as secured' );
     like( $error, qr/Unable to set owner-only ACL.*Access is denied/s,
         'the state-dir failure keeps the original ACL setter diagnostic' );
+    like( $error_again, qr/Unable to set owner-only ACL.*Access is denied/s,
+        'the existing state-dir failure keeps the ACL setter diagnostic too' );
     my $warning_text = join( "\n", @warnings );
     is( $warning_text, q{}, 'an unverified state-dir ACL is not downgraded to a warning' );
     ok( !$lived_again, 'an existing state dir also fails closed when its ACL remains unverified' );

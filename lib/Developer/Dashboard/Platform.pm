@@ -672,11 +672,9 @@ sub _in_test_mode {
 
 # windows_acl_set_owner_only($path)
 # Replaces one path's Windows DACL, removes inheritance, then grants full
-# control only to the current user in one bounded icacls invocation. Keeping
-# reset and the restrictive grant in one process avoids leaving a path with
-# the reset parent's inherited ACEs if a later invocation fails. This
-# discards existing explicit ACEs on
-# the path; it does not change ACLs on existing directory children. Directories
+# control only to the current user in one bounded icacls invocation. Reset
+# discards existing explicit ACEs on the path; it does not change ACLs on
+# existing directory children. Directories
 # get container/object inherit flags so newly created children inherit the
 # owner-only DACL.
 # In test mode (R400) the lock is not applied: the path is returned
@@ -692,8 +690,9 @@ sub windows_acl_set_owner_only {
     my $user = _windows_current_user($path);
     die "Unable to determine the current Windows user for owner-only ACL on $path\n" if !defined $user;
     my $grant = -d $path ? "$user:(OI)(CI)F" : "$user:F";
+    my $icacls = _windows_system32_icacls();
     my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture(
-        _windows_system32_icacls(), $path, '/reset', '/inheritancelevel:r', '/grant:r', $grant );
+        $icacls, $path, '/reset', '/inheritance:r', '/grant:r', $grant );
     die "Unable to set owner-only ACL on $path: icacls timed out after $ms ms\n" if $timed_out;
     die sprintf "Unable to set owner-only ACL on %s: icacls exited %d: %s%s\n", $path, $rc, $out, $err if $rc != 0;
     return $path;

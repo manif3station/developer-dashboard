@@ -6,7 +6,7 @@ use warnings;
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 100;
+use Test::More tests => 103;
 use Errno qw(EACCES ENOENT);
 use Time::HiRes qw(time sleep);
 
@@ -260,9 +260,9 @@ my @acl_set_calls;
 is_deeply( \@acl_set_calls,
     [
         [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path,
-          '/reset', '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ],
+          '/reset', '/inheritance:r', '/grant:r', 'DOMAIN\\user:F' ],
     ],
-    'challenge ACL applies reset, inheritance removal and owner grant in one bounded ACL invocation' );
+    'challenge ACL applies reset, inheritance removal and owner grant in one bounded invocation' );
 my @acl_failed_calls;
 {
     no warnings 'redefine';
@@ -282,8 +282,32 @@ my @acl_failed_calls;
 }
 is_deeply( \@acl_failed_calls,
     [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path,
-        '/reset', '/inheritancelevel:r', '/grant:r', 'DOMAIN\\user:F' ] ],
-    'a failed ACL operation does not leave a separate reset invocation to expose inherited ACEs' );
+        '/reset', '/inheritance:r', '/grant:r', 'DOMAIN\\user:F' ] ],
+    'a failed owner-only ACL call is surfaced without splitting reset and grant' );
+my @acl_grant_failed_calls;
+{
+    no warnings 'redefine';
+    local $ENV{DD_TEST_MODE};
+    delete $ENV{DD_TEST_MODE};
+    local *Developer::Dashboard::Platform::_windows_current_user = sub { 'DOMAIN\\user' };
+    local *Developer::Dashboard::Platform::_bounded_acl_capture = sub {
+        push @acl_grant_failed_calls, [@_];
+        return ( '', "injected grant failure\n", 1, 0, 3000 );
+    };
+    my $acl_grant_failed = eval {
+        Developer::Dashboard::Platform::windows_acl_set_owner_only($acl_set_path);
+        1;
+    };
+    ok( !$acl_grant_failed, 'a failed owner-only grant remains fatal after reset succeeds' );
+    like( $@, qr/icacls exited 1: injected grant failure/,
+        'a failed ACL operation preserves its grant failure diagnostic' );
+}
+is_deeply( \@acl_grant_failed_calls,
+    [
+        [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $acl_set_path,
+          '/reset', '/inheritance:r', '/grant:r', 'DOMAIN\\user:F' ],
+    ],
+    'a failed owner-only grant remains part of the single bounded ACL invocation' );
 my $requested_acl_path = 'd:/a/runner_temp/challenge.tmp';
 my $rendered_acl_path = 'D:\\A\\RUNNER_TEMP\\CHALLENGE.TMP';
 my $rendered_acl_output = "$rendered_acl_path DOMAIN\\user:(F)\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n";
@@ -762,10 +786,9 @@ fixture also changes drive-letter case and slash spelling, while asserting
 that the parsed identity and flags remain unchanged. A second raw-output
 fixture places an unparsed ACE-like line after a valid owner entry and requires
 the verifier to report the ACL as unverifiable rather than accepting the
-partial parse. The setter pin requires reset, inheritance removal, and the
-owner grant to use one bounded C<icacls> invocation; its failure fixture proves
-that a failed owner-only operation remains visible without a separate reset
-invocation.
+partial parse. The setter pin requires a bounded C<icacls /reset> operation
+followed by a bounded inheritance-removal and owner-grant operation. A reset
+failure stops before the second operation; a later failure remains visible.
 The environment probe uses the same exported key allowlist as both production
 startup paths. The command overlay fixture checks inherited values alongside
 skill and runtime-layer changes. Registry and readiness cleanup races are

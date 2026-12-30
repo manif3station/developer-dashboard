@@ -445,8 +445,9 @@ background startup, stops the web child, and raises an error.
 Windows challenge-file ACL verification retries an account-name mismatch with
 the canonical identity from bounded C<whoami> and keeps the fail-closed result
 if the identities still do not match. The owner-only challenge ACL combines
-reset, inheritance removal, and the owner grant in one bounded C<icacls>
-invocation. When the all-collectors stream is available, each tab gets
+C</reset>, the supported C</inheritance:r> switch, and the owner grant in one
+bounded C<icacls> invocation.
+When the all-collectors stream is available, each tab gets
 its own status snapshot and later collector changes reach every open tab on
 the next tick. A temporary empty builder result does not wipe tabs; a valid
 empty projection from deleted collectors or collectors hidden with

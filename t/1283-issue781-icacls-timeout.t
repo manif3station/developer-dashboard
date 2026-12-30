@@ -199,7 +199,7 @@ my ( $path, @acl_args ) = @argv;
 if (@acl_args) {
     my $valid_set = @acl_args == 4
       && $acl_args[0] eq '/reset'
-      && $acl_args[1] eq '/inheritancelevel:r'
+      && $acl_args[1] eq '/inheritance:r'
       && $acl_args[2] eq '/grant:r'
       && $acl_args[3] =~ /\A.+:(?:\(OI\)\(CI\))?F\z/;
     if ( !$valid_set ) {
@@ -409,8 +409,8 @@ my $file = write_file( File::Spec->catfile( $work, 'secured.txt' ), "x\n" );
     my $run = drive( seat => 'set', paths => [$dir], mode => 'ok' );
     like( $run->{result}, qr/answer=set=\Q$dir\E/, 'control: the set succeeds and answers the path' )
       or diag diag_run($run);
-    like( $run->{marker_text}, qr/\t\Q$ENV{SystemRoot}\E\\System32\\icacls\.exe\t\Q$dir\E\t\/reset\t\/inheritancelevel:r\t\/grant:r\tDOM\\user:\(OI\)\(CI\)F\n/,
-        'control: reset and owner-only grant use one icacls invocation' ) or diag diag_run($run);
+    like( $run->{marker_text}, qr/\t\Q$ENV{SystemRoot}\E\\System32\\icacls\.exe\t\Q$dir\E\t\/reset\t\/inheritance:r\t\/grant:r\tDOM\\user:\(OI\)\(CI\)F\n/,
+        'control: reset and owner-only grant use one valid icacls operation' ) or diag diag_run($run);
     is( $run->{err_text}, '', 'control: the happy set adds no output' );
 }
 {
@@ -608,9 +608,9 @@ SKIP: {
         1;
     };
     my $file_set_error = $@;
-    ok( $file_set, 'the combined icacls command sets an owner-only file DACL' ) or diag $file_set_error;
+    ok( $file_set, 'the combined icacls operation sets an owner-only file DACL' ) or diag $file_set_error;
     my ( $file_owner_only, $file_reason ) = Developer::Dashboard::Platform::windows_acl_is_owner_only($native_file);
-    is( $file_owner_only, 1, 'the native file DACL is owner-only after the combined command' )
+    is( $file_owner_only, 1, 'the native file DACL is owner-only after the combined operation' )
       or diag $file_reason // 'the native file DACL was not proven owner-only';
 
     my $dir_set = eval {
@@ -618,9 +618,9 @@ SKIP: {
         1;
     };
     my $dir_set_error = $@;
-    ok( $dir_set, 'the combined icacls command sets an owner-only directory DACL' ) or diag $dir_set_error;
+    ok( $dir_set, 'the combined icacls operation sets an owner-only directory DACL' ) or diag $dir_set_error;
     my ( $dir_owner_only, $dir_reason ) = Developer::Dashboard::Platform::windows_acl_is_owner_only($native_dir);
-    is( $dir_owner_only, 1, 'the native directory DACL is owner-only after the combined command' )
+    is( $dir_owner_only, 1, 'the native directory DACL is owner-only after the combined operation' )
       or diag $dir_reason // 'the native directory DACL was not proven owner-only';
 }
 
