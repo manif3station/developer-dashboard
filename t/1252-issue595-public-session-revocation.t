@@ -30,7 +30,7 @@ my $bind_ip = _routed_non_loopback_ipv4();
 plan skip_all => 'no routed non-loopback IPv4 address is available for the public session-gate pin'
   if !defined $bind_ip;
 
-plan tests => 52;
+plan tests => 53;
 
 my $owner_diagnostic;
 {
@@ -128,12 +128,14 @@ ok( !_is_explicit_port_bind_collision(
     'Windows access-denied output does not permit retry for a different port owner' );
 ok( !_is_explicit_port_bind_collision("listener readiness expired without an error\n"),
     'missing readiness without a bind-error marker remains a failure' );
-ok( !_listener_probe_is_live( ECONNREFUSED, undef ),
-    'a socket-level connection refusal is not treated as a live listener' );
-ok( _listener_probe_is_live( 0, 'peer address' ),
+is( _listener_probe_state( ECONNREFUSED, undef ), 'refused',
+    'a socket-level connection refusal is classified as refused' );
+is( _listener_probe_state( 0, 'peer address' ), 'connected',
     'a successful socket status with a peer confirms a live listener' );
-ok( !_listener_probe_is_live( 0, undef ),
+is( _listener_probe_state( 0, undef ), 'pending',
     'a socket without a peer is not treated as a live listener' );
+is( _listener_probe_state( 12345, undef ), 'error',
+    'an unexpected socket error remains distinct from refusal and connection' );
 is( _classify_session_start_probe(
         'HTTP/1.1 101 Switching Protocols',
         "another listener answered while the serve child logged Address already in use\n",
@@ -807,15 +809,19 @@ sub _public_login_cookie {
         );
         if ($socket) {
             my $socket_error = $socket->getsockopt( SOL_SOCKET, SO_ERROR );
-            die "cannot inspect public login socket SO_ERROR: $!\n"
-              if !defined $socket_error || $socket_error !~ /\A[0-9]+\z/;
+            if ( !defined $socket_error || $socket_error !~ /\A[0-9]+\z/ ) {
+                my $inspection_error = "$!" || 'SO_ERROR was not a decimal value';
+                close $socket or die "cannot close uninspectable public login socket: $!\n";
+                die "cannot inspect public login socket SO_ERROR: $inspection_error\n";
+            }
             my $error_number = 0 + $socket_error;
-            if ( _listener_probe_is_live( $error_number, $socket->peername ) ) {
+            my $probe_state = _listener_probe_state( $error_number, $socket->peername );
+            if ( $probe_state eq 'connected' ) {
                 last;
             }
             close $socket or die "cannot close unconfirmed public login socket: $!";
             $socket = undef;
-            $connect_error = "socket did not have a confirmed peer (SO_ERROR=$error_number)";
+            $connect_error = "socket state=$probe_state SO_ERROR=$error_number";
         }
         else {
             $connect_error = "$!";
@@ -887,6 +893,7 @@ sub _read_http_response {
 sub _wait_for_listener_gone {
     my ( $address, $port, $seconds ) = @_;
     my $deadline = clock_gettime(CLOCK_MONOTONIC) + $seconds;
+    my $last_probe_error;
     while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
         my $probe = IO::Socket::IP->new(
             PeerHost => $address, PeerPort => $port, Type => SOCK_STREAM,
@@ -894,33 +901,39 @@ sub _wait_for_listener_gone {
         );
         if ($probe) {
             my $socket_error = $probe->getsockopt( SOL_SOCKET, SO_ERROR );
-            die "cannot inspect listener probe SO_ERROR: $!\n"
-              if !defined $socket_error || $socket_error !~ /\A[0-9]+\z/;
+            if ( !defined $socket_error || $socket_error !~ /\A[0-9]+\z/ ) {
+                my $inspection_error = "$!" || 'SO_ERROR was not a decimal value';
+                close $probe or die "cannot close uninspectable listener probe: $!\n";
+                die "cannot inspect listener probe SO_ERROR: $inspection_error\n";
+            }
             my $error_number = 0 + $socket_error;
             my $peer_name = $probe->peername;
-            my $is_live = _listener_probe_is_live( $error_number, $peer_name );
+            my $probe_state = _listener_probe_state( $error_number, $peer_name );
             close $probe or die "cannot close listener probe: $!";
-            return 1 if !$is_live && $error_number == ECONNREFUSED;
+            return 1 if $probe_state eq 'refused';
+            $last_probe_error = $error_number if $probe_state eq 'error';
             Time::HiRes::sleep(0.05);
             next;
         }
-        return 1 if $! == ECONNREFUSED;
+        my $connect_error = 0 + $!;
+        return 1 if $connect_error == ECONNREFUSED;
+        $last_probe_error = $connect_error;
         Time::HiRes::sleep(0.05);
     }
+    $! = $last_probe_error if defined $last_probe_error;
     return 0;
 }
 
-# _listener_probe_is_live($socket_error, $peer_name)
-# Confirms a timed socket object represents a completed TCP connection by
-# checking SO_ERROR and the peer address. Inputs are the numeric SO_ERROR and
-# peer name or undef; output is true only for a clean connected socket.
-sub _listener_probe_is_live {
+# _listener_probe_state($socket_error, $peer_name)
+# Classifies a timed socket using SO_ERROR and its peer address. Inputs are the
+# numeric SO_ERROR and peer name or undef; output is connected, refused,
+# pending, or error.
+sub _listener_probe_state {
     my ( $socket_error, $peer_name ) = @_;
     die "listener probe socket error is undefined\n" if !defined $socket_error;
-    return 0 if $socket_error == ECONNREFUSED;
-    die "listener probe socket error $socket_error is not a success or refusal\n"
-      if $socket_error != 0;
-    return defined $peer_name ? 1 : 0;
+    return 'refused' if $socket_error == ECONNREFUSED;
+    return 'error' if $socket_error != 0;
+    return defined $peer_name ? 'connected' : 'pending';
 }
 
 # _original_listener_owners_gone($before, $after)
