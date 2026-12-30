@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Issue 595: A failed Windows owner-only ACL update could leave runtime files
+  with inherited permissions while startup continued. The securing path now
+  requires a fresh owner-only ACL verification after setter failure and fails
+  closed when that check is false or unavailable. WebSocket companion shutdown
+  also now receives the caller's shared stop deadline, so its private wait
+  cannot outlive a stop already in progress.
+
 - Issue 595: WebSocket command launches lost unchanged parent variables when
   the companion started from a scrubbed environment, and the checker filter
   was absent from its runtime allowlist. Command overlays now include the full

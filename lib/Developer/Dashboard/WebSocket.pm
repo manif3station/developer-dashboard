@@ -517,14 +517,14 @@ sub _await_setup {
 # status when its serving loop or producers did not stop cleanly. Those
 # results are surfaced here; running, companion and registry state stay
 # available for retry until child exit and registry cleanup are confirmed.
-# Input: none.
+# Input: optional absolute shared stop deadline in seconds since the epoch.
 # Output: true value, or dies naming what was not proven stopped.
 sub stop {
-    my ($self) = @_;
+    my ( $self, $shared_deadline ) = @_;
     die $self->{stop_error} if !$self->{running} && $self->{stop_error};
     return 1 if !$self->{running};
     if ( !$self->{companion_stopped} ) {
-        my $stopped = eval { $self->{companion}->stop };
+        my $stopped = eval { $self->{companion}->stop($shared_deadline) };
         my $stop_error = $@;
         if ( !$stopped ) {
             $self->{stop_error} = $stop_error || "WebSocket companion did not stop cleanly\n";

@@ -2220,16 +2220,13 @@ my $result = eval {
           $alpha_claimed, $beta_stopped, $alpha_named ? 1 : 0,
           $live{618001} ? 1 : 0, $live{618002} ? 0 : 1 }
     elsif ( $cell =~ /\Awswedged(clean)?\z/ ) {
-        # WebSocket now delegates serving teardown to its owned
-        # companion process. Keep the real WebSocket::stop and
-        # RuntimeManager::stop_web path, with only the companion
-        # controller stubbed: a clean controller stop succeeds,
-        # while a wedged one waits only to the inherited shared
-        # deadline and then fails. This pins that stop_web
-        # returns within its ceiling and retains the server when
-        # the companion did not prove teardown.
+        # Keep the real RuntimeManager, WebSocket and Companion
+        # stop methods. Stub only the process primitives imported
+        # by Companion: a clean child is reported exited, while a
+        # wedged child stays alive until the inherited deadline.
         my $clean = $1 ? 1 : 0;
         my %wg = ( w618 => 1 );
+        my $started_at = Time::HiRes::time();
         my $witness = sub {
             open my $lf, '>>', $ENV{FAKE618_LOG} or die $!;
             print {$lf} "$_[0]\n"; close $lf;
@@ -2240,7 +2237,7 @@ my $result = eval {
         *{ $pkg . '::channel' } = sub { 1 };
         *{ $pkg . '::choose' }  = sub { -1 };
         *{ $pkg . '::spawn' }   = sub { 1 };
-        *{ $pkg . '::process_exited' }    = sub { 0 };
+        *{ $pkg . '::process_exited' }    = sub { $clean ? 1 : 0 };
         *{ $pkg . '::terminate_process' } = sub { 1 };
         *{ $pkg . '::wait_process' }      = sub { 1 };
         *{ $pkg . '::write_stdin' }       = sub { 1 };
@@ -2275,35 +2272,30 @@ my $result = eval {
         use strict 'refs';
         $INC{'Developer/Dashboard/GoRoutine.pm'} = 1;
         require Developer::Dashboard::WebSocket;
+        require Developer::Dashboard::WebSocket::Companion;
+        *Developer::Dashboard::WebSocket::Companion::close_stdin = sub {
+            $witness->('close companion stdin');
+            return 1;
+        };
+        *Developer::Dashboard::WebSocket::Companion::process_exited = sub {
+            _poll618();
+            $witness->('stop c618 deadline='
+              . ( defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE ? 1 : 0 ));
+            $witness->('probe companion exit');
+            return 1 if $clean;
+            return 0 if !defined $ENV{FAKE618_DIES};
+            return Time::HiRes::time() >= $started_at + $ENV{FAKE618_DIES} ? 1 : 0;
+        };
+        *Developer::Dashboard::WebSocket::Companion::wait_process = sub {
+            $witness->('reap companion');
+            return 0;
+        };
         $setup_web->();
         *Developer::Dashboard::RuntimeManager::_stop_websocket_companion =
           $real_companion;
-        my $companion_class = 'Local::Issue618StopBoundsCompanion';
-        {
-            no strict 'refs';
-            *{ $companion_class . '::stop' } = sub {
-                my ($companion) = @_;
-                my $deadline =
-                  $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
-                $witness->('stop c618 deadline=' . ( defined $deadline ? 1 : 0 ));
-                return 1 if $companion->{clean};
-                if ( defined $ENV{FAKE618_DIES} ) {
-                    my $dies_at = Time::HiRes::time() + $ENV{FAKE618_DIES};
-                    while ( Time::HiRes::time() < $dies_at ) {
-                        _poll618();
-                        select undef, undef, undef, 0.05;
-                    }
-                    return 1;
-                }
-                while ( defined $deadline && Time::HiRes::time() < $deadline ) {
-                    _poll618();
-                    select undef, undef, undef, 0.005;
-                }
-                die "websocket companion stop reached the shared deadline\n";
-            };
-        }
         $rt->{websocket_server} = bless {
-            running => 1, companion => bless( { clean => $clean }, $companion_class ),
+            running => 1, companion => bless( { pid => 618099 },
+              'Developer::Dashboard::WebSocket::Companion' ),
             listener => undef, producer_map => {} },
           'Developer::Dashboard::WebSocket';
         my $v = eval { $rt->stop_web };
@@ -4426,13 +4418,13 @@ for my $case ( [ 'colkill', 'structured' ], [ 'colkillplain', 'plain' ] ) {
 
 # The WebSocket stop is charged to the shared deadline like
 # every other stop road. Serving teardown now belongs to the
-# companion controller; the staged controller below answers
-# cleanly in the control case and waits only to the shared
-# deadline in the wedged case. The real WebSocket::stop and
-# RuntimeManager::stop_web must return inside the scaled bound,
-# retain the companion on failure and report an unclean stop.
-# A spent deadline answers promptly too, so a fresh private
-# timeout beside $STOP_DEADLINE cannot pass.
+# process primitives imported by the real Companion::stop; the
+# real WebSocket::stop and RuntimeManager::stop_web carry the
+# same absolute deadline down to that method. The real stop path
+# must return inside the scaled bound, retain the companion on
+# failure and report an unclean stop. A spent deadline answers
+# promptly too, proving the private two-second wait cannot reset
+# or outlive the shared ceiling.
 {
     my $c = _run( 'wswedgedclean', FAKE618_MODE => 'ok',
         FAKE618_DEADLINE => 30 );
@@ -4454,7 +4446,7 @@ for my $case ( [ 'colkill', 'structured' ], [ 'colkillplain', 'plain' ] ) {
         'wedged websocket: stop_web is unclean and retains the companion' )
       or diag "finished=$r->{finished} text=$r->{text}";
     ok( $r->{text} =~ /websocket|companion/i
-          && $r->{text} =~ /deadline|timed|timeout|ceiling|bound|did not|standing|wedged|still running|never/i,
+          && $r->{text} =~ /deadline|timed|timeout|ceiling|bound|did not|standing|wedged|still running|never|remains owned|control-pipe/i,
         'wedged websocket: the verdict names the companion and the bound it met' )
       or diag "text=$r->{text}";
     my $s = _run( 'wswedged', FAKE618_MODE => 'ok',

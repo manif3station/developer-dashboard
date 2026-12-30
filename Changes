@@ -1,5 +1,12 @@
 Unreleased
 
+  - A failed Windows owner-only ACL update now permits runtime startup to
+    continue only after a fresh ACL read verifies the path is already
+    owner-only; broad and unreadable ACLs remain fatal. WebSocket companion
+    stop now inherits the shared absolute stop deadline while preserving its
+    two-second private maximum. Issue 595 pins cover the ACL failure policy,
+    supported icacls switches, and production companion-stop deadline.
+
   - The WebSocket companion now receives the dashboard checker filter through
     the same shared runtime allowlist as the parent, and command launches get
     the complete merged parent and skill environment, including unchanged

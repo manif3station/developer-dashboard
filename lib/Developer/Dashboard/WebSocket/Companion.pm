@@ -231,17 +231,23 @@ sub pid {
     return $self->{pid};
 }
 
-# stop()
+# stop($shared_deadline)
 # Closes the parent-owned control pipe and collects the companion process.
-# Input: none. Output: true on clean exit, or dies with an explicit failure.
+# Input: optional absolute shared stop deadline in seconds since the epoch.
+# Output: true on clean exit, or dies with an explicit failure.
 sub stop {
-    my ($self) = @_;
+    my ( $self, $shared_deadline ) = @_;
     die $self->{stop_error} if defined $self->{stop_error};
     my $pid = $self->{pid};
     return 1 if !defined $pid;
 
     close_stdin($pid);
     my $deadline = time() + 2;
+    if ( defined $shared_deadline ) {
+        die "Invalid shared WebSocket companion stop deadline\n"
+          if ref $shared_deadline || $shared_deadline !~ /\A\d+(?:\.\d+)?\z/;
+        $deadline = $shared_deadline if $shared_deadline < $deadline;
+    }
     while ( !process_exited($pid) && time() < $deadline ) {
         sleep(0.01);
     }

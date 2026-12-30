@@ -544,7 +544,7 @@ sub _companion_bind_failure_for {
 # releasing its listener. A no-op when this process holds none (the
 # usual case for a control process stopping a background web child:
 # the companion lives and dies inside the web process itself).
-# Input: none.
+# Input: none; forwards the current absolute stop deadline when set.
 # Output: true value, or dies naming what the companion's
 # own stop was not proven to have stopped. Issue 479: the
 # object leaves this process only on a clean stop. Deleting
@@ -559,7 +559,7 @@ sub _stop_websocket_companion {
     my ($self) = @_;
     my $server = $self->{websocket_server};
     return 1 if !$server;
-    $server->stop;
+    $server->stop($Developer::Dashboard::ProcessSupervision::STOP_DEADLINE);
     delete $self->{websocket_server};
     return 1;
 }

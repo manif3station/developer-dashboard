@@ -39,9 +39,11 @@ On Windows, ACL verification retries a non-owner identity mismatch with the
 canonical account returned by bounded `whoami`, while keeping account names
 out of failure categories and diagnostics.
 The owner-only challenge ACL applies reset, inheritance removal, and the
-current-user grant in one bounded `icacls` invocation. A failure is surfaced;
-the code does not leave a separate reset step whose inherited parent ACEs can
-remain after a later grant command fails. The parent keeps the last complete
+current-user grant in one bounded `icacls` invocation. If the update fails,
+startup continues only when a fresh ACL read proves that the path is already
+owner-only; broad or unreadable ACLs remain fatal. The code does not leave a
+separate reset step whose inherited parent ACEs can remain after a later grant
+command fails. The parent keeps the last complete
 producer snapshot if a Windows registry replacement removes the old file
 between its existence check and open. If child shutdown reaps the process but
 readiness-file cleanup fails, the controller saves the exit result and retries
@@ -49,9 +51,11 @@ only cleanup, without waiting on the same PID a second time.
 If a serving-loop callback throws, the supervisor explicitly tears down that
 generation's producers, client sockets, listener, and empty registry before
 starting another generation. Cleanup failures remain visible and stop the
-supervisor. During shutdown, the owner waits two seconds for EOF-driven exit;
-if the child remains alive, it reports the timeout and retains the pid so the
-caller can retry. It does not kill a companion that may still own producers.
+supervisor. During shutdown, the owner waits no longer than two seconds for
+EOF-driven exit, and uses an earlier inherited stop deadline when one is
+active. If the child remains alive, it reports the failure and retains the pid
+so the caller can retry. It does not kill a companion that may still own
+producers.
 If cleanup fails after the companion has exited, another start remains blocked
 until stop retries readiness cleanup with the saved child exit result.
 
