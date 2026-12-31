@@ -106,6 +106,8 @@ like( $script // '', qr/if\s*\(\s*!Number\.isFinite\(height\)\s*\|\|\s*height\s*
     'an invalid measurement does not abort editor initialization' );
 like( $script // '', qr/if\s*\(\s*ddEditorTopbar\s*&&\s*typeof\s+ResizeObserver\s*===\s*['"]function['"]\s*\)\s*\{[^}]*new\s+ResizeObserver/s,
     'resize observation starts only when the toolbar and browser API are available' );
+like( $script // '', qr/else\s+if\s*\(\s*ddEditorTopbar\s*\)\s*\{\s*window\.addEventListener\(\s*['"]resize['"]\s*,\s*ddUpdateEditorTopbarHeight\s*\)/s,
+    'window resize refreshes the offset when ResizeObserver is unavailable' );
 
 done_testing();
 

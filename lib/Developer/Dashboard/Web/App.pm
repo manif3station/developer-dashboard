@@ -5724,6 +5724,8 @@ ddUpdateEditorTopbarHeight();
 if (ddEditorTopbar && typeof ResizeObserver === 'function') {
   const ddEditorTopbarResizeObserver = new ResizeObserver(ddUpdateEditorTopbarHeight);
   ddEditorTopbarResizeObserver.observe(ddEditorTopbar);
+} else if (ddEditorTopbar) {
+  window.addEventListener('resize', ddUpdateEditorTopbarHeight);
 }
 window.addEventListener('resize', function() {
   Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block')).forEach(function(block) {
