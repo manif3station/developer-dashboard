@@ -9,6 +9,7 @@ on:
       - 'lib/Developer/Dashboard/WebSocket.pm'
       - 'lib/Developer/Dashboard/Guide/WebSocket.pod'
       - 'share/public/js/websocket.js'
+      - 't/1043-websocket-handshake-frames.t'
       - 't/1049-websocket-resource-bounds.t'
       - 't/1069-websocket-js-liveness.t'
       - 't/1177-issue549-websocket-unicode-liveness.t'
@@ -145,7 +146,7 @@ jobs:
 
       - name: Run Issue 549 liveness tests on Unix
         if: runner.os != 'Windows' && (github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue549') || contains(github.head_ref, 'issue-549') || (!contains(github.head_ref, 'issue549') && !contains(github.head_ref, 'issue-549') && !contains(github.head_ref, 'issue618') && !contains(github.head_ref, 'issue-618')))
-        run: prove -j 10 -blv t/1049-websocket-resource-bounds.t t/1069-websocket-js-liveness.t t/1177-issue549-websocket-unicode-liveness.t
+        run: prove -j 10 -blv t/1043-websocket-handshake-frames.t t/1049-websocket-resource-bounds.t t/1069-websocket-js-liveness.t t/1177-issue549-websocket-unicode-liveness.t
 
       - name: Run Issue 549 liveness tests on Windows
         if: runner.os == 'Windows' && (github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue549') || contains(github.head_ref, 'issue-549') || (!contains(github.head_ref, 'issue549') && !contains(github.head_ref, 'issue-549') && !contains(github.head_ref, 'issue618') && !contains(github.head_ref, 'issue-618')))
