@@ -63,7 +63,7 @@ sub _source_has_threads_load {
                 return 1
                   if ( $argument->isa('PPI::Token::Quote')
                     || $argument->isa('PPI::Token::QuoteLike::Words') )
-                  && $argument->content =~ /\A(?:['"]threads(?:\.pm)?['"]|q[qw]?\s*[({\[<]\s*threads(?:\.pm)?\s*[)}\]>])\z/;
+                  && $argument->content =~ /\A(?:['"]threads(?:\.pm)?['"]|q[qw]?\s*[({\[<]\s*threads(?:\.pm)?\s*[)}\]>]|q[qw]?\/threads(?:\.pm)?\/)\z/;
                 return 1
                   if $directive eq 'require'
                   && $argument->isa('PPI::Structure::List')
@@ -117,12 +117,12 @@ sub _source_has_dynamic_require {
         $argument =~ s/\A\s+|\s+\z//g;
         return 1 if $argument =~ /\A(?:__dynamic_module__|do|eval|qx|qr|\$|\@)/;
         return 1
-          if $argument !~ /\A(?:[A-Za-z_][A-Za-z0-9_:]*|__static_module__|__threads_module__)\z/;
+          if $argument !~ /\A(?:[A-Za-z_][A-Za-z0-9_:]*|__static_module__|__threads_module__|\d+\.\d+(?:\.\d+)*)\z/;
         $remaining //= '';
         $remaining =~ s/\A\s*//;
         return 1
           if length $remaining
-          && $remaining !~ /\A(?:;|\}|if\b|unless\b|or\b|and\b|\|\||&&)/;
+          && $remaining !~ /\A(?:;|\}|if\b|unless\b|or\b|and\b|xor\b|for\b|foreach\b|while\b|until\b|\|\||&&)/;
     }
     return 0;
 }
@@ -137,13 +137,20 @@ sub _source_token_is_dynamic_module {
     my $next = $token->snext_sibling;
     return 1
       if $next
-      && $next->content !~ /\A(?:,|=>|;|\)|\}|if|unless|or|and|\|\||&&)\z/;
+      && $next->content !~ /\A(?:,|=>|;|\)|\}|if|unless|or|and|xor|for|foreach|while|until|\|\||&&)\z/;
     return 1 if $token->isa('PPI::Token::Symbol');
     if ( $token->isa('PPI::Token::Quote::Double')
         || $token->isa('PPI::Token::Quote::Interpolate') ) {
         return $token->content =~ /(?<!\\)(?:\$[A-Za-z_^$]|\$\x7b|\@[A-Za-z_]|\@\x7b)/ ? 1 : 0;
     }
-    return 0 if $token->isa('PPI::Token::QuoteLike::Words');
+    if ( $token->isa('PPI::Token::QuoteLike::Words') ) {
+        return 1
+          if $token->content =~ /\Aqw\s*(?:[({\[<]\s*threads(?:\.pm)?(?=\s|[)}\]>])|\/threads(?:\.pm)?(?=\s|\/))/;
+        return 0;
+    }
+    return 0
+      if $token->isa('PPI::Token::Number')
+      && $token->content =~ /\A\d+\.\d+(?:\.\d+)*\z/;
     return 1 if $token->isa('PPI::Token::Quote') && $token->content =~ /\A(?:qx|qr)\b/;
     if ( $token->isa('PPI::Statement::Expression') ) {
         my @children = $token->schildren;
@@ -179,6 +186,7 @@ sub _source_has_conditional_threads_load {
             my $depth = 0;
             my $outer_end;
             my $separator;
+            my $separator_length = 0;
             for ( my $index = $after_if; $index < length $code; $index++ ) {
                 my $character = substr( $code, $index, 1 );
                 if ( $character eq '(' || $character eq '[' || $character eq '{' ) {
@@ -193,13 +201,33 @@ sub _source_has_conditional_threads_load {
                     }
                     next;
                 }
-                if ( $character eq ',' && $depth == 1 ) {
+                my $two_chars = substr( $code, $index, 2 );
+                if ( $depth == 1 && !$separator && $two_chars eq '=>' ) {
                     $separator = $index;
-                    last;
+                    $separator_length = 2;
+                    next;
+                }
+                if ( $character eq ',' && $depth == 1 && !$separator ) {
+                    $separator = $index;
+                    $separator_length = 1;
+                }
+            }
+            if ( defined $outer_end ) {
+                my $outside = $outer_end + 1;
+                $outside++ while $outside < length($code)
+                  && substr( $code, $outside, 1 ) =~ /\s/;
+                my $outside_two = substr( $code, $outside, 2 );
+                my $outside_separator_length = $outside_two eq '=>' ? 2
+                  : substr( $code, $outside, 1 ) eq ',' ? 1 : 0;
+                if ($outside_separator_length) {
+                    my $module_start = $outside + $outside_separator_length;
+                    return 1
+                      if _source_conditional_module_is_dynamic( substr( $code, $module_start ) );
+                    next;
                 }
             }
             if ( defined $separator ) {
-                my $module_start = $separator + 1;
+                my $module_start = $separator + $separator_length;
                 my $module_end = length $code;
                 my $module_depth = 1;
                 for ( my $index = $module_start; $index < length $code; $index++ ) {
@@ -271,7 +299,7 @@ sub _source_conditional_module_is_dynamic {
     $tail =~ s/\A\s*// if defined $tail;
     return 1 if !defined $argument
       || $argument =~ /\A(?:__dynamic_module__|do|eval|qx|qr|\$|\@)/
-      || $argument !~ /\A(?:[A-Za-z_][A-Za-z0-9_:]*|__static_module__|__threads_module__)\z/
+            || $argument !~ /\A(?:[A-Za-z_][A-Za-z0-9_:]*|__static_module__|__threads_module__|\d+\.\d+(?:\.\d+)*)\z/
       || ( defined $tail && length $tail && $tail !~ /\A(?:,|=>|;|\))/ );
     return 0;
 }
@@ -350,7 +378,10 @@ sub _source_code_fallback {
             ' ';
         }
         elsif ( $quoted =~ /\A(?:"|')threads(?:\.pm)?(?:"|')\z/
-            || $quoted =~ /\A(?:qq|qw|q)\s*[({\[<]\s*threads(?:\.pm)?\s*[)}\]>]\z/ ) {
+            || $quoted =~ /\A(?:qq|qw|q)\s*[({\[<]\s*threads(?:\.pm)?\s*[)}\]>]\z/
+            || $quoted =~ /\A(?:qq|qw|q)\/threads(?:\.pm)?\/\z/
+            || $quoted =~ /\Aqw\s*[({\[<]\s*threads(?:\.pm)?(?:\s|[)}\]>])/
+            || $quoted =~ /\Aqw\/threads(?:\.pm)?(?:\s|\/)/ ) {
             '__threads_module__';
         }
         elsif ( $quoted =~ /\A"/ || $quoted =~ /\Aqq\b/ ) {
@@ -366,6 +397,39 @@ sub _source_code_fallback {
         }
     }gsex;
     return $code;
+}
+
+# _quote_like_bounds($source, $start)
+# Purpose: find the closing delimiter and content range for a Perl quote-like
+# operator so punctuation inside its literal does not change interpolation
+# nesting. Input: a source string and the index of a possible q/qq/qw/qx/qr
+# operator. Output: closing-delimiter index, content-start index and operator
+# name, or an empty list when no closed operator begins there.
+sub _quote_like_bounds {
+    my ( $source, $start ) = @_;
+    my $tail = substr( $source, $start );
+    return if $tail !~ /\A(qq|qw|qx|qr|q)\s*([^\w\s])/;
+    my ( $operator, $opening ) = ( $1, $2 );
+    my $content_start = $start + length($&);
+    my %paired = ( '(' => ')', '[' => ']', '{' => '}', '<' => '>' );
+    my $closing = $paired{$opening} // $opening;
+    my $depth = 1;
+    for ( my $index = $content_start; $index < length($source); $index++ ) {
+        my $character = substr( $source, $index, 1 );
+        if ( $character eq '\\' ) {
+            $index++;
+            next;
+        }
+        if ( $opening ne $closing && $character eq $opening ) {
+            $depth++;
+            next;
+        }
+        if ( $character eq $closing ) {
+            $depth--;
+            return ( $index, $content_start, $operator ) if !$depth;
+        }
+    }
+    return;
 }
 
 # _interpolated_source($quoted)
@@ -405,6 +469,23 @@ sub _interpolated_source {
             }
             if ( $character eq '\\' ) {
                 $index++;
+                next;
+            }
+            my $previous = $index ? substr( $quoted, $index - 1, 1 ) : '';
+            if ( $previous !~ /[A-Za-z0-9_:]/ ) {
+                my ( $quote_end, $content_start, $operator ) = _quote_like_bounds( $quoted, $index );
+                if ( defined $quote_end ) {
+                    if ( $operator eq 'qq' ) {
+                        my $nested = substr( $quoted, $content_start, $quote_end - $content_start );
+                        $interpolated .= ' ' . _interpolated_source($nested);
+                    }
+                    $index = $quote_end;
+                    next;
+                }
+            }
+            if ( $character eq "'" && $index > 0 && $index + 1 < length($quoted)
+                && substr( $quoted, $index - 1, 1 ) =~ /[A-Za-z0-9_]/
+                && substr( $quoted, $index + 1, 1 ) =~ /[A-Za-z0-9_]/ ) {
                 next;
             }
             if ( $character eq "'" || $character eq '"' || $character eq '`' ) {
@@ -501,6 +582,12 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin recognises threads in a parenthesised q require' );
     ok( _source_has_threads_load( 'require(qq{threads.pm});', 0 ),
         'fallback source pin recognises threads in a parenthesised qq require' );
+    ok( _source_has_threads_load( 'require q/threads.pm/;', 0 ),
+        'fallback source pin recognises threads in a slash-delimited q require' );
+    ok( _source_has_threads_load( 'require qq/threads.pm/;', 0 ),
+        'fallback source pin recognises threads in a slash-delimited qq require' );
+    ok( _source_has_threads_load( 'require qw/threads.pm/;', 0 ),
+        'fallback source pin recognises threads in a slash-delimited qw require' );
     ok( _source_has_threads_load( 'require q{thr} . q{eads.pm};', 0 ),
         'fallback source pin rejects a concatenated require module' );
     ok( _source_has_threads_load( 'require(q{thr}.q{eads.pm});', 0 ),
@@ -521,6 +608,12 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin permits a static require before a block end' );
     ok( !_source_has_threads_load( q{require qq{JSON::XS};}, 0 ),
         'fallback source pin permits a static qq module path' );
+    ok( !_source_has_threads_load( 'require 5.038;', 0 ),
+        'fallback source pin permits a static Perl version requirement' );
+    for my $modifier (qw(for foreach while until xor)) {
+        ok( !_source_has_threads_load( "require JSON::XS $modifier 1;", 0 ),
+            "fallback source pin permits a static require with $modifier modifier" );
+    }
     ok( _source_has_threads_load( 'use if $enabled, $module;', 0 ),
         'fallback source pin rejects a dynamic conditional module load' );
     ok( !_source_has_threads_load( 'use if $enabled, (qw(JSON::XS));', 0 ),
@@ -539,6 +632,12 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin permits a static module in a parenthesised conditional list' );
     ok( !_source_has_threads_load( q{use if 1, 'feature' => 'say';}, 0 ),
         'fallback source pin permits a static conditional import with a fat comma' );
+    ok( _source_has_threads_load( q{use if (1 => 'threads');}, 0 ),
+        'fallback source pin recognises a parenthesised fat-comma threads target' );
+    ok( _source_has_threads_load( q{use if (1, 2), 'threads';}, 0 ),
+        'fallback source pin finds module after comma in parenthesised condition' );
+    ok( _source_has_threads_load( q{use if 1, qw(threads stringify);}, 0 ),
+        'fallback source pin finds threads at the start of conditional qw imports' );
     ok( _source_has_threads_load( 'require qw<threads.pm>;', 0 ),
         'fallback source pin recognises threads in angle-delimited qw require' );
     ok( _source_has_threads_load( 'my $x = "@{[require threads]}";', 0 ),
@@ -598,6 +697,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin ignores fork text in static qq content' );
     ok( _source_has_direct_fork( 'my $x = "@{[do { fork() }]}";', 0 ),
         'fallback source pin finds fork inside interpolation with nested braces' );
+    ok( _source_has_direct_fork( "my \$x = \"\@{[do { q{'}; fork() }]}\";", 0 ),
+        'fallback source pin finds fork after a quote inside q interpolation' );
+    ok( _source_has_direct_fork( "my \$x = \"\@{[Package'Name::function(); fork()]}\";", 0 ),
+        'fallback source pin finds fork after a package separator apostrophe' );
     ok( _source_has_direct_fork( "my \$x = 1; # don't\nfork;", 0 ),
         'fallback source pin does not let comment apostrophes hide fork' );
     ok( _source_has_threads_load( "my \$x = 1; # don't\nrequire threads;", 0 ),
@@ -616,7 +719,7 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin ignores fork examples in POD' );
     SKIP: {
         my $ppi_available = eval { require PPI; 1 };
-        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 65
+        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 79
           if !$ppi_available;
         ok( _source_has_threads_load( 'if (1) { require threads; }', 1 ),
             'PPI source pin recognises an inline threads require' );
@@ -644,6 +747,12 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin recognises threads in a parenthesised q require' );
         ok( _source_has_threads_load( 'require(qq{threads.pm});', 1 ),
             'PPI source pin recognises threads in a parenthesised qq require' );
+        ok( _source_has_threads_load( 'require q/threads.pm/;', 1 ),
+            'PPI source pin recognises threads in a slash-delimited q require' );
+        ok( _source_has_threads_load( 'require qq/threads.pm/;', 1 ),
+            'PPI source pin recognises threads in a slash-delimited qq require' );
+        ok( _source_has_threads_load( 'require qw/threads.pm/;', 1 ),
+            'PPI source pin recognises threads in a slash-delimited qw require' );
         ok( _source_has_threads_load( 'require q{thr} . q{eads.pm};', 1 ),
             'PPI source pin rejects a concatenated require module' );
         ok( _source_has_threads_load( 'require(q{thr}.q{eads.pm});', 1 ),
@@ -664,6 +773,12 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin permits a static require before a block end' );
         ok( !_source_has_threads_load( q{require qq{JSON::XS};}, 1 ),
             'PPI source pin permits a static qq module path' );
+        ok( !_source_has_threads_load( 'require 5.038;', 1 ),
+            'PPI source pin permits a static Perl version requirement' );
+        for my $modifier (qw(for foreach while until xor)) {
+            ok( !_source_has_threads_load( "require JSON::XS $modifier 1;", 1 ),
+                "PPI source pin permits a static require with $modifier modifier" );
+        }
         ok( _source_has_threads_load( 'use if $enabled, $module;', 1 ),
             'PPI source pin rejects a dynamic conditional module load' );
         ok( _source_has_threads_load( 'use if $enabled, module_name();', 1 ),
@@ -680,6 +795,12 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin permits a static module in a parenthesised conditional list' );
         ok( !_source_has_threads_load( q{use if 1, 'feature' => 'say';}, 1 ),
             'PPI source pin permits a static conditional import with a fat comma' );
+        ok( _source_has_threads_load( q{use if (1 => 'threads');}, 1 ),
+            'PPI source pin recognises a parenthesised fat-comma threads target' );
+        ok( _source_has_threads_load( q{use if (1, 2), 'threads';}, 1 ),
+            'PPI source pin finds module after comma in parenthesised condition' );
+        ok( _source_has_threads_load( q{use if 1, qw(threads stringify);}, 1 ),
+            'PPI source pin finds threads at the start of conditional qw imports' );
         ok( _source_has_threads_load( 'require qw<threads.pm>;', 1 ),
             'PPI source pin recognises threads in angle-delimited qw require' );
         ok( _source_has_threads_load( 'my $x = "@{[require threads]}";', 1 ),
@@ -732,6 +853,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin ignores fork text in static qq content' );
         ok( _source_has_direct_fork( 'my $x = "@{[do { fork() }]}";', 1 ),
             'PPI source pin finds fork inside interpolation with nested braces' );
+        ok( _source_has_direct_fork( "my \$x = \"\@{[do { q{'}; fork() }]}\";", 1 ),
+            'PPI source pin finds fork after a quote inside q interpolation' );
+        ok( _source_has_direct_fork( "my \$x = \"\@{[Package'Name::function(); fork()]}\";", 1 ),
+            'PPI source pin finds fork after a package separator apostrophe' );
         ok( _source_has_direct_fork( "my \$x = 1; # don't\nfork;", 1 ),
             'PPI source pin does not let comment apostrophes hide fork' );
         ok( _source_has_threads_load( "my \$x = 1; # don't\nrequire threads;", 1 ),
