@@ -103,7 +103,12 @@ my $edit = $app->handle(
     remote_addr => '127.0.0.1',
 );
 is( $edit->[0], 200, 'editor route remains available as the route control' );
-unlike( $edit->[2] // '', qr/\Q$print_block\E/i, 'editor route does not receive the rendered-page print block' );
+my $editor_html = $edit->[2] // '';
+unlike( $editor_html, qr/\Q$print_block\E/i, 'editor route does not receive the rendered-page print block' );
+unlike( $editor_html, qr/\@page\s*\{[^}]*\bsize\s*:\s*letter\b/i, 'editor route does not receive rendered-page Letter sizing' );
+unlike( $editor_html, qr/\.dd-top-chrome\s*\{\s*display\s*:\s*none\s*!important/i, 'editor route does not receive the rendered-page chrome hide rule' );
+unlike( $editor_html, qr/\.dashboard-nav-items\s*\{\s*display\s*:\s*none\s*!important/i, 'editor route does not receive the rendered-page navigation hide rule' );
+unlike( $editor_html, qr/#bridge-disconnected\s*\{\s*display\s*:\s*none\s*!important/i, 'editor route does not receive the rendered-page connection notice hide rule' );
 
 chdir $original_cwd or die "Unable to return to $original_cwd: $!";
 done_testing();
@@ -158,6 +163,7 @@ The test fails if the print block is absent, if product navigation or its
 connection warning remain visible, if it hides generic C<header> or C<nav>
 elements, if it resets a user-authored nested C<main> shadow, if it applies a
 universal shadow reset, if it clips long content, or if the editor route
-receives the rendered-page print block.
+receives the rendered-page print block, Letter page sizing, or any of its
+product-specific chrome, navigation, and connection-notice hide rules.
 
 =cut
