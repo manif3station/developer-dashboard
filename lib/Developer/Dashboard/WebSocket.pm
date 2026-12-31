@@ -1636,9 +1636,15 @@ sub _consume_frames {
             if (   ( $opcode == 0 && !defined $client->{frag_opcode} )
                 || ( $opcode != 0 && defined $client->{frag_opcode} ) )
             {
-                _queue_frame( $client, 8, pack( 'n', 1002 ) );
+                # Issue 752: keep the protocol close behind pending
+                # output until it drains or the shared bound passes.
+                # The draining phase stops reads and routing at once,
+                # while avoiding an abnormal 1006 drop on EAGAIN.
+                _begin_draining_close(
+                    $state, $client, 1002, '',
+                    $cfg->{liveness_seconds}, Time::HiRes::time()
+                );
                 _flush_client( $state, $client );
-                _drop_client( $cfg, $state, $client );
                 return;
             }
             if ( $opcode != 0 ) {

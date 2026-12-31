@@ -2,8 +2,11 @@ use strict;
 use warnings;
 
 use Config ();
+use Errno ();
+use Fcntl ();
 use File::Spec;
 use FindBin qw($Bin);
+use Socket ();
 use Test::More;
 
 BEGIN {
@@ -14,7 +17,7 @@ BEGIN {
 
 use lib File::Spec->catdir( $Bin, 'lib' );
 use Local::WebSocketProbe;
-use JSON::PP ();
+use JSON::XS ();
 
 # Issue 752: fragmentation state in _consume_frames. An opcode-0
 # continuation with no message in progress, and a new data frame
@@ -45,7 +48,7 @@ use JSON::PP ();
 # 547/744/729/595/549.
 
 my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
-my $JSON   = JSON::PP->new->allow_nonref;
+my $JSON   = JSON::XS->new->allow_nonref;
 
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
@@ -341,6 +344,79 @@ for my $case (
     close $bad;
 }
 
+{
+    # Fill a Unix socket's send queue, then send an orphan
+    # continuation through the production frame consumer. The
+    # 1002 must stay queued in the bounded drain state until the
+    # peer reads again; dropping immediately turns it into 1006.
+    my $af = eval { Socket::AF_UNIX() };
+    my $stream = eval { Socket::SOCK_STREAM() };
+    my $proto = eval { Socket::PF_UNSPEC() };
+    my ( $server_sock, $peer_sock );
+    SKIP: {
+        if ( !defined($af) || !defined($stream) || !defined($proto)
+            || !socketpair( $server_sock, $peer_sock, $af, $stream, $proto ) )
+        {
+            skip 'socketpair unavailable for the local backpressure pin', 3;
+        }
+        else {
+            my $fd = fileno($server_sock);
+            my $buffer_bytes = pack( 'i', 4096 );
+            my $buffer_ok = setsockopt( $server_sock, Socket::SOL_SOCKET(), Socket::SO_SNDBUF(), $buffer_bytes );
+            my $flags = fcntl( $server_sock, Fcntl::F_GETFL(), 0 );
+            my $nonblocking = defined($flags)
+              && fcntl( $server_sock, Fcntl::F_SETFL(), $flags | Fcntl::O_NONBLOCK() );
+            if ( !$buffer_ok || !$nonblocking ) {
+                close $server_sock;
+                close $peer_sock;
+                skip 'could not configure nonblocking socket backpressure', 3;
+            }
+            else {
+                my $filler = 'x' x 4096;
+                my $filled = 0;
+                my $would_block = 0;
+                while ( $filled < 16 * 1024 * 1024 ) {
+                    my $written = syswrite( $server_sock, $filler );
+                    if ( !defined $written ) {
+                        my $errno = 0 + $!;
+                        $would_block = $errno == Errno::EAGAIN() || $errno == Errno::EWOULDBLOCK();
+                        last;
+                    }
+                    last if !$written;
+                    $filled += $written;
+                }
+                ok( $would_block, 'premise: server socket send queue is full' );
+
+                my $mask = "\x01\x02\x03\x04";
+                my $wire = pack( 'CC', 0x80, 0x81 ) . $mask . chr( ord('x') ^ ord(substr( $mask, 0, 1 ) ) );
+                my $client = {
+                    fd => $fd, sock => $server_sock, in => $wire, out => '', subs => {},
+                    frag_opcode => undef, frag_data => '',
+                };
+                my $cfg = { liveness_seconds => 2 };
+                my $state = {
+                    clients => { $fd => $client }, producers => {}, dying => [], cfg => $cfg,
+                };
+                Developer::Dashboard::WebSocket::_consume_frames( $cfg, $state, $client, {}, {}, undef );
+                ok( $state->{clients}{$fd} && ( $client->{phase} // '' ) eq 'draining',
+                    'premise: protocol error remains in the bounded draining-close state under backpressure' );
+
+                fcntl( $peer_sock, Fcntl::F_SETFL(), Fcntl::O_NONBLOCK() );
+                while (1) {
+                    my $read = sysread( $peer_sock, my $chunk, 65536 );
+                    last if !defined($read) || !$read;
+                }
+                Developer::Dashboard::WebSocket::_flush_pending($state);
+                my $close_wire = '';
+                my $read = sysread( $peer_sock, $close_wire, 16 );
+                is( defined($read) ? $close_wire : '', pack( 'CCn', 0x88, 2, 1002 ),
+                    '1002 close reaches the peer after it drains the blocked backlog' );
+                close $peer_sock;
+            }
+        }
+    }
+}
+
 # ---- Non-minimal length (Ryan ruling, in 752) -------------------
 sub raw_frame {
     my ( $sock, $opcode, $form, $payload ) = @_;
@@ -431,16 +507,18 @@ t/1275-issue752-orphan-continuation.t - issue 752 fragmentation-state protocol e
 Prove on the wire that an opcode-0 continuation with no message in
 progress, and a new data frame while a fragmented message is
 incomplete, close 1002 with nothing routed, while valid fragmented
-text and binary, interleaved control frames and every standing
-bound keep their behaviour.
+text and binary, interleaved control frames, backpressured close
+draining, and every standing bound keep their behaviour.
 
 =head1 WHY IT EXISTS
 
 The 549 round found the orphan continuation routed as ordinary text
 (or closed 1007), and a new data frame silently discarding a
 partial message. RFC 6455 section 5.4 makes both protocol errors.
-No safety difference was found; this is conformance and fail-closed
-hygiene, pinned so the state machine cannot drift back.
+The 1002 must remain queued until pending output drains or the
+shared close bound passes. No safety difference was found; this is
+conformance and fail-closed hygiene, pinned so the state machine
+cannot drift back.
 
 =head1 WHEN TO USE
 
@@ -459,8 +537,9 @@ Local::WebSocketProbe for the fixture home, handshake and raw frames.
 =head1 EXAMPLES
 
 A masked FIN opcode-0 frame carrying a subscription expects a 1002
-close and no envelope; the same subscription fragmented lawfully,
-with a multi-byte character split across the boundary, expects
-exactly one refusal envelope whole.
+close and no envelope, including when the socket send queue is full;
+the same subscription fragmented lawfully, with a multi-byte
+character split across the boundary, expects exactly one refusal
+envelope whole.
 
 =cut
