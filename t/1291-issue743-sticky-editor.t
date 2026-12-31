@@ -100,6 +100,12 @@ my $initial_measure = index( $script // '', 'ddUpdateEditorTopbarHeight();' );
 my $observer_setup  = index( $script // '', 'new ResizeObserver(ddUpdateEditorTopbarHeight)' );
 ok( $initial_measure >= 0 && $observer_setup > $initial_measure,
     'the offset is measured synchronously before resize observation begins' );
+like( $script // '', qr/if\s*\(\s*!ddEditorTopbar\s*\)\s*\{\s*return\s*;\s*\}/,
+    'a missing toolbar leaves the editor script running with its CSS fallback' );
+like( $script // '', qr/if\s*\(\s*!Number\.isFinite\(height\)\s*\|\|\s*height\s*<=\s*0\s*\)\s*\{\s*return\s*;\s*\}/,
+    'an invalid measurement does not abort editor initialization' );
+like( $script // '', qr/if\s*\(\s*ddEditorTopbar\s*&&\s*typeof\s+ResizeObserver\s*===\s*['"]function['"]\s*\)\s*\{[^}]*new\s+ResizeObserver/s,
+    'resize observation starts only when the toolbar and browser API are available' );
 
 done_testing();
 

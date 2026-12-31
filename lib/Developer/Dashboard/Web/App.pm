@@ -5708,21 +5708,23 @@ if (ddSaveButton) {
   });
 }
 const ddEditorTopbar = document.querySelector('.editor-topbar');
-if (!ddEditorTopbar) {
-  throw new Error('Editor top bar was not found for sticky offset measurement.');
-}
 // Measure the rendered toolbar and publish its height for rail and focus offsets.
 // Inputs: none; reads the editor top bar. Output: none; updates the root CSS variable.
 function ddUpdateEditorTopbarHeight() {
+  if (!ddEditorTopbar) {
+    return;
+  }
   const height = ddEditorTopbar.getBoundingClientRect().height;
   if (!Number.isFinite(height) || height <= 0) {
-    throw new Error('Editor top bar has no measurable rendered height.');
+    return;
   }
   document.documentElement.style.setProperty('--editor-topbar-height', height + 'px');
 }
 ddUpdateEditorTopbarHeight();
-const ddEditorTopbarResizeObserver = new ResizeObserver(ddUpdateEditorTopbarHeight);
-ddEditorTopbarResizeObserver.observe(ddEditorTopbar);
+if (ddEditorTopbar && typeof ResizeObserver === 'function') {
+  const ddEditorTopbarResizeObserver = new ResizeObserver(ddUpdateEditorTopbarHeight);
+  ddEditorTopbarResizeObserver.observe(ddEditorTopbar);
+}
 window.addEventListener('resize', function() {
   Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block')).forEach(function(block) {
     const editor = block.querySelector('.instruction-block-editor');
