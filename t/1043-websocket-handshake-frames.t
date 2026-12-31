@@ -57,6 +57,7 @@ sub _source_has_threads_load {
                 next if $directive ne 'use' && $directive ne 'require';
                 my $argument = $word->snext_sibling;
                 next if !$argument;
+                next if $directive eq 'require' && $argument->content eq '=>';
                 return 1
                   if $argument->isa('PPI::Token::Word')
                   && $argument->content eq 'threads';
@@ -109,15 +110,19 @@ sub _source_has_dynamic_require {
     while ( $code =~ /\brequire\b/g ) {
         my $tail = substr( $code, pos($code) );
         $tail =~ s/\A\s*//;
+        my $before = substr( $code, 0, pos($code) - length('require') );
+        $before =~ s/\s+\z//;
+        next if $tail =~ /\A=>/;
+        next if $before =~ /\$\w+(?:->)?\{\z/ && $tail =~ /\A\}/;
         my ( $argument, $remaining ) = $tail =~ /\A\(\s*([^()]*)\)(.*)\z/s;
         if ( !defined $argument ) {
             ( $argument, $remaining ) = $tail =~ /\A([^\s;()}]+)(.*)\z/s;
         }
         return 1 if !defined $argument;
         $argument =~ s/\A\s+|\s+\z//g;
-        return 1 if $argument =~ /\A(?:__dynamic_module__|do|eval|qx|qr|\$|\@)/;
+        return 1 if $argument =~ /\A(?:__dynamic_module__|(?:do|eval|qx|qr)\b|\$|\@)/;
         return 1
-          if $argument !~ /\A(?:[A-Za-z_][A-Za-z0-9_:]*|__static_module__|__threads_module__|\d+\.\d+(?:\.\d+)*)\z/;
+          if $argument !~ /\A(?:[A-Za-z_][A-Za-z0-9_:]*|__static_module__|__threads_module__|v?\d+\.\d+(?:\.\d+)*)\z/;
         $remaining //= '';
         $remaining =~ s/\A\s*//;
         return 1
@@ -150,7 +155,7 @@ sub _source_token_is_dynamic_module {
     }
     return 0
       if $token->isa('PPI::Token::Number')
-      && $token->content =~ /\A\d+\.\d+(?:\.\d+)*\z/;
+      && $token->content =~ /\Av?\d+\.\d+(?:\.\d+)*\z/;
     return 1 if $token->isa('PPI::Token::Quote') && $token->content =~ /\A(?:qx|qr)\b/;
     if ( $token->isa('PPI::Statement::Expression') ) {
         my @children = $token->schildren;
@@ -298,8 +303,8 @@ sub _source_conditional_module_is_dynamic {
     }
     $tail =~ s/\A\s*// if defined $tail;
     return 1 if !defined $argument
-      || $argument =~ /\A(?:__dynamic_module__|do|eval|qx|qr|\$|\@)/
-            || $argument !~ /\A(?:[A-Za-z_][A-Za-z0-9_:]*|__static_module__|__threads_module__|\d+\.\d+(?:\.\d+)*)\z/
+      || $argument =~ /\A(?:__dynamic_module__|(?:do|eval|qx|qr)\b|\$|\@)/
+      || $argument !~ /\A(?:[A-Za-z_][A-Za-z0-9_:]*|__static_module__|__threads_module__|v?\d+\.\d+(?:\.\d+)*)\z/
       || ( defined $tail && length $tail && $tail !~ /\A(?:,|=>|;|\))/ );
     return 0;
 }
@@ -610,6 +615,16 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin permits a static qq module path' );
     ok( !_source_has_threads_load( 'require 5.038;', 0 ),
         'fallback source pin permits a static Perl version requirement' );
+    ok( !_source_has_threads_load( 'require 5.010;', 0 ),
+        'fallback source pin permits a common static Perl version requirement' );
+    ok( !_source_has_threads_load( 'require v5.10.0;', 0 ),
+        'fallback source pin permits a dotted Perl v-string requirement' );
+    ok( !_source_has_threads_load( 'require domain;', 0 ),
+        'fallback source pin permits a static module beginning with do' );
+    ok( !_source_has_threads_load( q{my %h = (require => 1);}, 0 ),
+        'fallback source pin ignores require used as an autoquoted hash key' );
+    ok( !_source_has_threads_load( q{$h{require};}, 0 ),
+        'fallback source pin ignores require used as a bareword hash subscript' );
     for my $modifier (qw(for foreach while until xor)) {
         ok( !_source_has_threads_load( "require JSON::XS $modifier 1;", 0 ),
             "fallback source pin permits a static require with $modifier modifier" );
@@ -719,7 +734,7 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin ignores fork examples in POD' );
     SKIP: {
         my $ppi_available = eval { require PPI; 1 };
-        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 79
+        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 84
           if !$ppi_available;
         ok( _source_has_threads_load( 'if (1) { require threads; }', 1 ),
             'PPI source pin recognises an inline threads require' );
@@ -775,6 +790,16 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin permits a static qq module path' );
         ok( !_source_has_threads_load( 'require 5.038;', 1 ),
             'PPI source pin permits a static Perl version requirement' );
+        ok( !_source_has_threads_load( 'require 5.010;', 1 ),
+            'PPI source pin permits a common static Perl version requirement' );
+        ok( !_source_has_threads_load( 'require v5.10.0;', 1 ),
+            'PPI source pin permits a dotted Perl v-string requirement' );
+        ok( !_source_has_threads_load( 'require domain;', 1 ),
+            'PPI source pin permits a static module beginning with do' );
+        ok( !_source_has_threads_load( q{my %h = (require => 1);}, 1 ),
+            'PPI source pin ignores require used as an autoquoted hash key' );
+        ok( !_source_has_threads_load( q{$h{require};}, 1 ),
+            'PPI source pin ignores require used as a bareword hash subscript' );
         for my $modifier (qw(for foreach while until xor)) {
             ok( !_source_has_threads_load( "require JSON::XS $modifier 1;", 1 ),
                 "PPI source pin permits a static require with $modifier modifier" );
