@@ -28,10 +28,18 @@ my $repo_root = abs_path( File::Spec->catdir( $Bin, '..' ) );
 my $bin       = File::Spec->catfile( $repo_root, 'bin', 'd2' );
 my $home      = tempdir( CLEANUP => 1 );
 my $state     = tempdir( CLEANUP => 1 );
+my $inherited_runtime = tempdir( CLEANUP => 1 );
 local $ENV{HOME}                           = $home;
 local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $state;
+local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = $inherited_runtime;
 delete $ENV{DEVELOPER_DASHBOARD_MAIN_GATE};
 chdir $home or die "Unable to chdir to $home: $!";
+
+my $inherited_command = write_runnable(
+    File::Spec->catfile( $inherited_runtime, 'cli', 'inherited-only' ),
+    q{print "inherited-runtime-marker\n";},
+);
+delete $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
 
 my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
 my $manager  = Developer::Dashboard::SkillManager->new( paths => $paths );
@@ -39,6 +47,15 @@ my $dispatch = Developer::Dashboard::SkillDispatcher->new( paths => $paths );
 my $skill    = $paths->skill_root('zero-skill');
 my $nested   = $paths->skill_root('foo');
 my $cli_root = ( $paths->cli_roots )[-1];
+is( $cli_root, File::Spec->catdir( $home, '.developer-dashboard', 'cli' ),
+    'test fixture selects the temporary-home CLI root, not an inherited runtime layer' );
+
+my ( $inherited_which_stdout, $inherited_which_stderr, $inherited_which_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, 'which', 'inherited-only' );
+};
+isnt( $inherited_which_exit >> 8, 0, 'child d2 process does not discover commands from an inherited runtime layer' );
+unlike( $inherited_which_stdout . $inherited_which_stderr, qr/\Q$inherited_command\E|inherited-runtime-marker/,
+    'child d2 process cannot resolve the inherited runtime command' );
 
 # write_runnable($path, $body)
 # Creates one executable Perl fixture at the requested path, making its parent
