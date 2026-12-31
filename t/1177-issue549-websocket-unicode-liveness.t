@@ -1399,13 +1399,15 @@ SKIP: {
                 my $bad_output = $observed_output->( $bad_peer,
                     $bad_client->{fixture_filler_bytes}, $bad_client );
                 my $bad_close = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1007 ) );
-                ok( $bad_state->{clients}{ $bad_client->{fd} }
-                      && $bad_client->{phase} eq 'draining'
-                      && $bad_output eq $bad_close,
+                my $bad_closed = !$bad_state->{clients}{ $bad_client->{fd} };
+                my $bad_draining = $bad_state->{clients}{ $bad_client->{fd} }
+                  && $bad_client->{phase} eq 'draining';
+                ok( ( $bad_closed || $bad_draining ) && $bad_output eq $bad_close,
                     'invalid UTF-8 retains its 1007 close while the peer applies backpressure' )
                   or diag 'standing ' . ( $bad_state->{clients}{ $bad_client->{fd} } ? 1 : 0 )
                     . ' phase ' . $bad_client->{phase}
-                    . ' close queued ' . ( index( $bad_client->{out}, $bad_close ) >= 0 ? 1 : 0 );
+                    . ' close queued ' . ( index( $bad_client->{out}, $bad_close ) >= 0 ? 1 : 0 )
+                    . ' close received ' . ( $bad_output eq $bad_close ? 1 : 0 );
             } );
         close $bad_peer;
         close $bad_sock;

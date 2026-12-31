@@ -9,6 +9,7 @@ on:
       - 'lib/Developer/Dashboard/WebSocket.pm'
       - 'lib/Developer/Dashboard/Guide/WebSocket.pod'
       - 'share/public/js/websocket.js'
+      - 't/1049-websocket-resource-bounds.t'
       - 't/1069-websocket-js-liveness.t'
       - 't/1177-issue549-websocket-unicode-liveness.t'
       - 't/lib/Local/ws-549-driver.js'
@@ -125,13 +126,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install GNU timeout on macOS
-        if: runner.os == 'macOS' && (github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue549') || (!contains(github.head_ref, 'issue549') && !contains(github.head_ref, 'issue618')))
+        if: runner.os == 'macOS' && (github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue549') || contains(github.head_ref, 'issue-549') || (!contains(github.head_ref, 'issue549') && !contains(github.head_ref, 'issue-549') && !contains(github.head_ref, 'issue618') && !contains(github.head_ref, 'issue-618')))
         run: |
           brew install coreutils
           echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
 
       - name: Require Unix liveness driver tools
-        if: runner.os != 'Windows' && (github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue549') || (!contains(github.head_ref, 'issue549') && !contains(github.head_ref, 'issue618')))
+        if: runner.os != 'Windows' && (github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue549') || contains(github.head_ref, 'issue-549') || (!contains(github.head_ref, 'issue549') && !contains(github.head_ref, 'issue-549') && !contains(github.head_ref, 'issue618') && !contains(github.head_ref, 'issue-618')))
         run: |
           command -v node >/dev/null 2>&1 || {
             echo 'Node is required for the Issue 549 liveness driver.' >&2
@@ -143,11 +144,11 @@ jobs:
           }
 
       - name: Run Issue 549 liveness tests on Unix
-        if: runner.os != 'Windows' && (github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue549') || (!contains(github.head_ref, 'issue549') && !contains(github.head_ref, 'issue618')))
-        run: prove -j 10 -blv t/1069-websocket-js-liveness.t t/1177-issue549-websocket-unicode-liveness.t
+        if: runner.os != 'Windows' && (github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue549') || contains(github.head_ref, 'issue-549') || (!contains(github.head_ref, 'issue549') && !contains(github.head_ref, 'issue-549') && !contains(github.head_ref, 'issue618') && !contains(github.head_ref, 'issue-618')))
+        run: prove -j 10 -blv t/1049-websocket-resource-bounds.t t/1069-websocket-js-liveness.t t/1177-issue549-websocket-unicode-liveness.t
 
       - name: Run Issue 549 liveness tests on Windows
-        if: runner.os == 'Windows' && (github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue549') || (!contains(github.head_ref, 'issue549') && !contains(github.head_ref, 'issue618')))
+        if: runner.os == 'Windows' && (github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue549') || contains(github.head_ref, 'issue-549') || (!contains(github.head_ref, 'issue549') && !contains(github.head_ref, 'issue-549') && !contains(github.head_ref, 'issue618') && !contains(github.head_ref, 'issue-618')))
         shell: pwsh
         run: |
           $perlBin = Split-Path (Get-Command perl).Source -Parent
@@ -158,15 +159,15 @@ jobs:
           perl -MSocket -e 'print "$Socket::VERSION $INC{q{Socket.pm}}\n"; exit($Socket::VERSION < 2.041 ? 1 : 0)'
           if ($LASTEXITCODE -ne 0) { throw 'Windows focused tests require the installed Strawberry Socket 2.041 or newer' }
           $env:DD_REQUIRE_NODE = '1'
-          prove -j 10 -blv t/1069-websocket-js-liveness.t t/1177-issue549-websocket-unicode-liveness.t
+          prove -j 10 -blv t/1049-websocket-resource-bounds.t t/1069-websocket-js-liveness.t t/1177-issue549-websocket-unicode-liveness.t
           if ($LASTEXITCODE -ne 0) { throw 'Issue 549 focused tests failed on native Windows' }
 
       - name: Run Issue 618 stop-bounds test on Unix
-        if: runner.os != 'Windows' && (github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue618') || (!contains(github.head_ref, 'issue549') && !contains(github.head_ref, 'issue618')))
+        if: runner.os != 'Windows' && (github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue618') || contains(github.head_ref, 'issue-618') || (!contains(github.head_ref, 'issue549') && !contains(github.head_ref, 'issue-549') && !contains(github.head_ref, 'issue618') && !contains(github.head_ref, 'issue-618')))
         run: prove -b -l -j 10 t/1203-issue618-stop-bounds.t
 
       - name: Run Issue 618 stop-bounds test on Windows
-        if: runner.os == 'Windows' && (github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue618') || (!contains(github.head_ref, 'issue549') && !contains(github.head_ref, 'issue618')))
+        if: runner.os == 'Windows' && (github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue618') || contains(github.head_ref, 'issue-618') || (!contains(github.head_ref, 'issue549') && !contains(github.head_ref, 'issue-549') && !contains(github.head_ref, 'issue618') && !contains(github.head_ref, 'issue-618')))
         shell: pwsh
         run: |
           $perlBin = Split-Path (Get-Command perl).Source -Parent
