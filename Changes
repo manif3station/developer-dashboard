@@ -334,6 +334,17 @@ Unreleased
 
 6.59  2026-12-14
 
+  - Added visible 2px blue focus rings to the
+    instruction editor, multiline title editor
+    and single-line title field. The rings use
+    shadows so focus does not change layout.
+    Added a forced-colours CanvasText outline so
+    keyboard focus stays visible when box shadows
+    are suppressed. Hardened the regression test
+    against malformed selector lists, layout
+    changes, and outline suppression outside the
+    exact replacement rings.
+
   - Resolve bare Windows drive homes through the drive's current directory,
     and route runtime, configuration, skill, source, helper, static, and
     workspace paths through the central home-path registry helpers.

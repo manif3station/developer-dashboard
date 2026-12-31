@@ -378,6 +378,16 @@
 
 ## 6.59
 
+- Editor fields did not show a visible focus
+  indicator. Instruction and multiline title
+  editors now show a blue ring around their whole
+  editor block, and the single-line title field is
+  covered by the same ring when focused. The
+  regression pin rejects malformed selector lists,
+  checks layout changes across editor focus rules,
+  and flags outline suppression outside the exact
+  replacement rings. A system-colour outline keeps
+  focus visible in forced-colours mode.
 - A bare Windows home such as `D:` could be treated as the drive root by
   runtime and feature-specific joins. PathRegistry now resolves bare drives
   through their per-drive current directory and provides a shared child-path
