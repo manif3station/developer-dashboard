@@ -67,12 +67,9 @@ sub _source_has_threads_load {
                 my $token = $argument;
                 while ( $token = $token->snext_sibling ) {
                     last if $token->content eq ';';
-                    return 1
-                      if $token->isa('PPI::Token::Word')
-                      && $token->content eq 'threads';
-                    return 1
-                      if $token->isa('PPI::Token::Quote')
-                      && $token->content =~ /\A(['"])threads(?:\.pm)?\1\z/;
+                    next if $token->isa('PPI::Token::Comment')
+                      || $token->isa('PPI::Token::Pod');
+                    return 1 if $token->content =~ /\bthreads(?:\.pm)?\b/;
                 }
             }
             return 0;
@@ -81,7 +78,7 @@ sub _source_has_threads_load {
 
     my $code = _source_code_fallback($source);
     return $code =~ /\b(?:use|require)\s+(?:threads\b|__threads_module__\b)/
-      || $code =~ /\buse\s+if\b[^;]*\b__threads_module__\b/ ? 1 : 0;
+      || $code =~ /\buse\s+if\b[^;]*\b(?:threads|__threads_module__)\b/ ? 1 : 0;
 }
 
 # _source_has_direct_fork($source, $use_ppi)
@@ -111,15 +108,16 @@ sub _source_has_direct_fork {
                 next if $previous && $previous->content eq '->';
                 next if $previous && $previous->content eq 'sub';
                 my $next = $word->snext_sibling;
-                next if !$next;
-                return 1 if $next->content =~ /\A(?:\(|;|or\b|and\b|\|\||&&|if\b|unless\b)/;
+                next if $next && ( $next->content eq '=>' || $next->content eq ':' );
+                return 1;
             }
             return 0;
         }
     }
 
     my $code = _source_code_fallback($source);
-    return $code =~ /(?<![\w:\$>])(?:CORE::)?fork\b\s*(?=\(|;|or\b|and\b|\|\||&&|if\b|unless\b)/
+    $code =~ s/\bsub\s+(?:CORE::)?fork\b/ /g;
+    return $code =~ /(?<![\w:\$>])(?:CORE::)?fork\b(?!\s*(?:=>|:))\b/
       ? 1 : 0;
 }
 
@@ -131,6 +129,8 @@ sub _source_code_fallback {
     my ($source) = @_;
     my $code = $source;
     $code =~ s/^__(?:END|DATA)__\b.*\z//ms;
+    $code =~ s/^=(?!cut\b).*?^=cut\b[^\n]*(?:\n|\z)/ /gms;
+    $code =~ s/^=cut\b[^\n]*(?:\n|\z)/ /g;
     $code =~ s/^[ \t]*#.*$//gm;
     $code =~ s/\brequire\s+(['"])threads(?:\.pm)?\1/require __threads_module__/g;
     $code =~ s/(?<!\w)(['"])threads(?:\.pm)?\1(?!\w)/__threads_module__/g;
@@ -175,12 +175,55 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
     ok( !_source_has_threads_load(
             qq{my \$note = "require threads;"; # require threads;\n__END__\nrequire threads;\n}, 0 ),
         'source pin ignores strings, comments and POD when checking threads' );
+    ok( _source_has_threads_load( 'use if $enabled, qw(threads);', 0 ),
+        'fallback source pin recognises a conditional qw threads load' );
+    ok( _source_has_threads_load( 'use if $enabled, q{threads};', 0 ),
+        'fallback source pin recognises a conditional q threads load' );
     ok( _source_has_direct_fork( 'fork or die;', 0 ),
         'source pin recognises a bare fork before an error branch' );
     ok( _source_has_direct_fork( 'CORE::fork;', 0 ),
         'source pin recognises a qualified bare fork' );
+    ok( _source_has_direct_fork( 'defined( my $pid = fork )', 0 ),
+        'fallback source pin recognises a fork in a defined expression' );
+    ok( _source_has_direct_fork( 'fork // die;', 0 ),
+        'fallback source pin recognises a fork before defined-or' );
+    ok( _source_has_direct_fork( 'fork ? 1 : 0', 0 ),
+        'fallback source pin recognises a fork in a conditional expression' );
+    ok( _source_has_direct_fork( 'fork == 0', 0 ),
+        'fallback source pin recognises a fork in a comparison' );
     ok( !_source_has_direct_fork( q{my $fork = 0; # do not fork}, 0 ),
         'source pin ignores variable names and comments when checking fork' );
+    ok( !_source_has_direct_fork( q{my %calls = ( fork => 0 )}, 0 ),
+        'source pin ignores an autoquoted fork hash key' );
+    ok( !_source_has_direct_fork( "=head1 Example\nfork\n=cut\n", 0 ),
+        'fallback source pin ignores fork examples in POD' );
+    SKIP: {
+        my $ppi_available = eval { require PPI; 1 };
+        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 11
+          if !$ppi_available;
+        ok( _source_has_threads_load( 'if (1) { require threads; }', 1 ),
+            'PPI source pin recognises an inline threads require' );
+        ok( _source_has_threads_load( q{require 'threads.pm';}, 1 ),
+            'PPI source pin recognises a quoted threads require' );
+        ok( _source_has_threads_load( 'use if $enabled, qw(threads);', 1 ),
+            'PPI source pin recognises a conditional qw threads load' );
+        ok( _source_has_threads_load( 'use if $enabled, q{threads};', 1 ),
+            'PPI source pin recognises a conditional q threads load' );
+        ok( _source_has_threads_load( 'use if $enabled, (qw(threads));', 1 ),
+            'PPI source pin recognises a conditional parenthesised threads list' );
+        ok( _source_has_direct_fork( 'defined( my $pid = fork )', 1 ),
+            'PPI source pin recognises a fork in a defined expression' );
+        ok( _source_has_direct_fork( 'fork // die;', 1 ),
+            'PPI source pin recognises a fork before defined-or' );
+        ok( _source_has_direct_fork( 'fork ? 1 : 0', 1 ),
+            'PPI source pin recognises a fork in a conditional expression' );
+        ok( _source_has_direct_fork( 'fork == 0', 1 ),
+            'PPI source pin recognises a fork in a comparison' );
+        ok( !_source_has_direct_fork( q{my $fork = 0; # do not fork}, 1 ),
+            'PPI source pin ignores variable names and comments when checking fork' );
+        ok( !_source_has_direct_fork( q{my %calls = ( fork => 0 )}, 1 ),
+            'PPI source pin ignores an autoquoted fork hash key' );
+    }
     ok( length $source, 'the WebSocket module source exists' );
     ok( length $companion_source, 'the WebSocket companion source exists' );
     unlike( $source, qr/use\s+(?:Protocol::WebSocket|Net::WebSocket|AnyEvent::WebSocket|WebSocket::|Mojo::|Twiggy|Starman|Plack)/,
