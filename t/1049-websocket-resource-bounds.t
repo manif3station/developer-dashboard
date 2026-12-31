@@ -88,7 +88,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'server did not start', 5 if !$started;
+    skip 'server did not start', 10 if !$started;
 
     # The handshake head cap: a request head padded past any sane cap
     # and never terminated is dropped, not buffered forever.
