@@ -1217,7 +1217,7 @@ runners; Windows cells that stage POSIX-only menu shapes are named skips.
 
 # RENDERED PAGE PRINTING
 
-Printing a rendered page uses a print-only style: the product background becomes white, `.dd-top-chrome` is hidden, and the product wrapper shadow is removed through `body > main`. The rule does not target user-authored `header`, `nav`, nested `main`, or `*` elements, so their content and styling remain available in print. The editor does not receive this print rule, and screen styling is unchanged.
+Printing a rendered page uses a print-only Letter sheet with zero page margins and a white product background. The print rules hide `.dd-top-chrome`, `.dashboard-nav-items`, and the product live-update disconnection notice, set the product body text to 16 CSS pixels, and position the product card with a 69px top margin, 684px maximum width, and 28px padding. They remove the shadow only from `body > main`. Generic `header`, `nav`, nested `main`, and universal selectors are not targeted, preserving user-authored content and styling. The editor route does not receive these rules, and the rules are inactive on screen. The focused regression is `t/1269-issue742-rendered-print.t`; the Letter PDF proof at 110 DPI compares the 935x1210 first page with the Ada reference. The measured full-page RMSE is 0.00718638. With the 20-paragraph fixture, page one matches the 19 paragraphs visible in the reference and the 20th paragraph flows to page two without clipping.
 
 # SECURITY
 

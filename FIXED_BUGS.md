@@ -185,17 +185,19 @@
   Menu payloads are bounded at UTF-8-safe byte limits, and the menu root uses
   a collision-free identity when a collector is named `D2`.
 
-- Printing a rendered page included the dashboard chrome, screen gradient,
-  and product card shadow. A print-only rule now hides the product chrome,
-  makes the product background white, and removes only the product main-card
-  shadow. Generic header, navigation, and universal selectors are not used, so
-  user content remains available in print. The editor and screen styles are
-  unchanged.
 - On long editor pages, the Play and Save bar and the page-sections rail could
   scroll out of reach. The bar now stays at the viewport top, and on desktop
   the rail sticks below it and scrolls in its own column. The measured bar
   height keeps focused fields clear; phone rail layout and printed flow stay
   unchanged.
+- Printing a rendered page included dashboard chrome, a screen gradient, and
+  the product card shadow, and its layout did not match the approved Letter
+  reference. Print-only rules now hide product chrome, dashboard navigation,
+  and the live-update disconnection notice, use a white background and measured
+  Letter geometry, and remove only the product main-card shadow. Generic
+  header, navigation, and universal selectors are not used, preserving user
+  content. The editor route and screen styles remain unchanged. The 20th
+  fixture paragraph flows onto page two rather than being clipped.
 - A detached collector loop could launch a worker before its starter identity
   was committed, and stale state-only cleanup could remove a successor's
   records. The child now verifies publication before its first tick, cleanup
