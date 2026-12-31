@@ -390,7 +390,7 @@ sub _source_has_direct_fork {
     my $code = _source_code_fallback($source);
     $code =~ s/\bsub\s+(?:CORE::)?fork\b/ /g;
     $code =~ s/(^|[;{}]\s*)fork\s*:(?=\s*\{)/$1__fork_label__/gm;
-    $code =~ s/\$\w+(?:::\w+)*(?:(?:\{[^{}]*\}|\[[^\[\]]*\]))*\s*\{\s*fork\s*\}/ /g;
+    $code =~ s/\$(?:\w+(?:::\w+)*|::\w+)(?:(?:\{[^{}]*\}|\[[^\[\]]*\]))*\s*\{\s*fork\s*\}/ /g;
     $code =~ s/\$\w+\s*->\s*\{\s*fork\s*\}/ /g;
     $code =~ s/->\s*fork\b/ /g;
     return $code =~ /(?<![\w:\$])(?:CORE::)?fork\b(?!\s*=>)/
@@ -755,6 +755,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin ignores bareword hash subscripts' );
     ok( !_source_has_direct_fork( q{my $x = $Package::q{fork};}, 0 ),
         'fallback source pin ignores a bareword hash key on a package-qualified variable' );
+    ok( _source_has_direct_fork( q{fork; my $x = $h{fork};}, 0 ),
+        'fallback source pin keeps an executable fork before a trailing literal fork key' );
+    ok( !_source_has_direct_fork( q{my $x = $::q{fork};}, 0 ),
+        'fallback source pin recognises main-package shorthand for a literal fork key' );
     ok( !_source_has_direct_fork( q{my $x = "@{[ $Package::q{fork} ]}";}, 0 ),
         'fallback source pin ignores a package-qualified bareword hash key in interpolation' );
     ok( _source_has_direct_fork( q{my $pid = $enabled ? fork : undef;}, 0 ),
@@ -970,6 +974,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin ignores bareword hash subscripts' );
         ok( !_source_has_direct_fork( q{my $x = $Package::q{fork};}, 1 ),
             'PPI source pin ignores a bareword hash key on a package-qualified variable' );
+        ok( _source_has_direct_fork( q{fork; my $x = $h{fork};}, 1 ),
+            'PPI source pin keeps an executable fork before a trailing literal fork key' );
+        ok( !_source_has_direct_fork( q{my $x = $::q{fork};}, 1 ),
+            'PPI source pin recognises main-package shorthand for a literal fork key' );
         ok( !_source_has_direct_fork( q{my $x = "@{[ $Package::q{fork} ]}";}, 1 ),
             'PPI source pin ignores a package-qualified bareword hash key in interpolation' );
         ok( _source_has_direct_fork( q{my $pid = $enabled ? fork : undef;}, 1 ),

@@ -174,7 +174,7 @@ jobs:
           while IFS= read -r core_file; do
             [ -n "$core_file" ] || continue
             echo "::group::Native backtrace for $core_file"
-            if ! lldb --batch -c "$core_file" -o 'thread backtrace all'; then
+            if ! lldb --batch -c "$core_file" -o 'thread backtrace all' </dev/null; then
               echo "lldb could not read core dump: $core_file"
             fi
             echo '::endgroup::'

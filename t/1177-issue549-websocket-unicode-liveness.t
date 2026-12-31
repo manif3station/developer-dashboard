@@ -24,7 +24,7 @@ my $JSON = JSON::PP->new->utf8->allow_nonref;
 my $workflow_path = File::Spec->catfile(
     $Bin, '..', '.github', 'workflows', 'issue-549-native-websocket.yml' );
 SKIP: {
-    skip 'repository workflow metadata is unavailable in a source distribution', 16
+    skip 'repository workflow metadata is unavailable in a source distribution', 17
       if !-f $workflow_path;
     open my $workflow_fh, '<', $workflow_path or die "Cannot read $workflow_path: $!";
     local $/;
@@ -60,6 +60,8 @@ SKIP: {
         'macOS proof has a crash diagnostic step' );
     like( $diagnostic_step // '', qr/\blldb\b.*thread backtrace all/s,
         'macOS crash diagnostics print the native all-thread backtrace' );
+    like( $diagnostic_step // '', qr/lldb --batch -c .*thread backtrace all' <\/dev\/null/s,
+        'lldb cannot consume later core dump paths from the diagnostic loop' );
     like( $diagnostic_step // '', qr/kern\.corefile/s,
         'macOS crash diagnostics read the runner core dump location' );
     like( $diagnostic_step // '', qr/-name 'core\.\*'/,
