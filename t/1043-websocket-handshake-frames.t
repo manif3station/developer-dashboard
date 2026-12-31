@@ -64,13 +64,22 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
     ok( length $companion_source, 'the WebSocket companion source exists' );
     unlike( $source, qr/use\s+(?:Protocol::WebSocket|Net::WebSocket|AnyEvent::WebSocket|WebSocket::|Mojo::|Twiggy|Starman|Plack)/,
         'source pin: no CPAN WebSocket module and no Starman or Plack is loaded' );
-    unlike( $source, qr/^\s*use\s+threads/m, 'source pin: no threads module is loaded' );
-    unlike( $source, qr/(?<!\w)fork\s*\(/, 'source pin: no direct fork call' );
+    unlike( $source, qr/^\s*(?:use|require)\s+threads\b/m,
+        'source pin: no threads module is loaded' );
+    unlike( $companion_source, qr/^\s*(?:use|require)\s+threads\b/m,
+        'source pin: the serving companion does not load threads' );
+    unlike( $source, qr/(?<![\w:])(?:CORE::)?fork\b/,
+        'source pin: no direct fork call' );
+    unlike( $companion_source, qr/(?<![\w:])(?:CORE::)?fork\b/,
+        'source pin: the serving companion does not call fork directly' );
     like( $source, qr/Developer::Dashboard::GoRoutine/, 'source pin: concurrency is built on the GoRoutine family' );
     like( $source, qr/\$self->\{companion\}->start\(\$cfg\)/,
         'source pin: the server starts its serving companion' );
     like( $companion_source, qr/\bspawn\s*\(\s*\[/,
         'source pin: the companion starts through GoRoutine spawn' );
+    like( $companion_source,
+        qr/use\s+Developer::Dashboard::GoRoutine\s+qw\([^)]*\bspawn\b[^)]*\)/,
+        'source pin: companion spawn comes from the GoRoutine family' );
     like( $source, qr/\bchannel\(\s*slot/, 'source pin: channel slots carry the registry traffic' );
     like( $source, qr/\bcontext\(\s*(?:background|with_cancel|cancel|err)/, 'source pin: context carries cancellation for the run' );
     like( $source, qr/\bwaitgroup\(\s*(?:add|wait|done)/, 'source pin: the waitgroup family tracks the serving loop' );
