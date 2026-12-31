@@ -31,6 +31,114 @@ sub envelope_parts {
         defined $env->{payload} && !ref $env->{payload} ? $env->{payload} : '__NOT_A_TEXT_PAYLOAD__' );
 }
 
+# _source_has_threads_load($source, $use_ppi)
+# Purpose: detect ordinary threads imports without counting comments, POD or
+# string text as executable Perl. Input: source text and an optional boolean
+# selecting the dependency-free fallback. Output: true if a threads load is
+# present, otherwise false.
+sub _source_has_threads_load {
+    my ( $source, $use_ppi ) = @_;
+    return 0 if !defined $source;
+
+    if ( !defined $use_ppi ) {
+        $use_ppi = eval { require PPI; 1 } ? 1 : 0;
+    }
+    if ($use_ppi) {
+        my $candidate = $source;
+        $candidate =~ s/^__(?:END|DATA)__\b.*\z//ms;
+        $candidate =~ s/^[ \t]*#.*$//gm;
+        return 0 if $candidate !~ /\b(?:threads|fork)\b/;
+        my $doc = eval { PPI::Document->new( \$source, readonly => 1 ) };
+        if ($doc) {
+            my $words = $doc->find('PPI::Token::Word') || [];
+            for my $word (@$words) {
+                my $directive = $word->content;
+                next if $directive ne 'use' && $directive ne 'require';
+                my $argument = $word->snext_sibling;
+                next if !$argument;
+                return 1
+                  if $argument->isa('PPI::Token::Word')
+                  && $argument->content eq 'threads';
+                return 1
+                  if $argument->isa('PPI::Token::Quote')
+                  && $argument->content =~ /\A(['"])threads(?:\.pm)?\1\z/;
+                next if $directive ne 'use' || $argument->content ne 'if';
+
+                my $token = $argument;
+                while ( $token = $token->snext_sibling ) {
+                    last if $token->content eq ';';
+                    return 1
+                      if $token->isa('PPI::Token::Word')
+                      && $token->content eq 'threads';
+                    return 1
+                      if $token->isa('PPI::Token::Quote')
+                      && $token->content =~ /\A(['"])threads(?:\.pm)?\1\z/;
+                }
+            }
+            return 0;
+        }
+    }
+
+    my $code = _source_code_fallback($source);
+    return $code =~ /\b(?:use|require)\s+(?:threads\b|__threads_module__\b)/
+      || $code =~ /\buse\s+if\b[^;]*\b__threads_module__\b/ ? 1 : 0;
+}
+
+# _source_has_direct_fork($source, $use_ppi)
+# Purpose: detect executable calls to Perl's fork builtin while ignoring
+# comments, POD, strings and names that merely contain the word. Input:
+# source text and an optional boolean selecting the dependency-free fallback.
+# Output: true for a direct fork call, otherwise false.
+sub _source_has_direct_fork {
+    my ( $source, $use_ppi ) = @_;
+    return 0 if !defined $source;
+
+    if ( !defined $use_ppi ) {
+        $use_ppi = eval { require PPI; 1 } ? 1 : 0;
+    }
+    if ($use_ppi) {
+        my $candidate = $source;
+        $candidate =~ s/^__(?:END|DATA)__\b.*\z//ms;
+        $candidate =~ s/^[ \t]*#.*$//gm;
+        return 0 if $candidate !~ /\bfork\b/;
+        my $doc = eval { PPI::Document->new( \$source, readonly => 1 ) };
+        if ($doc) {
+            my $words = $doc->find('PPI::Token::Word') || [];
+            for my $word (@$words) {
+                my $name = $word->content;
+                next if $name ne 'fork' && $name ne 'CORE::fork';
+                my $previous = $word->sprevious_sibling;
+                next if $previous && $previous->content eq '->';
+                next if $previous && $previous->content eq 'sub';
+                my $next = $word->snext_sibling;
+                next if !$next;
+                return 1 if $next->content =~ /\A(?:\(|;|or\b|and\b|\|\||&&|if\b|unless\b)/;
+            }
+            return 0;
+        }
+    }
+
+    my $code = _source_code_fallback($source);
+    return $code =~ /(?<![\w:\$>])(?:CORE::)?fork\b\s*(?=\(|;|or\b|and\b|\|\||&&|if\b|unless\b)/
+      ? 1 : 0;
+}
+
+# _source_code_fallback($source)
+# Purpose: remove comments, POD, data and quoted text for the dependency-free
+# source checks. Input: Perl source text. Output: executable source text with
+# quoted threads module names retained as a private marker.
+sub _source_code_fallback {
+    my ($source) = @_;
+    my $code = $source;
+    $code =~ s/^__(?:END|DATA)__\b.*\z//ms;
+    $code =~ s/^[ \t]*#.*$//gm;
+    $code =~ s/\brequire\s+(['"])threads(?:\.pm)?\1/require __threads_module__/g;
+    $code =~ s/(?<!\w)(['"])threads(?:\.pm)?\1(?!\w)/__threads_module__/g;
+    $code =~ s/(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/ /gs;
+    $code =~ s/#[^\n]*//g;
+    return $code;
+}
+
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
@@ -60,17 +168,30 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         $companion_source = do { local $/; <$fh> };
         close $fh;
     }
+    ok( _source_has_threads_load( 'if (1) { require threads; }', 0 ),
+        'source pin recognises an inline threads require' );
+    ok( _source_has_threads_load( q{require 'threads.pm';}, 0 ),
+        'source pin recognises a quoted threads require' );
+    ok( !_source_has_threads_load(
+            qq{my \$note = "require threads;"; # require threads;\n__END__\nrequire threads;\n}, 0 ),
+        'source pin ignores strings, comments and POD when checking threads' );
+    ok( _source_has_direct_fork( 'fork or die;', 0 ),
+        'source pin recognises a bare fork before an error branch' );
+    ok( _source_has_direct_fork( 'CORE::fork;', 0 ),
+        'source pin recognises a qualified bare fork' );
+    ok( !_source_has_direct_fork( q{my $fork = 0; # do not fork}, 0 ),
+        'source pin ignores variable names and comments when checking fork' );
     ok( length $source, 'the WebSocket module source exists' );
     ok( length $companion_source, 'the WebSocket companion source exists' );
     unlike( $source, qr/use\s+(?:Protocol::WebSocket|Net::WebSocket|AnyEvent::WebSocket|WebSocket::|Mojo::|Twiggy|Starman|Plack)/,
         'source pin: no CPAN WebSocket module and no Starman or Plack is loaded' );
-    unlike( $source, qr/^\s*(?:use|require)\s+threads\b/m,
+    ok( !_source_has_threads_load($source),
         'source pin: no threads module is loaded' );
-    unlike( $companion_source, qr/^\s*(?:use|require)\s+threads\b/m,
+    ok( !_source_has_threads_load($companion_source),
         'source pin: the serving companion does not load threads' );
-    unlike( $source, qr/(?<![\w:])(?:CORE::)?fork\b/,
+    ok( !_source_has_direct_fork($source),
         'source pin: no direct fork call' );
-    unlike( $companion_source, qr/(?<![\w:])(?:CORE::)?fork\b/,
+    ok( !_source_has_direct_fork($companion_source),
         'source pin: the serving companion does not call fork directly' );
     like( $source, qr/Developer::Dashboard::GoRoutine/, 'source pin: concurrency is built on the GoRoutine family' );
     like( $source, qr/\$self->\{companion\}->start\(\$cfg\)/,
