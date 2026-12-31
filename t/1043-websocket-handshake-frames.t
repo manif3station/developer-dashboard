@@ -53,13 +53,24 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         $source = do { local $/; <$fh> };
         close $fh;
     }
+    my $companion_file = File::Spec->catfile(
+        $root, 'lib', 'Developer', 'Dashboard', 'WebSocket', 'Companion.pm' );
+    my $companion_source = '';
+    if ( open my $fh, '<', $companion_file ) {
+        $companion_source = do { local $/; <$fh> };
+        close $fh;
+    }
     ok( length $source, 'the WebSocket module source exists' );
+    ok( length $companion_source, 'the WebSocket companion source exists' );
     unlike( $source, qr/use\s+(?:Protocol::WebSocket|Net::WebSocket|AnyEvent::WebSocket|WebSocket::|Mojo::|Twiggy|Starman|Plack)/,
         'source pin: no CPAN WebSocket module and no Starman or Plack is loaded' );
     unlike( $source, qr/^\s*use\s+threads/m, 'source pin: no threads module is loaded' );
     unlike( $source, qr/(?<!\w)fork\s*\(/, 'source pin: no direct fork call' );
     like( $source, qr/Developer::Dashboard::GoRoutine/, 'source pin: concurrency is built on the GoRoutine family' );
-    like( $source, qr/^\s*go\s+sub/m, 'source pin: the serving loop is launched with go' );
+    like( $source, qr/\$self->\{companion\}->start\(\$cfg\)/,
+        'source pin: the server starts its serving companion' );
+    like( $companion_source, qr/\bspawn\s*\(\s*\[/,
+        'source pin: the companion starts through GoRoutine spawn' );
     like( $source, qr/\bchannel\(\s*slot/, 'source pin: channel slots carry the registry traffic' );
     like( $source, qr/\bcontext\(\s*(?:background|with_cancel|cancel|err)/, 'source pin: context carries cancellation for the run' );
     like( $source, qr/\bwaitgroup\(\s*(?:add|wait|done)/, 'source pin: the waitgroup family tracks the serving loop' );
