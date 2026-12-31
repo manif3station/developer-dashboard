@@ -410,7 +410,7 @@ sub _source_code_fallback {
     $code =~ s/^=cut\b[^\n]*(?:\n|\z)/ /g;
     $code =~ s{
         ("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|
-         (?<![\$\@%])\b(?:qq|qw|qx|qr|q)\s*(?:\{[^{}]*\}|\([^()]*\)|\[[^\[\]]*\]|<[^<>]*>|/[^/]*/)|
+         (?<![\$\@%:])\b(?:qq|qw|qx|qr|q)\s*(?:\{[^{}]*\}|\([^()]*\)|\[[^\[\]]*\]|<[^<>]*>|/[^/]*/)|
          (?<!\$)\#[^\n]*)
     }{
         my $quoted = $1;
@@ -775,6 +775,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin finds fork immediately after a fat comma in interpolation' );
     ok( _source_has_direct_fork( q{my $x = "@{[ $q[fork()] ]}";}, 0 ),
         'fallback source pin finds fork in a subscript on a q-like variable' );
+    ok( _source_has_direct_fork( q{my $x = "@{[ $Package::q[fork()] ]}";}, 0 ),
+        'fallback source pin finds fork in a subscript on a package-qualified q-like variable' );
+    ok( _source_has_direct_fork( q{my $x = "@{[ $Package::q{fork()} ]}";}, 0 ),
+        'fallback source pin finds fork in a brace subscript on a package-qualified q-like variable' );
     ok( !_source_has_direct_fork( q{my $x = $object->fork();}, 0 ),
         'fallback source pin ignores a method named fork after an arrow' );
     ok( !_source_has_direct_fork( q{my $x = $object-> fork();}, 0 ),
@@ -807,7 +811,7 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin ignores fork examples in POD' );
     SKIP: {
         my $ppi_available = eval { require PPI; 1 };
-        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 101
+        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 103
           if !$ppi_available;
         ok( _source_has_threads_load( 'if (1) { require threads; }', 1 ),
             'PPI source pin recognises an inline threads require' );
@@ -978,6 +982,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin finds fork immediately after a fat comma in interpolation' );
         ok( _source_has_direct_fork( q{my $x = "@{[ $q[fork()] ]}";}, 1 ),
             'PPI source pin finds fork in a subscript on a q-like variable' );
+        ok( _source_has_direct_fork( q{my $x = "@{[ $Package::q[fork()] ]}";}, 1 ),
+            'PPI source pin finds fork in a subscript on a package-qualified q-like variable' );
+        ok( _source_has_direct_fork( q{my $x = "@{[ $Package::q{fork()} ]}";}, 1 ),
+            'PPI source pin finds fork in a brace subscript on a package-qualified q-like variable' );
         ok( !_source_has_direct_fork( q{my $x = $object->fork();}, 1 ),
             'PPI source pin ignores a method named fork after an arrow' );
         ok( !_source_has_direct_fork( q{my $x = $object-> fork();}, 1 ),
@@ -1135,7 +1143,8 @@ The dynamic-load pin treats unescaped C<$name> and C<@name> targets as
 unprovable module names, including after an even number of backslashes, while
 an escaped sigil remains literal. Its interpolation scan also preserves
 executable calls such as C<fork()> after q-like hash keys, fat-comma keys and
-variables, including a subscript on a q-like variable. A method call such as
+variables, including bracket and brace subscripts on qualified and
+unqualified q-like variables. A method call such as
 C<$object-E<gt>fork()> and spaced or multiline arrow method calls remain distinct
 from a direct core fork call.
 
