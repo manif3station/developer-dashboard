@@ -68,13 +68,12 @@ sub _source_has_threads_load {
                 my $module;
                 while ( $token = $token->snext_sibling ) {
                     last if $token->content eq ';';
-                    if ( $token->content eq ',' ) {
+                    if ( $token->content eq ',' || $token->content eq '=>' ) {
                         $module = $token->snext_sibling;
                         last;
                     }
                 }
-                return 1 if $module && $module->content =~ /\bthreads(?:\.pm)?\b/
-                  && $module->content !~ /\bthreads\s*=>/;
+                return 1 if $module && $module->content =~ /\bthreads(?:\.pm)?\b/;
             }
             return 0;
         }
@@ -82,7 +81,42 @@ sub _source_has_threads_load {
 
     my $code = _source_code_fallback($source);
     return $code =~ /\b(?:use|require)\s+(?:threads\b|__threads_module__\b)/
-      || $code =~ /\buse\s+if\b[^,;]*,\s*(?:\(\s*)*(?:threads\b|__threads_module__)\b/ ? 1 : 0;
+      || _source_has_conditional_threads_load($code) ? 1 : 0;
+}
+
+# _source_has_conditional_threads_load($code)
+# Purpose: find a threads module as the first argument after the top-level
+# condition separator in a masked use-if statement. Input: Perl code with
+# strings and comments masked. Output: true only when the selected module is
+# threads, otherwise false.
+sub _source_has_conditional_threads_load {
+    my ($code) = @_;
+    while ( $code =~ /\buse\s+if\b/g ) {
+        my $cursor = pos($code);
+        my $depth  = 0;
+        for ( my $index = $cursor; $index < length $code; $index++ ) {
+            my $character = substr( $code, $index, 1 );
+            if ( $character eq '(' || $character eq '[' || $character eq '{' ) {
+                $depth++;
+                next;
+            }
+            if ( $character eq ')' || $character eq ']' || $character eq '}' ) {
+                $depth-- if $depth > 0;
+                next;
+            }
+            last if !$depth && $character eq ';';
+            next if $depth;
+            my $two_chars = substr( $code, $index, 2 );
+            my $separator_length = $two_chars eq '=>' ? 2 : 1;
+            next if substr( $code, $index, $separator_length ) ne ','
+              && substr( $code, $index, $separator_length ) ne '=>';
+            my $module = substr( $code, $index + $separator_length );
+            $module =~ s/\A\s*(?:\(\s*)*//;
+            return 1 if $module =~ /\A(?:threads\b|__threads_module__\b)/;
+            last;
+        }
+    }
+    return 0;
 }
 
 # _source_has_direct_fork($source, $use_ppi)
@@ -176,8 +210,8 @@ sub _interpolated_source {
     my ($quoted) = @_;
     return '' if !defined $quoted;
     my $interpolated = '';
-    while ( $quoted =~ /(?<!\\)(?:\$|\@)\{([^{}]*)\}/g ) {
-        $interpolated .= ' ' . $1;
+    while ( $quoted =~ /(?<!\\)(?:\@\{(\[[^{}]*\])\}|\$\{\\([^{}]*)\})/g ) {
+        $interpolated .= ' ' . ( defined $1 ? $1 : $2 );
     }
     return $interpolated;
 }
@@ -224,6 +258,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin recognises a conditional q threads load' );
     ok( _source_has_threads_load( 'use if $enabled, (qw(threads));', 0 ),
         'fallback source pin recognises a parenthesised conditional threads load' );
+    ok( _source_has_threads_load( q{use if $enabled => 'threads';}, 0 ),
+        'fallback source pin recognises the conditional fat-comma separator' );
+    ok( _source_has_threads_load( q{use if index($^O, 'linux') >= 0, 'threads';}, 0 ),
+        'fallback source pin finds the module after a nested condition comma' );
     ok( !_source_has_threads_load( q{use if 1, 'constant', threads => 1;}, 0 ),
         'fallback source pin checks only the conditional module argument' );
     ok( !_source_has_threads_load( q{use if $threads, 'constant';}, 0 ),
@@ -252,6 +290,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin ignores a statement label named fork' );
     ok( _source_has_direct_fork( q{my $pid = "@{[fork()]}";}, 0 ),
         'fallback source pin recognises executable interpolation' );
+    ok( !_source_has_direct_fork( q{my $text = "${fork}ed";}, 0 ),
+        'fallback source pin ignores a braced scalar variable interpolation' );
+    ok( _source_has_direct_fork( q{my $text = "${\fork()}";}, 0 ),
+        'fallback source pin recognises executable scalar reference interpolation' );
     ok( _source_has_direct_fork( "my \$x = 1; # don't\nfork;", 0 ),
         'fallback source pin does not let comment apostrophes hide fork' );
     ok( _source_has_threads_load( "my \$x = 1; # don't\nrequire threads;", 0 ),
@@ -270,7 +312,7 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin ignores fork examples in POD' );
     SKIP: {
         my $ppi_available = eval { require PPI; 1 };
-        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 24
+        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 28
           if !$ppi_available;
         ok( _source_has_threads_load( 'if (1) { require threads; }', 1 ),
             'PPI source pin recognises an inline threads require' );
@@ -282,6 +324,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin recognises a conditional q threads load' );
         ok( _source_has_threads_load( 'use if $enabled, (qw(threads));', 1 ),
             'PPI source pin recognises a conditional parenthesised threads list' );
+        ok( _source_has_threads_load( q{use if $enabled => 'threads';}, 1 ),
+            'PPI source pin recognises the conditional fat-comma separator' );
+        ok( _source_has_threads_load( q{use if index($^O, 'linux') >= 0, 'threads';}, 1 ),
+            'PPI source pin finds the module after a nested condition comma' );
         ok( _source_has_direct_fork( 'defined( my $pid = fork )', 1 ),
             'PPI source pin recognises a fork in a defined expression' );
         ok( _source_has_direct_fork( 'fork // die;', 1 ),
@@ -306,6 +352,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin ignores a statement label named fork' );
         ok( _source_has_direct_fork( q{my $pid = "@{[fork()]}";}, 1 ),
             'PPI source pin recognises executable interpolation' );
+        ok( !_source_has_direct_fork( q{my $text = "${fork}ed";}, 1 ),
+            'PPI source pin ignores a braced scalar variable interpolation' );
+        ok( _source_has_direct_fork( q{my $text = "${\fork()}";}, 1 ),
+            'PPI source pin recognises executable scalar reference interpolation' );
         ok( _source_has_direct_fork( "my \$x = 1; # don't\nfork;", 1 ),
             'PPI source pin does not let comment apostrophes hide fork' );
         ok( _source_has_threads_load( "my \$x = 1; # don't\nrequire threads;", 1 ),
