@@ -390,7 +390,7 @@ sub _source_has_direct_fork {
     my $code = _source_code_fallback($source);
     $code =~ s/\bsub\s+(?:CORE::)?fork\b/ /g;
     $code =~ s/(^|[;{}]\s*)fork\s*:(?=\s*\{)/$1__fork_label__/gm;
-    $code =~ s/\$\w+(?:(?:\{[^{}]*\}|\[[^\[\]]*\]))*\s*\{\s*fork\s*\}/ /g;
+    $code =~ s/\$\w+(?:::\w+)*(?:(?:\{[^{}]*\}|\[[^\[\]]*\]))*\s*\{\s*fork\s*\}/ /g;
     $code =~ s/\$\w+\s*->\s*\{\s*fork\s*\}/ /g;
     $code =~ s/->\s*fork\b/ /g;
     return $code =~ /(?<![\w:\$])(?:CORE::)?fork\b(?!\s*=>)/
@@ -753,6 +753,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'source pin ignores an autoquoted fork hash key' );
     ok( !_source_has_direct_fork( q{$h{fork} = 1; $obj->{fork}; $h{a}{fork};}, 0 ),
         'fallback source pin ignores bareword hash subscripts' );
+    ok( !_source_has_direct_fork( q{my $x = $Package::q{fork};}, 0 ),
+        'fallback source pin ignores a bareword hash key on a package-qualified variable' );
+    ok( !_source_has_direct_fork( q{my $x = "@{[ $Package::q{fork} ]}";}, 0 ),
+        'fallback source pin ignores a package-qualified bareword hash key in interpolation' );
     ok( _source_has_direct_fork( q{my $pid = $enabled ? fork : undef;}, 0 ),
         'fallback source pin recognises fork in a ternary true branch' );
     ok( !_source_has_direct_fork( q{fork: { 1; }}, 0 ),
@@ -815,7 +819,7 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin ignores fork examples in POD' );
     SKIP: {
         my $ppi_available = eval { require PPI; 1 };
-        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 105
+        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 107
           if !$ppi_available;
         ok( _source_has_threads_load( 'if (1) { require threads; }', 1 ),
             'PPI source pin recognises an inline threads require' );
@@ -964,6 +968,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin ignores threads in the conditional expression' );
         ok( !_source_has_direct_fork( q{$h{fork} = 1; $obj->{fork}; $h{a}{fork};}, 1 ),
             'PPI source pin ignores bareword hash subscripts' );
+        ok( !_source_has_direct_fork( q{my $x = $Package::q{fork};}, 1 ),
+            'PPI source pin ignores a bareword hash key on a package-qualified variable' );
+        ok( !_source_has_direct_fork( q{my $x = "@{[ $Package::q{fork} ]}";}, 1 ),
+            'PPI source pin ignores a package-qualified bareword hash key in interpolation' );
         ok( _source_has_direct_fork( q{my $pid = $enabled ? fork : undef;}, 1 ),
             'PPI source pin recognises fork in a ternary true branch' );
         ok( !_source_has_direct_fork( q{fork: { 1; }}, 1 ),
@@ -1154,7 +1162,9 @@ executable calls such as C<fork()> after q-like hash keys, fat-comma keys and
 variables, including bracket and brace subscripts on qualified and
 unqualified q-like variables. A q-like quote after a single ternary colon
 remains quoted, while the double colon in a package-qualified q-like variable
-keeps its subscript executable. A method call such as
+keeps its subscript executable. Literal bareword hash keys on package-qualified
+variables remain inert, while executable expressions such as C<fork()> inside
+those subscripts stay visible. A method call such as
 C<$object-E<gt>fork()> and spaced or multiline arrow method calls remain distinct
 from a direct core fork call.
 
