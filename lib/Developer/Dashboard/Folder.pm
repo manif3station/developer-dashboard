@@ -40,7 +40,7 @@ sub configure {
 # Input: none.
 # Output: directory path string.
 sub home {
-    return $ENV{HOME} || '';
+    return Developer::Dashboard::PathRegistry->normalize_home( $ENV{HOME} || '' );
 }
 
 # tmp()
@@ -105,15 +105,14 @@ sub postman {
 # Output: blessed paths object or undef when no home directory is available.
 sub _paths_obj {
     return $PATHS if blessed($PATHS);
-    my $home = $ENV{HOME} || '';
+    my $home = Developer::Dashboard::PathRegistry->normalize_home( $ENV{HOME} || '' );
     return if $home eq '';
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    my @roots = grep { -d } map { $paths->home_path($_) } qw(projects src work);
     $PATHS = Developer::Dashboard::PathRegistry->new(
         home            => $home,
-        # catdir, not "$home/$_": string interpolation spells the separator
-        # with a forward slash on every platform, while the registry is
-        # compared against File::Spec spellings.
-        workspace_roots => [ grep { -d } map { File::Spec->catdir( $home, $_ ) } qw(projects src work) ],
-        project_roots   => [ grep { -d } map { File::Spec->catdir( $home, $_ ) } qw(projects src work) ],
+        workspace_roots => \@roots,
+        project_roots   => \@roots,
     );
     _load_configured_aliases();
     return $PATHS;

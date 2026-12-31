@@ -2753,7 +2753,7 @@ sub _dnf_package_is_installed {
 # Output: absolute directory path string.
 sub _shared_perl_root {
     my ($self) = @_;
-    return File::Spec->catdir( $self->{paths}->home, 'perl5' );
+    return $self->{paths}->home_path('perl5');
 }
 
 # _skill_local_perl_root($skill_path)
@@ -2945,7 +2945,7 @@ sub _install_skill_package_json {
     die "Unable to chdir to " . $self->{paths}->home . " for package.json dependency install: No such file or directory\n"
       if !-d $self->{paths}->home;
     my $workspace_parent = File::Spec->catdir( $self->{paths}->home_runtime_root, 'cache', 'node-package-installs' );
-    my $target_root = File::Spec->catdir( $self->{paths}->home, 'node_modules' );
+    my $target_root = $self->{paths}->home_path('node_modules');
     make_path($workspace_parent) if !-d $workspace_parent;
     make_path($target_root) if !-d $target_root;
     my $workspace = tempdir( 'npm-install-XXXXXX', DIR => $workspace_parent, CLEANUP => 1 );

@@ -20,6 +20,7 @@ use Cwd qw(abs_path);
 use Time::HiRes ();
 use bytes ();
 use Developer::Dashboard::PathIdentity qw(current_working_directory _same_or_descendant_path _ancestor_walk_at_bound _ancestor_walk_examinable);
+use Developer::Dashboard::PathRegistry ();
 
 use Developer::Dashboard::JSON qw(json_encode json_encode_with_options json_encode_stored);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
@@ -31,6 +32,7 @@ use Developer::Dashboard::Codec qw(decode_payload strip_editor_markers separate_
 use Developer::Dashboard::Zipper ();
 use Developer::Dashboard::SkillDispatcher ();
 use Developer::Dashboard::Auth ();
+use Developer::Dashboard::Web::Source qw(source_authority effective_authority_port);
 our $MODULE_SOURCE_PATH = File::Spec->rel2abs(__FILE__);
 our $ORIG_CWD = current_working_directory();    # compile-time CWD so rel2abs resolves correctly even after chdir
 our $MACHINE_IP_CACHE_TTL_SECONDS = 5;
@@ -192,7 +194,7 @@ sub _browser_source_value {
 # Output: boolean true when the source is this dashboard's own origin.
 sub _request_source_is_same_site {
     my ( $self, %args ) = @_;
-    my $authority = _source_authority( $args{source} );
+    my $authority = source_authority( $args{source} );
     return 0 if !defined $authority;
     my $headers = $args{headers} || {};
     my $request_host = defined $headers->{host} && !ref( $headers->{host} ) ? lc $headers->{host} : '';
@@ -212,29 +214,9 @@ sub _request_source_is_same_site {
     my ($scheme) = ( $args{source} // '' ) =~ /\A\s*([A-Za-z][A-Za-z0-9+.-]*):\/\//s;
     my %default_port = ( http => 80, ws => 80, https => 443, wss => 443 );
     my $default = $default_port{ lc( $scheme // '' ) };
-    my $source_port = _effective_authority_port( $authority, $default );
-    my $host_port   = _effective_authority_port( $request_host, $default );
+    my $source_port = effective_authority_port( $authority, $default );
+    my $host_port   = effective_authority_port( $request_host, $default );
     return defined $source_port && defined $host_port && $source_port == $host_port ? 1 : 0;
-}
-
-# _effective_authority_port($authority, $default)
-# Reads the port one authority actually names: the explicit port where one
-# stands, the scheme default where a browser omitted it. A malformed port
-# spelling, a port outside 1 to 65535, or an absent port under a scheme with
-# no default here is no port at all, never a guessed one - a crafted
-# authority must not be laundered into the serving port.
-# Input: host[:port] or [v6][:port] authority, default port or undef.
-# Output: port number, or undef when the authority names none cleanly.
-sub _effective_authority_port {
-    my ( $authority, $default ) = @_;
-    return undef if !defined $authority;
-    my $port;
-    if ( $authority =~ /\A\[[^\]]+\](?::([0-9]+))?\z/ ) { $port = $1 }
-    elsif ( $authority =~ /\A[^:\s]+(?::([0-9]+))?\z/ ) { $port = $1 }
-    else { return undef }
-    return $default if !defined $port;
-    $port += 0;
-    return $port >= 1 && $port <= 65535 ? $port : undef;
 }
 
 # _source_authority($value)
@@ -249,14 +231,7 @@ sub _effective_authority_port {
 # Output: authority string, or undef when the value is opaque or unparsable.
 sub _source_authority {
     my ($value) = @_;
-    return undef if !defined $value;
-    $value =~ s/^\s+//;
-    $value =~ s/\s+$//;
-    return undef if $value eq '' || lc($value) eq 'null';
-    return undef if $value !~ m{\A[A-Za-z][A-Za-z0-9+.-]*://([^/?#]+)}s;
-    my $authority = $1;
-    return undef if $authority =~ /[\@\s]/;
-    return $authority;
+    return source_authority($value);
 }
 
 # _csrf_forbidden_response()
@@ -420,6 +395,18 @@ sub _transient_url_forbidden_response {
         403,
         'text/plain; charset=utf-8',
         "Transient token URLs are disabled. Save the page as a bookmark file or set DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS=1.\n",
+    ];
+}
+
+# _transient_code_token_response()
+# Refuses caller-supplied tokens that carry executable page or Ajax code.
+# Input: none.
+# Output: response array reference with a 403 plain-text refusal.
+sub _transient_code_token_response {
+    return [
+        403,
+        'text/plain; charset=utf-8',
+        "Caller-supplied CODE tokens are disabled. Save the page or handler before running it.\n",
     ];
 }
 
@@ -1045,6 +1032,26 @@ sub _request_trust_tier {
     );
 }
 
+# _validated_session(%args)
+# The one session judgement both authorize seats share (issue 573): the
+# record the cookie names must stand unexpired and remote-matched, and the
+# account as it stands now must still hold the epoch copied into it at
+# issue (Auth::session_stands). Rotation, removal, username reuse, an
+# explicit revoke and a legacy epoch-less record therefore refuse on the
+# ordinary routes and the registered Ajax route alike, and a refused Ajax
+# session falls through to the API key check, whose path is unchanged.
+# Input: normalized request headers and remote address.
+# Output: session hash reference or undef.
+sub _validated_session {
+    my ( $self, %args ) = @_;
+    my $headers = $args{headers} || {};
+    my $session = $self->{sessions}->from_cookie( $headers->{cookie},
+        remote_addr => $args{remote_addr} );
+    return if !$session;
+    return if !$self->{auth}->session_stands($session);
+    return $session;
+}
+
 # authorize_request(%args)
 # Authenticates one browser request and seeds the per-request context.
 # Input: normalized request path, headers, and remote address.
@@ -1073,7 +1080,7 @@ sub authorize_request {
 
     if ( $tier ne 'admin' ) {
         if ( $self->_api_route_registered( $args{path} ) ) {
-            $session = $self->{sessions}->from_cookie( $headers->{cookie}, remote_addr => $args{remote_addr} );
+            $session = $self->_validated_session(%args);
             if ( !$session ) {
                 $api_context = $self->_authorize_api_request(%args);
                 return $self->_api_forbidden_response if !$api_context;
@@ -1082,7 +1089,7 @@ sub authorize_request {
         else {
             return $self->_helper_access_disabled_response
               if !$self->{auth}->helper_users_enabled;
-            $session = $self->{sessions}->from_cookie( $headers->{cookie}, remote_addr => $args{remote_addr} );
+            $session = $self->_validated_session(%args);
             if ( !$session ) {
                 return [
                     401,
@@ -1125,6 +1132,15 @@ sub dispatch_request {
     # Issue 740: the outermost request decides the error shell;
     # a bookmark forward re-dispatched as GET inherits it whole.
     local $self->{_error_shell_request} = $self->{_error_shell_request} || \%args;
+
+    # no_editor is enforced at the execution boundary, before route-specific
+    # handlers can run an Ajax file, stop a singleton, or dispatch an action.
+    # Static, status, skill-page, and saved-page render requests remain readable.
+    my $readonly_route = $path eq '/ajax' || $path =~ m{\A/ajax/}
+      || ( $method eq 'POST' && $path eq '/action' )
+      || ( $method eq 'POST' && $path =~ m{\A/app/.+/action/[^/]+\z} );
+    return $self->_no_editor_shell_or_standing
+      if $readonly_route && $self->_editor_disabled;
 
     if ( $path =~ m{^/app/(.+)$} ) {
         # PATH_INFO stands decoded once already, and validation
@@ -1217,10 +1233,31 @@ sub dispatch_request {
     if ( $path =~ m{^/app/(.+)$} ) {
         return $self->legacy_app_response( id => $1, %args );
     }
-    if ( $path =~ m{^/skill/([^/]+)/(.+)$} ) {
-        return $self->skill_route_response( skill_name => $1, route => $2, %args );
+    if ( $path =~ m{^/skill/(.+)$} ) {
+        my @segments = grep { $_ ne '' } split m{/+}, $1;
+        my $spec = $self->_resolve_skill_route_spec(@segments);
+        my @route_segments = $spec ? @{ $spec->{route_segments} || [] } : ();
+        if ( $spec && ( @route_segments || $spec->{skill_name} =~ m{/} ) ) {
+            my $route_path = @route_segments ? join( '/', @route_segments ) : '';
+            my $route_id   = $route_path ne '' ? $route_path : 'index';
+            return $self->skill_route_response(
+                skill_name => $spec->{skill_name},
+                route      => $route_id,
+                route_path => $route_path,
+                %args,
+            );
+        }
+        if ( $path =~ m{^/skill/([^/]+)/(.+)$} ) {
+            return $self->skill_route_response( skill_name => $1, route => $2, %args );
+        }
     }
     return $self->transient_action_response(%args) if $path eq '/action' && $method eq 'POST';
+    my $custom_spec = $self->_skill_dispatcher->resolve_custom_route_path($path);
+    if ( $custom_spec && ( $custom_spec->{kind} || '' ) eq 'ajax'
+        && $self->_editor_disabled )
+    {
+        return $self->_no_editor_shell_or_standing;
+    }
     if ( my $custom_route = $self->_custom_skill_route_response( %args, route_path => $path ) ) {
         return $custom_route;
     }
@@ -1470,10 +1507,21 @@ sub _handle_login {
         ];
     }
 
+    if ( !defined $user->{session_epoch} || ref $user->{session_epoch} || $user->{session_epoch} eq '' ) {
+        # Issue 573: a legacy account mints its epoch on successful login;
+        # when that write failed there is no epoch to bind, and the login is
+        # refused in words rather than issuing a session born invalid.
+        return [
+            500,
+            'text/plain; charset=utf-8',
+            "Login refused: unable to store the session epoch for this account\n",
+        ];
+    }
     my $session = $self->{sessions}->create(
-        username    => $user->{username},
-        role        => $user->{role},
-        remote_addr => $args{remote_addr},
+        username      => $user->{username},
+        role          => $user->{role},
+        remote_addr   => $args{remote_addr},
+        session_epoch => $user->{session_epoch},
     );
 
     return [
@@ -1527,18 +1575,36 @@ sub logout_response {
     # DD-605: the Dancer2 route for GET /logout calls this method directly
     # via _run_backend, bypassing handle() and its CSRF fetch-metadata check
     # entirely - the same architectural exposure POST /login has, which
-    # login_response() already compensates for with this exact guard. For a
-    # helper session, a foreign-origin GET here doesn't just log the victim
-    # out, it permanently deletes their account (Auth->remove_user below).
+    # login_response() already compensates for with this exact guard.
     my $csrf_response = $self->_csrf_rejection_response(%args);
     return $csrf_response if $csrf_response;
     my $headers = $args{headers} || {};
+    # Issue 573: logout ends the presented session only. The account is
+    # kept, the user's other sessions stand until expiry or revoke, and no
+    # standing account is required - a revoked, legacy or gone-account
+    # session can still end its own record, so this seat deliberately does
+    # not run the account check. A deletion storage refuses is answered by
+    # name, never the clean redirect beside a live session.
     my $session = $self->{sessions}->from_cookie( $headers->{cookie}, remote_addr => $args{remote_addr} );
-    if ($session) {
-        if ( ( $session->{role} || '' ) eq 'helper' && ( $session->{username} || '' ) ne '' ) {
-            $self->{auth}->remove_user( $session->{username} );
+    {
+        # No readable session is not always no session: a record that
+        # stands but cannot be opened fails closed in from_cookie, and
+        # logout must still end it by the presented id, or answer the
+        # refused deletion by name - never the clean redirect beside a
+        # session that works again once storage recovers.
+        my $deleted = eval {
+            $session
+              ? $self->{sessions}->delete( $session->{session_id} )
+              : $self->{sessions}->delete_unreadable_presented( $headers->{cookie}, remote_addr => $args{remote_addr} );
+            1;
+        };
+        if ( !$deleted ) {
+            return [
+                500,
+                'text/plain; charset=utf-8',
+                "Logout failed: unable to delete the presented session record\n",
+            ];
         }
-        $self->{sessions}->delete( $session->{session_id} );
     }
     return [
         302,
@@ -1729,7 +1795,19 @@ sub root_response {
         return $self->_page_response( $page, $mode );
     }
 
-    if ( defined $params->{token} && length $params->{token} ) { my $token = $params->{token};
+    my $root_token = defined $params->{token} && length $params->{token}
+      ? $params->{token}
+      : defined $body_params->{token} && length $body_params->{token}
+      ? $body_params->{token}
+      : undef;
+    # The request parser has already decoded one form-encoding layer. A
+    # re-encoded token leaves one percent-escaped layer behind; normalise that
+    # bounded remainder before any transient-page handling.
+    $root_token = uri_unescape($root_token)
+      if defined $root_token && $root_token =~ /%[0-9A-Fa-f]{2}/;
+    if ( defined $root_token ) { my $token = $root_token;
+        my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
+        return _invalid_mode_response() if $bad_mode;
         # Issue 740: the root token road alone shells for a
         # browser, real and garbage tokens byte-identical and
         # the token nowhere in it; the query-instruction and
@@ -1739,16 +1817,30 @@ sub root_response {
               'The owner can switch them on with DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS=1.' )
           : _transient_url_forbidden_response()
           if !_transient_url_tokens_allowed();
+        my $instruction = eval { decode_payload($token) };
+        return _invalid_instruction_response() if !defined $instruction || $instruction eq '';
+        my $candidate = _instruction_page_or_undef($instruction);
+        return _invalid_instruction_response() if !$candidate;
+        my $codes = $candidate->{meta}{codes};
+        return $self->_no_editor_shell_or_standing
+          if $self->_editor_disabled
+          && ref($codes) eq 'ARRAY' && @{$codes};
+        return _transient_code_token_response()
+          if ref($codes) eq 'ARRAY' && @{$codes};
+        my $transient_body = $candidate->{layout}{body};
+        my $has_template = !ref($transient_body) && defined $transient_body
+          && index( $transient_body, '[%' ) >= 0;
+        return $self->_no_editor_shell_or_standing
+          if $has_template && $self->_editor_disabled;
+        return _transient_code_token_response() if $has_template;
+        my $page = $self->{pages}->load_transient_page($token);
         # Issue 658: judged before the page is even loaded, the
         # body beside the query, so an unknown or contradicted
         # mode refuses without executing first, no-editor
         # included; source under no-editor keeps its 403.
-        my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
-        return _invalid_mode_response() if $bad_mode;
         $mode ||= 'edit';
         return $self->_no_editor_shell_or_standing if $self->_editor_disabled && $mode eq 'source';
         $mode = 'render' if $self->_editor_disabled && $mode eq 'edit';
-        my $page = $self->{pages}->load_transient_page($token);
         $page->{meta}{raw_instruction} = $page->canonical_instruction;
         $page = $self->_page_with_runtime_state(
             $page,
@@ -1806,8 +1898,12 @@ sub apps_redirect_response {
 # Output: response array reference.
 sub legacy_ajax_response {
     my ( $self, %args ) = @_;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my %request_params = ( %{$params}, %{$body_params} );
+    return _transient_code_token_response()
+      if ( $request_params{file} // '' ) eq ''
+      && defined $request_params{token} && length $request_params{token};
     return _transient_url_forbidden_response() if !$self->_legacy_ajax_allowed( \%request_params );
     return $self->_legacy_ajax_response(
         params       => \%request_params,
@@ -1822,10 +1918,13 @@ sub legacy_ajax_response {
 # Output: response array reference.
 sub legacy_ajax_file_response {
     my ( $self, %args ) = @_;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my $ajax_file = $args{ajax_file} // '';
     my ( $params, $body_params ) = $self->_request_params(%args);
     my %request_params = ( %{$params}, %{$body_params}, file => $ajax_file );
-    return _transient_url_forbidden_response() if !$self->_legacy_ajax_allowed( \%request_params );
+    my %policy_params = %request_params;
+    delete $policy_params{token};
+    return _transient_url_forbidden_response() if !$self->_legacy_ajax_allowed( \%policy_params );
     return $self->_legacy_ajax_response(
         params       => \%request_params,
         remote_addr  => $args{remote_addr},
@@ -1840,6 +1939,7 @@ sub legacy_ajax_file_response {
 # Output: response array reference.
 sub skill_ajax_file_response {
     my ( $self, %args ) = @_;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my $skill_name = $args{skill_name} // '';
     my $ajax_file  = $args{ajax_file}  // '';
     return [ 400, 'text/plain; charset=utf-8', "Invalid skill name\n" ] if $skill_name eq '';
@@ -1857,7 +1957,9 @@ sub skill_ajax_file_response {
     my $dispatcher = $self->_skill_dispatcher;
     my $skill_spec = $dispatcher->resolve_route_segments( [ grep { $_ ne '' } split m{/+}, $skill_name ] );
     my $skill_layers = $skill_spec ? ( $skill_spec->{skill_layers} || [] ) : [];
-    return _transient_url_forbidden_response() if !$self->_legacy_ajax_allowed( \%request_params );
+    my %policy_params = %request_params;
+    delete $policy_params{token};
+    return _transient_url_forbidden_response() if !$self->_legacy_ajax_allowed( \%policy_params );
     return $self->_legacy_ajax_response(
         params          => \%request_params,
         saved_ajax_path => $saved_ajax_path,
@@ -2130,7 +2232,7 @@ sub legacy_app_response {
 # skill_route_response(%args)
 # Executes routes provided by installed skills.
 # Routes are namespaced under /skill/<repo-name>/<route>
-# Input: skill_name, route, query params, headers, and remote address.
+# Input: skill_name and route, optional route_path and custom_route_path, query params, headers, and remote address.
 # Output: response array reference.
 sub skill_route_response {
     my ( $self, %args ) = @_;
@@ -2148,14 +2250,16 @@ sub skill_route_response {
     $query_params = { _parse_query( _strip_editor_markers( $args{query} ) ) }
       if defined $args{query} && $args{query} ne '';
     return $dispatcher->route_response(
-        app          => $self,
-        body_params  => $body_params,
-        headers      => $args{headers} || {},
-        path         => $args{path} || '',
-        query_params => $query_params,
-        remote_addr  => $args{remote_addr},
-        route        => $route,
-        skill_name   => $skill_name,
+        app               => $self,
+        body_params       => $body_params,
+        custom_route_path => $args{custom_route_path},
+        headers           => $args{headers} || {},
+        path              => $args{path} || '',
+        query_params      => $query_params,
+        remote_addr       => $args{remote_addr},
+        route             => $route,
+        route_path        => $args{route_path},
+        skill_name        => $skill_name,
     );
 }
 
@@ -2184,6 +2288,7 @@ sub skill_static_file_response {
 # Output: response array reference.
 sub transient_action_response {
     my ( $self, %args ) = @_;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $headers = $args{headers} || {};
     my $path = $args{path} || '/action';
@@ -2743,6 +2848,14 @@ sub page_edit_post_response {
               )
               if $mode eq 'edit';
             $self->_decorate_skill_page_routes($page);
+            if ( $mode eq 'render' ) {
+                # Play renders the user's typed, unsaved skill
+                # content in memory. Its source door must keep
+                # the prior editor route: /source reads disk
+                # and would show different content.
+                $page->{meta}{in_memory_skill_render} = 1;
+                $page->{meta}{source_route} = $page->{meta}{edit_route};
+            }
         }
         my $revision;
         if ( $source_kind ne 'skill' ) {
@@ -2945,6 +3058,51 @@ sub _saved_page_exists {
     return eval { $self->{pages}->load_saved_page($id); 1 } ? 1 : 0;
 }
 
+# _saved_page_alias_unavailable($id)
+# Checks whether the app alias is occupied by a saved entry or page provider,
+# or rejected by the saved-page ID validator, so it cannot safely link to this
+# skill document.
+# Input: saved page id string.
+# Output: scalar true when the alias is unavailable; list context also returns
+#         whether a saved entry, rather than only a page provider, blocks Edit.
+sub _saved_page_alias_unavailable {
+    my ( $self, $id ) = @_;
+    return wantarray ? ( 0, 0 ) : 0 if !defined $id || $id eq '';
+    my $pages = $self->{pages};
+    return wantarray ? ( 0, 0 ) : 0 if !$pages || !$pages->can('read_saved_entry');
+    my $entry;
+    my $read_ok = eval { $entry = $pages->read_saved_entry($id); 1 };
+    if ( !$read_ok ) {
+        my $error = $@;
+        if ( defined $error && $error =~ /\AInvalid page (?:id|path)\b/ ) {
+            $error =~ s/\s+\z//;
+            warn "Saved page alias '$id' is unavailable; keeping the explicit skill route: $error\n";
+            return wantarray ? ( 1, 1 ) : 1;
+        }
+        if ( !defined $error
+            || $error !~ /\APage '\Q$id\E' not found(?: at .+ line \d+\.?)?\n?\z/ )
+        {
+            $error = "Could not read saved bookmark entry '$id'" if !defined $error || $error eq '';
+            $error =~ s/\s+\z//;
+            warn "Unable to inspect saved page alias '$id'; keeping the explicit skill route: $error\n";
+            return wantarray ? ( 1, 1 ) : 1;
+        }
+    }
+    my $resolver = $self->{resolver};
+    if ( blessed($resolver) && $resolver->can('providers') ) {
+        my $providers = $resolver->providers;
+        my $saved_entry_blocks_edit = defined $entry ? 1 : 0;
+        if ( ref($providers) ne 'ARRAY' ) {
+            warn "Page resolver providers must return an array reference; keeping the explicit skill route\n";
+            return wantarray ? ( 1, $saved_entry_blocks_edit ) : 1;
+        }
+        if ( grep { ref($_) eq 'HASH' && defined $_->{id} && $_->{id} eq $id } @{$providers} ) {
+            return wantarray ? ( 1, $saved_entry_blocks_edit ) : 1;
+        }
+    }
+    return wantarray ? ( defined $entry ? 1 : 0, defined $entry ? 1 : 0 ) : defined $entry ? 1 : 0;
+}
+
 # _named_page_exists($id)
 # Issue 612: a page standing under an /app id, saved bookmark or
 # smart-routed skill page alike - the same resolution the editor
@@ -3016,27 +3174,102 @@ sub _load_skill_named_page {
     return $self->_decorate_skill_page_routes($page);
 }
 
-# _decorate_skill_page_routes($page)
-# Stamps the canonical smart-routed browser URLs onto one loaded skill page so render and edit stay on /app/<skill>.
-# Input: skill page document object.
+# _decorate_skill_page_routes($page, %args)
+# Stamps canonical URLs onto a skill page and preserves its explicit route when the /app alias selects another document.
+# Input: skill page document object and optional explicit skill_name, route_path, and custom_route_path strings.
 # Output: the same page document object with browser route metadata attached.
 sub _decorate_skill_page_routes {
-    my ( $self, $page ) = @_;
+    my ( $self, $page, %args ) = @_;
     return $page if ref($page) ne 'Developer::Dashboard::PageDocument';
     return $page if ( $page->{meta}{source_kind} || '' ) ne 'skill';
     my $page_id = $page->id // '';
     return $page if $page_id eq '';
 
     my $page_url = $self->_saved_page_href($page_id);
+    if ( defined $args{skill_name} && defined $args{route_path} ) {
+        my ( $app_alias_unavailable, $saved_entry_blocks_edit ) =
+          $self->_saved_page_alias_unavailable($page_id);
+        my @page_segments = grep { $_ ne '' } split m{/+}, $page_id;
+        my $alias_spec = $self->_resolve_skill_route_spec(@page_segments);
+        my $alias_owned_by_other_skill = $alias_spec
+          && ( $alias_spec->{skill_name} // '' ) ne $args{skill_name};
+        my $alias_selects_another_page = 0;
+        if ( $alias_spec && !$alias_owned_by_other_skill ) {
+            my @alias_route = @{ $alias_spec->{route_segments} || [] };
+            if ( @alias_route && $alias_route[0] eq 'bookmarks' ) {
+                shift @alias_route;
+                $alias_selects_another_page = 1 if !@alias_route;
+            }
+            if (@alias_route) {
+                my $alias_page_id = join '/', $alias_spec->{skill_name}, @alias_route;
+                $alias_selects_another_page = 1 if $alias_page_id ne $page_id;
+            }
+        }
+        if ( $app_alias_unavailable || $alias_owned_by_other_skill || $alias_selects_another_page )
+        {
+            my $edit_alias_unavailable =
+              $saved_entry_blocks_edit || $alias_owned_by_other_skill;
+            my $skill_url;
+            if ( defined $args{custom_route_path} ) {
+                $skill_url = $self->_custom_route_href( $args{custom_route_path} );
+            }
+            else {
+                $skill_url = $self->_skill_route_href( $args{skill_name}, $args{route_path} );
+            }
+            if ( $skill_url ne '' ) {
+                $page->{meta}{render_route} = $skill_url;
+                $page->{meta}{edit_route}   = $edit_alias_unavailable ? '' : $page_url . '/edit';
+                $page->{meta}{source_route} = $skill_url . '?mode=source';
+                $page->{meta}{form_action}  = $edit_alias_unavailable ? '' : $page_url . '/edit';
+                return $page;
+            }
+            if ( defined $args{custom_route_path} ) {
+                delete @{$page->{meta}}{qw(render_route edit_route source_route form_action)};
+                return $page;
+            }
+        }
+    }
     $page->{meta}{render_route} = $page_url;
     $page->{meta}{edit_route}   = $page_url . '/edit';
-    $page->{meta}{source_route} = $page_url . '/edit';
+    $page->{meta}{source_route} = $page_url . '/source';
     $page->{meta}{form_action}  = $page_url . '/edit';
     return $page;
 }
 
+# _custom_route_href($path)
+# Encodes one decoded custom route as a local browser path while preserving
+# path separators and rejecting unsafe absolute paths.
+# Input: decoded absolute custom route path string.
+# Output: percent-encoded local path, or an empty string for unsafe input.
+sub _custom_route_href {
+    my ( $self, $path ) = @_;
+    return '' if !defined $path || ref($path) || $path !~ m{\A/(?!/)(.*)\z}s;
+    my $tail = $1;
+    return '' if $tail eq '' || $tail =~ /[\x00-\x1f\x7f]/;
+    my @segments = split m{/}, $tail, -1;
+    return '' if grep { $_ eq '.' || $_ eq '..' } @segments;
+    return '/' . join '/', map { uri_escape( _utf8_bytes($_) ) } @segments;
+}
+
+# _skill_route_href($skill_name, $route_path)
+# Builds a browser-facing explicit skill route, including all nested skill-name
+# segments, with each segment escaped once.
+# Input: skill name string and decoded skill route path string.
+# Output: canonical /skill/<name>/<route> href, or an empty string for invalid input.
+sub _skill_route_href {
+    my ( $self, $skill_name, $route_path ) = @_;
+    return '' if !defined $skill_name || $skill_name eq '';
+    return '' if !defined $route_path;
+    my @skill_segments = grep { $_ ne '' } split m{/+}, $skill_name;
+    my @route_segments = grep { $_ ne '' } split m{/+}, $route_path;
+    return '' if !@skill_segments;
+    return '' if !@route_segments && $skill_name !~ m{/};
+    return '' if grep { $_ eq '.' || $_ eq '..' } ( @skill_segments, @route_segments );
+    return '/skill/' . join '/', map { uri_escape( _utf8_bytes($_) ) } ( @skill_segments, @route_segments );
+}
+
 # _page_route_urls($page)
-# Resolves the browser edit/render/source URLs for one page, including explicit smart-routed skill aliases.
+# Resolves the canonical render, plain-text source, and editor URLs for one page, including smart-routed skill aliases.
 # Input: page document object.
 # Output: hash reference with page_url, form_action, edit, render, and source URL strings.
 sub _page_route_urls {
@@ -3071,7 +3304,7 @@ sub _page_route_urls {
         form_action => $is_saved ? $page_url . '/edit' : '/',
         edit        => $is_saved ? $page_url . '/edit' : ( $is_transient ? $self->{pages}->editable_url($page) : '' ),
         render      => $is_saved ? $page_url : ( $is_transient ? $self->{pages}->render_url($page) : '' ),
-        source      => $is_saved ? $page_url . '/edit' : ( $is_transient ? $self->{pages}->editable_url($page) : '' ),
+        source      => $is_saved ? $page_url . '/source' : ( $is_transient ? $self->{pages}->editable_url($page) : '' ),
     };
 }
 
@@ -7280,9 +7513,10 @@ sub _custom_skill_route_response {
     if ( ( $spec->{kind} || '' ) eq 'app' ) {
         return $self->skill_route_response(
             %args,
-            path       => $route_path,
-            route      => $spec->{route_id},
-            skill_name => $spec->{skill_name},
+            path              => $route_path,
+            route             => $spec->{route_id},
+            skill_name        => $spec->{skill_name},
+            custom_route_path => $route_path,
         );
     }
     if ( ( $spec->{kind} || '' ) eq 'ajax' ) {
@@ -7689,13 +7923,7 @@ sub _legacy_ajax_response {
     my $type  = $params->{type} || 'text';
     my $code;
     my $saved_path = '';
-    if ( defined $params->{token} && length $params->{token} ) { my $token = $params->{token};
-        $code = eval { decode_payload($token) };
-        # Issue 656: never the raw $@, which names the module by
-        # its absolute install path.
-        return [ 400, 'text/plain; charset=utf-8', _ajax_error_bytes($@) ] if $@;
-    }
-    elsif ( ( $args{saved_ajax_path} // '' ) ne '' ) {
+    if ( ( $args{saved_ajax_path} // '' ) ne '' ) {
         $saved_path = $args{saved_ajax_path};
         return [ 404, 'text/plain; charset=utf-8', "Ajax handler not found\n" ] if !-f $saved_path;
     }
@@ -7719,6 +7947,13 @@ sub _legacy_ajax_response {
             File::Spec->catdir( $runtime_root, 'dashboards', 'ajax' ),
             empty_fallback => 0,
           );
+    }
+    elsif ( defined $params->{token} && length $params->{token}
+        && ( $params->{file} // '' ) eq '' ) { my $token = $params->{token};
+        $code = eval { decode_payload($token) };
+        # Issue 656: never the raw $@, which names the module by
+        # its absolute install path.
+        return [ 400, 'text/plain; charset=utf-8', _ajax_error_bytes($@) ] if $@;
     }
     else {
         return [ 400, 'text/plain; charset=utf-8', "missing token\n" ];
@@ -7783,10 +8018,12 @@ sub _ajax_content_type {
 # precedence over file and saved_ajax_path, so a request carrying a token reaches
 # tokenized code execution no matter what file value travels beside it.
 # Input: flat request parameter hash reference.
-# Output: boolean true when no token is present or transient token URLs are enabled.
+# Output: boolean true when no caller token is present, a saved file is selected,
+# or transient token URLs are enabled for the bare token route.
 sub _legacy_ajax_allowed {
     my ( $self, $params ) = @_;
     return 1 if ref($params) ne 'HASH';
+    return 1 if ( $params->{file} // '' ) ne '';
     return 1 if ( $params->{token} // '' ) eq '';
     return _transient_url_tokens_allowed();
 }
@@ -7807,6 +8044,7 @@ sub _legacy_ajax_allowed {
 # per-user ownership tracking is added.
 sub ajax_singleton_stop_response {
     my ( $self, %args ) = @_;
+    return $self->_no_editor_shell_or_standing if $self->_editor_disabled;
     my ($params) = $self->_request_params(%args);
     my $singleton = $self->{runtime}->_normalize_saved_ajax_singleton( $params->{singleton} );
     return [ 500, 'text/plain; charset=utf-8', "Singleton worker did not stop\n" ]
@@ -8065,7 +8303,9 @@ sub _saved_render_redirect_response {
 }
 
 # _top_chrome_html($page, $urls, $options)
-# Builds the shared top-of-page chrome for edit and render views.
+# Builds shared top-of-page chrome. Saved render views link Share to render,
+# View Source to plain text, and Edit to the editor; editor and transient
+# chrome retain their established doors.
 # Input: page document object, hash reference of edit/render/source
 # URLs, and an optional options hash reference. Under
 # identity_in_caller the caller already shows the user and
@@ -8080,14 +8320,27 @@ sub _top_chrome_html {
     $options ||= {};
     my $identity_in_caller = $options->{identity_in_caller} ? 1 : 0;
     my $readonly = $self->_editor_disabled;
-    my $share = $readonly ? '' : ( $urls->{edit}   || '' );
+    my $mode  = $page->mode || 'edit';
+    my $source_kind = $page->{meta}{source_kind} || '';
+    my $saved_render = $mode eq 'render'
+      && ( $source_kind eq 'saved' || $source_kind eq 'skill' )
+      && !$page->{meta}{in_memory_skill_render};
+    my $share = $readonly ? '' : ( $saved_render ? ( $urls->{render} || '' ) : ( $urls->{edit} || '' ) );
+    # A rendered page id ending in /source or /edit collides with
+    # the source and editor routes. Keep the render marker on its
+    # Share href so following the link dispatches the page itself.
+    my $page_id = $page->id // '';
+    $share .= '?dd_render=1'
+      if $saved_render && $share =~ m{\A/app/}
+      && $page_id =~ m{.+/(?:source|edit)\z};
     my $play  = $readonly ? '' : ( $urls->{render} || '' );
     my $src   = $readonly ? '' : ( $urls->{source} || '' );
-    my $mode  = $page->mode || 'edit';
     my $ctx   = $page->{meta}{request_context} || {};
     my @links;
     push @links, qq{<button type="button" class="chrome-button" id="play-button" data-play-url="} . _escape_html_attr($play) . qq{" title="Open the rendered page" aria-label="Open the rendered page">Play</button>} if $mode ne 'render' && $play ne '';
     push @links, qq{<a href="} . _escape_html_attr($src) . qq{" id="view-source-url">View Source</a>} if $mode ne 'edit' && $src ne '';
+    push @links, qq{<a href="} . _escape_html_attr( $urls->{edit} || '' ) . qq{" id="edit-url">Edit this page</a>}
+      if $saved_render && !$readonly && ( $urls->{edit} || '' ) ne '';
     push @links, q{<a href="/logout" id="logout-url">Logout</a>}
       if !$identity_in_caller && ( $ctx->{tier} || '' ) eq 'helper';
     my $nav = join ' ', @links;
@@ -8114,6 +8367,7 @@ sub _top_chrome_html {
       );
     my $ws_port = $self->_web_settings->{websocket_port} || 7531;
     my $script_html = $hide_indicators ? q{} : <<'HTML';
+<div id="bridge-disconnected" role="status" hidden style="margin:0 0 12px;padding:8px 12px;border:1px solid #b3261e;color:#b3261e">Live updates disconnected - reconnecting. The page may be showing stale data.</div>
 <script src="/js/websocket.js"></script>
 <script>
 (function() {
@@ -8194,6 +8448,16 @@ sub _top_chrome_html {
     topRows.push(row);
     paintTopStatus();
   }
+  // Issue 547: the bridge standing is shown, never silent.
+  // A browser refuses an expired or untrusted wss certificate
+  // before JavaScript sees a reason, so the page shows
+  // disconnected, not why; a successful open clears it.
+  D2WS.onstate(function(state) {
+    var node = document.getElementById('bridge-disconnected');
+    if (!node) return;
+    if (state === 'disconnected') node.hidden = false;
+    else if (state === 'open' || state === 'reconnected' || state === 'closed') node.hidden = true;
+  });
   D2WS.connect({ port: __WS_PORT__ });
   D2WS.subscribe('ws:collectors', function(frame) {
     var payload = frame && frame.json;
@@ -8574,8 +8838,9 @@ sub _prompt_summary {
 
 # _page_status_payload($unchanged_ref, $skip_when_unchanged)
 # Builds the `/system/status` payload from the indicator store.
-# Invalidates cached prompt text whenever synchronization changes configured or
-# persisted indicator data, including when the status route synchronizes first.
+# Invalidates cached status and prompt responses whenever the collector
+# projection changes or synchronization changes persisted indicator data,
+# including when the status route synchronizes first.
 # Input: optional scalar reference receiving the sync freshness result, and an
 #        optional boolean that allows a caller with a validated cached response
 #        to skip building an identical payload. A validated config snapshot
@@ -8611,6 +8876,15 @@ sub _page_status_payload {
         # label and its unflagged Latin-1 twin identically, so a
         # swap between standing twins read unchanged and the
         # indicator never updated.
+        my $collector_config_valid = 1;
+        if ( $self->{config}->can('indicator_collector_config_valid') ) {
+            $collector_config_valid = $snapshot
+              ? $self->{config}->indicator_collector_config_valid(
+                merged_config        => $snapshot->{merged_config},
+                skill_config_entries => $snapshot->{skill_config_entries},
+              )
+              : $self->{config}->indicator_collector_config_valid;
+        }
         my $collector_jobs_signature;
         if ( ref($snapshot) eq 'HASH' ) {
             $collector_jobs_signature = $snapshot->{indicator_collectors_signature};
@@ -8622,19 +8896,62 @@ sub _page_status_payload {
         else {
             $collector_jobs_signature = json_encode_stored($collectors);
         }
-        my $sync = $indicators->sync_collectors(
-            $collectors,
-            return_indicators            => 1,
-            return_unchanged             => 1,
-            skip_indicators_if_unchanged => $skip_when_unchanged ? 1 : 0,
-            collector_jobs_signature    => $collector_jobs_signature,
-        );
-        if ( ref($sync) eq 'HASH' ) {
-            my $sync_unchanged = $sync->{unchanged} ? 1 : 0;
-            $$unchanged_ref = $sync_unchanged if ref($unchanged_ref) eq 'SCALAR';
-            delete $self->{_prompt_summary_cache} if !$sync_unchanged;
+        my $previous_collector_jobs_signature = $self->{_collector_jobs_signature};
+        my $collector_projection_changed = 0;
+        if ( !defined $previous_collector_jobs_signature
+            || $previous_collector_jobs_signature ne $collector_jobs_signature )
+        {
+            $collector_projection_changed = 1;
+            delete $self->{_status_body_json_cache};
+            delete $self->{_prompt_summary_cache};
+            $self->{_collector_jobs_signature} = $collector_jobs_signature;
+            $$unchanged_ref = 0 if ref($unchanged_ref) eq 'SCALAR';
         }
-        $inventory = $sync->{indicators} if ref($sync) eq 'HASH' && ref($sync->{indicators}) eq 'ARRAY';
+        if ( !$collector_config_valid ) {
+            # A malformed declaration is not an explicit deletion. Keep only
+            # managed rows from the last valid projection, including a truly
+            # empty projection, while reading unmanaged indicators afresh so
+            # their independent updates keep flowing through both status
+            # surfaces. If no valid projection has been observed yet, current
+            # managed rows are the conservative baseline.
+            my @current_inventory = $indicators->list_indicators;
+            my $last_valid = $self->{_last_valid_collector_inventory};
+            my $managed_source = ref($last_valid) eq 'ARRAY'
+              ? $last_valid
+              : \@current_inventory;
+            my @managed = grep { ref($_) eq 'HASH' && $_->{managed_by_collector} }
+              @{$managed_source};
+            my @unmanaged = grep { ref($_) eq 'HASH' && !$_->{managed_by_collector} }
+              @current_inventory;
+            $inventory = [ $indicators->_sort_indicators( @managed, @unmanaged ) ];
+        }
+        else {
+            my $sync = $indicators->sync_collectors(
+                $collectors,
+                return_indicators            => 1,
+                return_unchanged             => 1,
+                skip_indicators_if_unchanged => $skip_when_unchanged && !$collector_projection_changed ? 1 : 0,
+                collector_jobs_signature    => $collector_jobs_signature,
+            );
+            if ( ref($sync) eq 'HASH' ) {
+                my $sync_unchanged = $sync->{unchanged} && !$collector_projection_changed ? 1 : 0;
+                $$unchanged_ref = $sync_unchanged if ref($unchanged_ref) eq 'SCALAR';
+                delete $self->{_prompt_summary_cache} if !$sync_unchanged;
+            }
+            $inventory = $sync->{indicators} if ref($sync) eq 'HASH' && ref($sync->{indicators}) eq 'ARRAY';
+        }
+        # Issue 548: no indicator collector configured is a
+        # truly empty collector set, not the standing records
+        # an empty sync returns. Managed collector indicators
+        # left on disk by a deletion of every collector must
+        # not draw again; indicators nobody's collector
+        # manages stand untouched.
+        if ( $collector_config_valid && ref($collectors) eq 'ARRAY' && !@{$collectors} && defined $inventory ) {
+            $inventory = [ grep { ref($_) ne 'HASH' || !$_->{managed_by_collector} } @{$inventory} ];
+        }
+        if ( $collector_config_valid && ref($inventory) eq 'ARRAY' ) {
+            $self->{_last_valid_collector_inventory} = [ @{$inventory} ];
+        }
         return undef
           if $skip_when_unchanged
           && ref($unchanged_ref) eq 'SCALAR'
@@ -8770,7 +9087,10 @@ sub _static_file_roots {
       : undef;
     my @runtime_roots    = $paths ? $paths->runtime_roots    : ();
     my @dashboards_roots = $paths ? $paths->dashboards_roots : ();
-    my $cache_key = join "\n", $type, ( $ENV{HOME} || $ENV{USERPROFILE} || '' ), @runtime_roots, @dashboards_roots;
+    my $home = Developer::Dashboard::PathRegistry::_resolved_home_from_env() || '/root';
+    my $home_paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    my $normalized_home = $home_paths->home;
+    my $cache_key = join "\n", $type, $normalized_home, @runtime_roots, @dashboards_roots;
 
     my $cache = $self->{_static_file_roots_cache} ||= {};
     return @{ $cache->{$type}{roots} }
@@ -8787,13 +9107,7 @@ sub _static_file_roots {
         push @roots, $root if !$seen{$root}++;
     }
 
-    my $home_root = File::Spec->catdir(
-        $ENV{HOME} || $ENV{USERPROFILE} || '/root',
-        '.developer-dashboard',
-        'dashboard',
-        'public',
-        $type
-    );
+    my $home_root = $home_paths->home_path( '.developer-dashboard', 'dashboard', 'public', $type );
     push @roots, $home_root if !$seen{$home_root}++;
 
     $cache->{$type} = { key => $cache_key, roots => \@roots };
@@ -8997,7 +9311,10 @@ request-local path-identity, runtime-layer, installed-skill, web-settings,
 merged-config, and Template Toolkit service scopes. Nested page/nav rendering
 can reuse one Template Toolkit service for the same ordered include roots
 during that request; runtime-layer directory snapshots and path identities are
-discarded on return. The preferred host-address candidate list is retained on
+discarded on return. That snapshot never serves the auth seat:
+auth and session roots are re-judged strict on their own road, so
+an unjudgeable name is loud or no session there, never a cached
+absence. The preferred host-address candidate list is retained on
 the worker for five seconds and is refreshed after expiry.
 
 Input: constructor dependencies for C<new>; normalized path, query, method,
@@ -9109,10 +9426,16 @@ C<login_response> executes the helper login submission. The adapter calls it
 without authorisation, since a login cannot require a session, so the cross-site
 rejection runs here directly: a foreign page must not be able to log a victim
 into an attacker-chosen helper account. C<logout_response> carries the same
-guard, its route being reachable by a plain GET, and it does more than expire
-the session: when the session's role is helper and it names a user, that helper
-account is removed before the session is deleted, so the same account is not
-there to log in again. C<authorized_login_redirect_response> answers a request
+guard, its route being reachable by a plain GET, and ends the presented
+session only: it deletes that one session record - by the presented id
+where the record stands but cannot be read, a live record bound to
+another address excepted - and expires the cookie, answering 500 by name
+where storage refuses the deletion rather than a clean redirect beside a
+live session. The helper account is kept and the user's other sessions
+stand until expiry or revoke, and no standing account is required, so a
+revoked, legacy or gone-account session can still end its own record and
+the same account can log in again. The redirect is to the dashboard home
+route for the loopback-admin tier and to C</login> otherwise. C<authorized_login_redirect_response> answers a request
 that reaches C</login> already authorised, with nothing left to log in to, by
 redirecting it to the dashboard home route rather than dead-ending the
 loopback-admin tier on a 404. Its arguments are unused; the target is fixed.

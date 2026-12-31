@@ -139,17 +139,15 @@ sub live_supervisors {
     opendir my $dh, '/proc' or return @found;
     while ( my $entry = readdir $dh ) {
         next if $entry !~ /\A[0-9]+\z/;
-        # Title identity first, for the same reason the finder uses it: the
-        # loop-name environment marker used to be inherited by every spawned
-        # child process, so counting on it counted a collector's own worker
-        # as a second supervisor. That no longer holds: a loop carries the
-        # marker in its INITIAL environ and deletes it from %ENV before
-        # spawning any worker, so no worker carries it, and the marker is a
-        # safe second identity here. It is also the one that works where the
-        # title cannot be observed at all - under qemu user-mode emulation
-        # the guest's $0 write never reaches the host's /proc, so exact
-        # title equality can never match there.
-        my $running = $runner->_read_process_title($entry);
+        # Avoid the ps fallback for kernel threads and vanished entries just as
+        # the production finder does: neither has a readable nonempty cmdline.
+        # A live collector loop has a nonempty title in cmdline on Linux; where
+        # that title is not visible, the exact environment marker below remains
+        # the portable identity check.
+        my $cmdline = $runner->_read_proc_file("/proc/$entry/cmdline");
+        my $running = defined $cmdline && $cmdline ne ''
+          ? $runner->_read_process_title($entry)
+          : undef;
         if ( defined $running && $running eq $runner->_process_title($collector) ) {
             push @found, $entry;
             next;
@@ -631,12 +629,9 @@ sub _read_optional_file {
     local *Developer::Dashboard::CollectorRunner::_read_proc_file = $real_proc_reader;
 }
 
-# The other half of the new condition at line 1184 (defined $cmdline && $cmdline
-# eq ''): an UNREADABLE cmdline (undef, not empty) is the genuine vanished-
-# between-readdir-and-read race the ps fallback was always meant for, and it
-# must still reach _read_process_title rather than being skipped by the new
-# empty-cmdline guard - undef is not empty-string, so the new `next` must NOT
-# fire for it.
+# An UNREADABLE cmdline (undef) is the genuine vanished-between-readdir-and-
+# read race. It must be skipped before _read_process_title can launch a ps
+# fallback for a process that no longer exists.
 {
     my $vanished_like = "vanished-probe-$$";
     no warnings 'redefine';
@@ -661,8 +656,8 @@ sub _read_optional_file {
         'a scan where every candidate looks vanished finds no managed loop' );
     SKIP: {
         skip 'scanning procfs candidates requires Linux procfs', 1 if !-d '/proc';
-        ok( $title_reader_calls > 0,
-            'an unreadable cmdline reaches the process title reader' );
+        is( $title_reader_calls, 0,
+            'an unreadable cmdline is skipped before the process title reader' );
     }
 
     local *Developer::Dashboard::CollectorRunner::_read_proc_file = $real_proc_reader;

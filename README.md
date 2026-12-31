@@ -125,6 +125,14 @@ and [Skills System](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide
 structured data, managing pages, and running repeatable tasks.
 - **Collectors and prompt status** for scheduled checks whose latest results can
 appear in the browser and shell prompt.
+
+    WebSocket command completion preserves the child's exit code and signal in
+    the closing envelope. On Windows, the native spawn layer retains the process
+    handle before the child resumes, so even a fast command keeps a readable exit
+    code until the bridge captures it. If a native status read raises an
+    exception, the server logs a warning and reports an unknown status rather
+    than treating the command as successful.
+
 - **WebSocket close handling** preserves a received close status and reason.
 Invalid UTF-8 text is never routed and closes with code 1007. These close
 frames drain behind buffered output within the existing bounded deadline, so
@@ -139,6 +147,24 @@ At the drain cap, ordinary peer closes cannot displace pending server eviction
 or overflow closes, and an output-loss close keeps its 4002 classification.
 Invalid UTF-8 after an overflow latch also keeps 4002; invalid text without a
 prior output loss still closes with 1007.
+A connection admitted through the helper-session gate is checked about once
+per second and before every command send. Rotation, removal, logout, explicit
+revocation or expiry removes it from producers and starts a bounded drain;
+the \`session\_revoked\` refusal is best effort, while the connection closes
+inside the ten-second bound. An already-draining connection keeps its queued
+close frame and priority; revocation shortens its deadline to the earlier of
+the existing deadline and the remaining bound, capped by a shorter liveness
+setting. An expired budget closes immediately. No later command input or
+producer output is accepted.
+TLS handshakes keep connections registered while OpenSSL reports `WANT_READ`
+or `WANT_WRITE`, comparing the numeric error codes even when their display
+strings differ. Transient `EAGAIN` while reading pending TLS bytes preserves
+the client for a later readable retry. Once 64 clients are open, the next
+valid WebSocket upgrade receives HTTP 503 with `Connection: close` before any
+HTTP 101 response, so the browser keeps its failed connection and reconnects
+under its normal backoff. The refusal increments the visible
+handshake-refusal count, logged on the first refusal and every 64th refusal
+after it.
 At a mixed drain cap, the oldest ordinary drain is selected first; only
 server-owned eviction and overflow closes can claim priority, never a peer
 close that echoes those status codes. Input for a command remains locally
@@ -289,10 +315,58 @@ The Unix bootstrap accepts an existing host Perl from `5.40.5`
 distribution's own `5.40.0` floor, which is a floor and never a pin. The
 isolated perlbrew fallback is Linux only: on Alpine, Debian, Ubuntu, or
 Fedora, a host Perl below that minimum makes it install
-`perlbrew --notest install` of that Perl, with no threads flag, so whether
-the WebSocket streams start under it depends on how that Perl was built -
-streams need interpreter threads, and a Perl without them serves pages
-with no streams. On macOS there is no perlbrew fallback, but no Perl need
+`perlbrew --notest install` of that Perl, with no threads flag. The product
+WebSocket service runs in a dedicated companion process and works without
+interpreter threads; plain GoRoutine `go` callbacks still require an
+ithreads Perl. Check `perl -V:useithreads` rather than assuming how a Perl
+was built. The WebSocket runtime calls GoRoutine's stdin-EOF helper by its
+fully qualified name, so loading either WebSocket module does not depend on
+that helper being exported. The companion receives an allowlisted runtime
+environment for layered path setup and the same checker filter as the parent,
+plus a separate full parent environment snapshot for command launches. Skill
+and runtime layers update this command snapshot without losing unchanged
+values. POSIX companions run in a separate process group so terminal-directed
+SIGINT does not signal both the web parent and companion. If shutdown does not
+complete after the control pipe closes, the owner keeps the child pid and
+permits a later stop retry instead of killing a process that may still own
+command producers. Companion shutdown uses the earlier of its two-second wait
+limit and any inherited shared stop deadline. If the child has exited but readiness-file cleanup fails,
+the saved exit result lets a later stop retry cleanup without waiting on the
+same pid again. A serving-loop exception triggers explicit producer, client,
+listener, and registry cleanup before a replacement generation starts;
+cleanup failures stop the supervisor. A Windows registry replacement race
+keeps the last complete producer snapshot for the next read. A companion
+startup failure that permits degraded serving leaves plain HTTP pages
+available, with live streams unavailable. A WebSocket bind failure aborts
+background startup, stops the web child, and raises an error.
+Windows challenge-file ACL verification retries an account-name mismatch with
+the canonical identity from bounded `whoami` and keeps the fail-closed result
+if the identities still do not match. The owner-only challenge ACL uses
+Windows PowerShell ACL APIs in one bounded invocation to remove inherited and
+explicit entries before granting the current user full control. Path and
+identity travel as encoded data, not PowerShell source. Unflagged native paths
+and account components are decoded separately with the active Windows ANSI
+code page before UTF-8 encoding; redirected `icacls` and `whoami` output uses
+the OEM code page only when Encode supports that page. Already-decoded Unicode
+is preserved. The bounded Windows PowerShell 5.1 child receives its system
+module directory and safe optional program-wide and user directories, excluding
+inherited PowerShell 7 paths and unsafe optional roots.
+If a Windows ACL update reports failure, a fresh ACL read must
+still prove the path is owner-only before startup can continue; broad or
+unreadable ACLs fail closed so runtime secrets are not used with inherited
+access. When the all-collectors stream is available, each tab gets
+its own status snapshot and later collector changes reach every open tab on
+the next tick. A temporary empty builder result does not wipe tabs; a valid
+empty projection from deleted collectors or collectors hidden with
+`prompt_visible = 0` does. Command closing frames carry the exit code or
+signal; status-bearing closings resolve only with exit code zero, while the
+legacy fieldless ordinary-finished closing still resolves. Malformed
+collector configuration cannot authorise removal of managed indicator rows;
+unavailable managed inventory is treated the same way, and rows remain until
+a valid configuration and inventory are available. Configured indicator
+names are used consistently by status validation and visibility checks, and
+layered status validation stops after the first valid record. On macOS there
+is no perlbrew fallback, but no Perl need
 stand first either: the Homebrew packages, `perl` among them, are
 installed first and that Perl is preferred, so the minimum stops the run
 only where the Homebrew Perl is still below `5.40.5` or a custom manifest
@@ -470,6 +544,12 @@ at all, so a checkout-local tree built for another Perl cannot shadow the
 modules you named. If neither home variable is set, it uses only the
 project-local candidate and emits no undefined-variable warning.
 
+On Windows, a bare drive value such as `D:` is resolved through that drive's
+current directory before it becomes the home path. Home-relative runtime,
+configuration, skill, source and workspace paths use `PathRegistry` joins, so
+a drive-relative path such as `D:Users\casey` stays drive-relative and a
+rooted path such as `D:\Users\casey` stays rooted.
+
 ## First Run
 
 Initialise the runtime:
@@ -530,6 +610,16 @@ alias points inside the current home directory, the stored config uses
 runtime remains portable across different developer accounts. Re-adding an
 existing alias updates it without error, and deleting a missing alias is also
 safe.
+
+On Windows, a bare drive supplied as `HOME` or `USERPROFILE` is resolved at
+intake to that drive's current directory. Child paths then use the shared home
+path registry, so drive-root paths are not selected by an individual feature.
+In plain `.env` values, a leading `~`, `$HOME`, or `${HOME}` uses this
+normalized home. Only the separator immediately after the marker is
+normalized; the remaining text is preserved, including command arguments and
+URLs. Leading `.` and `..` components are consumed in sequence and resolved
+lexically against the configured home spelling, including for rooted or
+symlinked homes. The remaining suffix is preserved literally.
 
 For `d2 paths`, the global alias view and skill-qualified aliases
 share one installed-skill configuration inventory. Each participating skill's
@@ -712,6 +802,25 @@ Its `runtime.json` metadata is rewritten
 only when missing, stale, or not owner-only; an unchanged owner-owned regular
 file is left untouched, and a metadata symlink is refused.
 
+Before the housekeeper removes an aged, non-active state root, it walks the
+whole root for collector and supervisor pidfiles and JSON records, including
+persisted worker PID lists and token maps. Any live or unproven PID, EPERM
+probe, unreadable record, incomplete directory census, or unknown supervisor
+state keeps the root and all its records unchanged. Collector directories are
+inspected even when their names contain \`.pid\` or \`.json\`. A torn record is
+eligible for age-based removal only after the existing age threshold and only
+when the full walk finds no live holder. A collector loop record with an
+ active or unknown status and no valid numeric PID also keeps its root.
+complete worker PID array or token map is recovered from a torn loop record
+only when its key is an object member, while a \`null\` collection means there
+are no workers. An incomplete worker collection keeps the root because its
+holders cannot be fully inspected. A file read error after partial bytes also keeps the root. A
+live or unproven collector PID that appears after the census is checked again
+before removal. Final rechecks probe every distinct positive numeric token in
+unchanged collector and supervisor PID files, including tokens after a non-bare
+first line; new or changed invalid entries remain refusals.
+The housekeeper result names each retained root and gives the reason.
+
 For each path-registry instance, the account name used in the state-root path
 is reused while the relevant environment values stay unchanged; changes to
 those values are detected and resolved again.
@@ -780,6 +889,49 @@ Start the local app:
 
     d2 serve
 
+Open a saved page at its rendered route, `/app/<id>`. On a saved
+page render, Share or Bookmark This Page links to that canonical render,
+View Source opens the plain-text `/app/<id>/source` route, and
+Edit this page opens `/app/<id>/edit`. Nested page ids keep their
+path segments, and encoded characters are escaped once. If an id ends in
+`/source` or `/edit` after a preceding path segment, its Share link adds
+`?dd_render=1` so the dispatcher opens the rendered page instead of the
+colliding source or editor route; bare IDs `source` and `edit` keep ordinary
+Share URLs. These rendered-page links do not change the root editor's existing
+Share link. When a saved bookmark occupies or invalidates the `/app` alias of an
+explicitly opened /skill route, Share and View Source stay on that skill route.
+The same applies when a child skill owns the longer smart route for a parent
+dashboard. A custom route remains the Share and View Source destination when
+its /app alias selects a child skill; decoded custom path segments are
+percent-encoded once. Legacy `/app` `bookmarks` handling is
+also included in that alias check: if consuming the prefix would select a
+different dashboard, Share and View Source stay on the explicit skill route.
+Edit remains available when only the render alias consumes the prefix and
+`/app/<id>/edit` still resolves to the requested dashboard; it is omitted
+when the editor alias resolves elsewhere. Nested skill identities dispatch by longest installed
+prefix. A `/skill` URL ending at a nested child skill serves that child's
+index instead of a same-named parent route; a bare top-level
+`/skill/<name>` route remains unavailable. When a saved bookmark or
+provider shadows its `/app` alias, a nested skill whose route tail is empty
+keeps its bare `/skill` URL for Share and View Source, so a deeper installed
+skill named `index` cannot take over those links. Registered page providers
+also reserve their `/app` aliases, so explicit skill Share
+links do not open a provider page. If only a provider owns the rendered alias
+and no saved bookmark does, Edit remains because its editor route still
+resolves to the skill document. Malformed provider inventories warn and keep
+the explicit skill route. Invalid saved aliases and other saved-entry read
+failures stay visible as warnings while the explicit skill route remains
+available. Edit is omitted when a saved bookmark or another skill makes its
+alias resolve to a different document; a raw
+URL bookmark's editor route keeps its 409 response because the entry is not
+editable. The ordinary /app route keeps saved-bookmark precedence, including
+redirects for raw URL entries. A skill Play
+POST renders typed content in memory, so its existing View Source door stays
+on the editor route; the source route reads the stored skill file instead.
+
+With `d2 serve --no-editor`, these rendered Share, View Source, and Edit
+links are hidden and the direct editor and source routes remain guarded.
+
 Open the root path with no bookmark path to get the free-form bookmark editor directly. The browser now splits bookmark sections into separate editor blocks instead of making you manage one long source textarea by hand, but it still saves the same on-disk bookmark file format behind the scenes.
 
 Keyboard or pointer focus on any editor control shows a 2px blue (`#2273c2`) ring around the whole editor block, including its label and editor surface. The shared `.editor-block:focus-within` rule covers instruction blocks, multiline title areas and single-line title fields. The ring uses a shadow, so gaining or losing focus does not change block dimensions or scroll geometry. The title input clears its native outline to avoid a second indicator. In forced-colours mode, the whole block receives a 2px `CanvasText` outline with a 2px offset so focus remains visible when the operating system suppresses box shadows.
@@ -790,7 +942,7 @@ An existing bookmark that the editor cannot read is shown as uneditable. Save, P
 
 On Windows, wide page-reparse checks and directory-watch registration interpret the exact filesystem path bytes through the active Windows ANSI code page (ACP). ACP 65001 uses Encode's `UTF-8` name directly. This keeps nested page saves and watches aligned with the name that the byte filesystem road placed on disk, including non-ASCII ancestor bytes. This path does not add support for names outside the active ACP; Linux and macOS paths are unchanged.
 
-If you start the web service with `d2 serve --no-editor` or `d2 serve --no-endit`, the browser stays read-only instead and direct editor/source routes are blocked.
+If you start the web service with `d2 serve --no-editor` or `d2 serve --no-endit`, the browser stays read-only. The server refuses direct editor/source routes, action POSTs, executable Ajax and skill routes, registered skill API routes, WebSocket command subscriptions, attach requests, and input sent to a running command. Caller-supplied transient page and Ajax CODE tokens are refused in both modes, whether they arrive in the query or form body. A transient page token containing Template Toolkit directives is also refused, since templates can call Perl helpers even without a CODE section. Saved `/ajax/<file>` and `/ajax?file=<file>` handlers keep a request parameter named `token` as handler data and never decode it as transient CODE. Configured saved-page rendering remains available. Login/logout, static assets, status reads, `ws:collectors`, and `d2.ws.status` remain available. In normal editor mode, saved actions and executable Ajax/skill routes still work; transient CODE tokens remain refused.
 
 If you start it with `d2 serve --no-indicators` or `d2 serve --no-indicator`, the right-top browser chrome is cleared while normal page rendering still works.
 
@@ -934,26 +1086,158 @@ processes with `taskkill`. So a name-rejecting Perl
 is supported on the central path and not promised a clean stop on every
 path; that gap is a defect, not a property.
 
+Stop commands and process scans share one 180-second wall-clock deadline.
+A timeout or unreadable scan cannot be reported as a clean stop. On POSIX,
+if a saved-Ajax worker is live while its process-tree census cannot be read,
+the worker record is marked unjudged. A later successful listing does not
+clear that mark because a child may have left the visible tree during the
+unreadable interval; the record is kept and the stop reports the uncertainty.
+An empty process-tree result is unknown as well as a failed read, both for the
+initial census and for records published during escalation. Saved Ajax record
+locks use nonblocking waits during a stop. Before consuming a record, cleanup
+holds the same sibling lock as publishers, reloads the current generation,
+sticky unjudged mark and retained child pairs, and keeps the record if that
+state cannot be judged clear. It takes a fresh process listing to judge the
+reloaded pairs. Escape cleanup follows the same rule. When cleanup keeps a
+record, newly merged retained child pairs are written back while the sibling
+lock is still held. A signal escape re-entering interrupted cleanup keeps the
+record without reacquiring its active lock.
+Bounded external commands leave up to 2.5 seconds inside that deadline for
+termination and reaping; a command is not started when that cleanup window
+cannot be preserved.
+Windows shutdown polling uses the same deadline-charged wait and passes the
+runtime sleep callback so its polling seam remains observable.
+The Windows taskkill helper gets a bounded chance to finish the process tree
+before fallback cleanup; helper cleanup and command reaping stay inside the
+reserved deadline window.
+Bounded POSIX command cleanup keeps the process-group leader unreaped until
+the final signal is sent to any surviving group members, preventing a reused
+group id from receiving that signal. An all-scope restart reports collectors
+that remain live as `left standing` entries in its result, with their stop
+details. Automatic restart selection excludes manual collectors even when a
+structured stop result says they stopped; manual jobs remain on-demand.
+Windows listener discovery accepts only the specific no-match response as an
+empty listener table. Other query errors refuse a clean stop, and a missing
+per-process title reader has no alternate road and also refuses. Per-pid `ps`
+title and creation-time queries accept the silent missing-pid result as an
+absent process while still refusing timeouts and real scan errors. A
+creation-time query also refuses when `ps` cannot start.
+Web-state and collector publication locks poll nonblocking against the shared
+stop deadline and retain state when the lock cannot be acquired in time.
+Collector status and log locks use the same deadline during stop operations and
+keep their established blocking behavior outside a stop. Stop status updates
+run before loop-file removal, and internal cleanup clears stale running counters
+without recording a user-stop timestamp. If a collector removes its own loop
+files after TERM, the waiting stop still reconciles status under the publication
+lock. Internal rollback, watchdog, and update stops do not create user-stop
+records.
+Unconfirmed collector cleanup remains an unclean stop result. Post-KILL confirmation
+uses that same deadline. Internal restart returns
+detailed stop results without recording idle collectors as user-stopped.
+Configured automatic idle collectors still take part in restart selection;
+manual collectors remain on-demand. A surviving supervisor and any automatic
+restarts withheld by it remain explicit in the result.
+
 Create a helper login user:
 
     d2 auth add-user <username> <password>
+
+Inspect helper accounts and their standing browser sessions:
+
+    d2 auth list-users
+    d2 auth list-sessions
+
+Revoke sessions while retaining the helper account:
+
+    d2 auth revoke-sessions <username>
+    d2 auth revoke-sessions --all
+
+The session listing shows only an eight-character session-id prefix. The
+account listing omits password salts and hashes. Bulk revocation attempts
+every account it can reach and exits with a named failure if any account
+could not be judged or updated; restore the affected storage and rerun the
+revoke in the same layer context. To revoke a username literally named
+`help`, use `d2 auth revoke-sessions -- help`.
+
+Session-epoch revocation is enforced only by server processes that check the
+account epoch. Drain every pre-epoch HTTP and WebSocket process sharing these
+account and session roots before relying on session revocation; older binaries
+do not read the epoch and cannot enforce it. Before rolling back to a pre-epoch
+build, stop the epoch-aware readers and isolate or clear retained session files
+across all affected layers before starting the older build.
 
 Remove a helper login user:
 
     d2 auth remove-user helper
 
-Helper sessions show a Logout link in the page chrome. Logging out removes both
-the helper session and that helper account. Helper page views also show the
-helper username in the top-right chrome instead of the local system account.
-Exact-loopback admin requests do not show a Logout link.
+Helper sessions show a Logout link in the page chrome. Logging out ends only
+the presented session and keeps the helper account. Rotating the helper
+password or removing the account invalidates its issued sessions. Other
+sessions for the same account remain valid after one session logs out. Helper
+page views also show the helper username in the top-right chrome instead of
+the local system account. Exact-loopback admin requests do not show a Logout
+link.
+
+# SYSTEM MENU SERVICE ISOLATION
+
+The macOS System Menu is an optional surface around the foreground dashboard
+service. `SystemMenu::Runner->run_with` keeps the service callback running when
+menu startup or a later worker start fails, and reports the menu failure on
+stderr. A dedicated watcher process owns the menu worker and restarts an
+unexpectedly ended worker with growing backoff capped at 30 seconds. Service
+shutdown stops and joins the watcher and worker; an unconfirmed shutdown stays
+visible and keeps ownership state for a later retry.
+
+If a replacement watcher starts but its identity note cannot be published,
+the monitor confirms cleanup of that child, reports the failure, and retries
+with growing backoff capped at 30 seconds while the foreground service remains
+available.
+
+On POSIX, watcher notes require a readable process start token. If identity
+capture fails, the monitor ends and reaps the child it just spawned before it
+retries; an older bare pid note for an exited child does not block recovery.
+Live processes with unproven identity remain untouched, and the monitor does
+not start a duplicate watcher while their status is uncertain. The monitor
+collects an exited child named by an older bare pid note before replacing it.
+Unreadable replacement cleanup retries until the child is confirmed gone, and
+the bounded reap result prevents a second signal after the child has been
+collected.
+
+Menu hints are capped at 500 bytes. Detail text is capped at 64 KB with a
+head, tail, and byte-count marker. UTF-8 boundaries are preserved. The menu
+root normally uses the visible name `D2`; when a collector takes that name,
+the root receives a collision-free internal identity that stays consistent
+across projection, wire updates, and refreshes. Collector names and icons
+remain unchanged. The menu worker uses processes and does not require Perl
+interpreter threads. The `Issue 551 native platform proof` workflow runs the
+ticket pin on native Linux AMD64, Linux ARM64, macOS ARM64, and Windows AMD64
+runners; Windows cells that stage POSIX-only menu shapes are named skips.
+
+# RENDERED PAGE PRINTING
+
+Printing a rendered page uses a print-only style: the product background becomes white, `.dd-top-chrome` is hidden, and the product wrapper shadow is removed through `body > main`. The rule does not target user-authored `header`, `nav`, nested `main`, or `*` elements, so their content and styling remain available in print. The editor does not receive this print rule, and screen styling is unchanged.
 
 # SECURITY
 
 Security-sensitive changes require an OWASP ASVS review and a cross-check against the OWASP Top 10, alongside repository security checks. The repository checklist still lists the fourteen ASVS 4.0 chapters; OWASP ASVS 5.0.0 has seventeen, and the remap of the checklist and its evidence to those chapters is still owed, so full ASVS 5.0 coverage is not claimed.
 
+On Windows, owner-only ACL setup decodes native paths and account identity components separately with the active ANSI code page and decodes redirected `icacls` and `whoami` output with the active OEM code page after confirming Encode supports that page. Already-decoded Unicode is preserved. The bounded Windows PowerShell 5.1 child receives its system module directory and safe optional program-wide and user directories, excluding inherited PowerShell 7 paths and unsafe optional roots. Broad or unreadable ACLs remain fatal; startup can continue after a setter failure only when a fresh ACL read confirms owner-only access. Cross-platform ACL fixtures provide code-page stubs so their fakes do not load Windows-only APIs.
+
+WebSocket companion shutdown uses the earlier of its two-second wait limit and the absolute shared stop deadline when one is active. A companion that does not exit remains owned for a later stop retry.
+
 The CPAN audit gate checks Perl source in `app.psgi`, `bin`, `lib` and `share`. Its disposition guards ignore POD, text after `__END__` or `__DATA__`, comments and JavaScript, while retaining the executable Dancer2, XSendfile and File::Temp activation forms. Source symlinks and scan errors stop the gate explicitly rather than being followed or ignored.
 
 # TESTING BOUNDARIES
+
+The Issue 547 native WSS proof runs `t/1174-issue547-wss-bridge.t` and
+`t/1179-issue547-steward-owner-watch.t` on Linux AMD64, Linux ARM64, macOS
+ARM64 and Windows AMD64. The second file pins bounded harness-owner shutdown
+after the Windows wait hang. The Windows workflow stages Socket with its native
+XS bootstrap, verifies the module in the architecture-specific install
+directory, and activates that path before probing it. The workflow contract
+pins run in Git checkouts and fail if the workflow file is missing. Distribution
+archives omit Git metadata and the workflow file, so those repository-only
+assertions skip there.
 
 The `t/1191-issue612-play-after-typing.t` test extracts the real editor script from the app response and runs it in Node's VM with DOM stubs and a virtual clock. The focused `t/1224-issue634-harness-limits.t` test instead extracts the driver from `t/1191`, supplies an empty page script, and probes the harness itself; it does not test the editor script. The driver can stage scenario-specific confirmation answers and models target-local focus and blur events, including their order, related target, and active element checkpoints. It does not model layout, painting, general event bubbling or capture, browser default actions, real navigation, back-forward cache timing, or live fetch and beacon delivery. Its 64 KiB item describes the cumulative keepalive request-body budget shared by keepalive fetches still in flight and queued beacons; it does not describe browser storage or eviction. Form submissions are replayed by the test rather than bridged to a running application. A passing VM test proves only the behavior its probes drive; it is not evidence for browser behavior the model does not implement. The `t/1224` child runner checks timeout and signal status before JSON decoding, so empty output from a failed child is reported as a child failure; it also enforces a 60-second timeout. The `t/1191` runner captures raw wait status and has no timeout. The two signal-status checks skip on Win32 because its wait statuses do not use POSIX signal encodings. Run `prove -j 10 -b -lv t/1224-issue634-harness-limits.t` from a source checkout; this test and its driver are excluded from release archives.
 
@@ -963,7 +1247,7 @@ The deep topics live in their own guides:
 
 - [Developer::Dashboard::Guide::Pages](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3APages) - creating and working with saved pages
 - [Developer::Dashboard::Guide::Collectors](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3ACollectors) - working with collectors
-- [Developer::Dashboard::Guide::WebSocket](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3AWebSocket) - live streams over WebSocket
+- [Developer::Dashboard::Guide::WebSocket](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3AWebSocket) - live streams over WebSocket; browser sources are checked against the actual public serving port, including SSL front-proxy and overridden `--port` runs; invalid explicit serving ports remain unknown and fail the origin check; explicit ASCII Host ports must match the WebSocket listener, outer optional Host whitespace is trimmed, and duplicate authority headers are refused
 - [Developer::Dashboard::Guide::Docker](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3ADocker) - Docker Compose workflows
 - [Developer::Dashboard::Guide::Prompt](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3APrompt) - prompt integration
 - [Developer::Dashboard::Guide::Access](https://metacpan.org/pod/Developer%3A%3ADashboard%3A%3AGuide%3A%3AAccess) - browser access model and API keys

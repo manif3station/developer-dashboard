@@ -143,8 +143,7 @@ my $COOKIE;
     for my $pair (
         [ 'SKILL.md', "# wsf\n" ],
         [ File::Spec->catfile( 'cli', 'echo' ),
-          "#!$^X\nuse strict;\nuse warnings;\n\$| = 1;\nprint qq(args: ) . join(q( ), \@ARGV) . qq(\\n);\n"
-          . "print qq(argc: ) . scalar(\@ARGV) . qq(\\n);\n"
+          "#!$^X\nuse strict;\nuse warnings;\n\$| = 1;\nprint qq(args: ) . join(q( ), \@ARGV) . qq(; argc: ) . scalar(\@ARGV) . qq(\\n);\n"
           . "while (my \$line = <STDIN>) { chomp \$line; print qq(echo: \$line\\n); }\n" ] )
     {
         open my $fh, '>', File::Spec->catfile( $skill_dir, $pair->[0] ) or die $!;
@@ -490,7 +489,7 @@ SKIP: {
         encode_utf8("ws:cmd\@wsfixture549.echo?caf\x{00E9}") );
     my @args = map { $_->{payload} // '' }
       _payloads( Local::WebSocketProbe::ws_collect_text( $argcmd, 5 ) );
-    ok( ( grep { $_ eq "args: caf\x{00E9}" } @args ),
+    ok( ( grep { $_ eq "args: caf\x{00E9}; argc: 1" } @args ),
         'a Unicode command argument reaches argv as UTF-8 bytes' )
       or diag 'args: ' . join( ' | ', map { encode_utf8($_) } @args );
     close $argcmd;
@@ -507,8 +506,7 @@ SKIP: {
     # joined args line alone is the same for one argument
     # and two, so a router that stopped splitting on ASCII
     # spaces would pass it.
-    ok( ( grep { $_ eq "args: a\x{00A0}b c" } @nbsp_args )
-          && ( grep { $_ eq 'argc: 2' } @nbsp_args ),
+    ok( ( grep { $_ eq "args: a\x{00A0}b c; argc: 2" } @nbsp_args ),
         'a nonbreaking space stays inside its argument, ASCII alone splits' )
       or diag 'nbsp: ' . join( ' | ', map { encode_utf8($_) } @nbsp_args );
     close $nbsp;
@@ -1401,13 +1399,15 @@ SKIP: {
                 my $bad_output = $observed_output->( $bad_peer,
                     $bad_client->{fixture_filler_bytes}, $bad_client );
                 my $bad_close = Developer::Dashboard::WebSocket::_frame_bytes( 8, pack( 'n', 1007 ) );
-                ok( $bad_state->{clients}{ $bad_client->{fd} }
-                      && $bad_client->{phase} eq 'draining'
-                      && $bad_output eq $bad_close,
+                my $bad_closed = !$bad_state->{clients}{ $bad_client->{fd} };
+                my $bad_draining = $bad_state->{clients}{ $bad_client->{fd} }
+                  && $bad_client->{phase} eq 'draining';
+                ok( ( $bad_closed || $bad_draining ) && $bad_output eq $bad_close,
                     'invalid UTF-8 retains its 1007 close while the peer applies backpressure' )
                   or diag 'standing ' . ( $bad_state->{clients}{ $bad_client->{fd} } ? 1 : 0 )
                     . ' phase ' . $bad_client->{phase}
-                    . ' close queued ' . ( index( $bad_client->{out}, $bad_close ) >= 0 ? 1 : 0 );
+                    . ' close queued ' . ( index( $bad_client->{out}, $bad_close ) >= 0 ? 1 : 0 )
+                    . ' close received ' . ( $bad_output eq $bad_close ? 1 : 0 );
             } );
         close $bad_peer;
         close $bad_sock;

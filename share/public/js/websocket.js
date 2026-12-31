@@ -40,8 +40,22 @@
 // elapsed; absent, the helper sets no timeout of its own),
 // cancelled (options.signal, an AbortSignal, aborted; an
 // already-aborted signal rejects before anything is
-// subscribed), error (the stream closed with the
-// output-could-not-be-read closing line) or invalid (the call
+// subscribed), failed (the command itself failed: the
+// closing envelope's structural exit_code / signal fields,
+// numeric or null, never the closing text, name a non-zero
+// code or a signal death; the rejection carries exitCode
+// and signal, one of them null, beside the output - only
+// exit_code 0 resolves), error (the stream closed with the
+// output-could-not-be-read closing line, or the closing
+// envelope declares the exit status unknown, no code
+// invented; unknown is never a success. The server's own
+// unknown closing carries both fields null, and the bridge
+// reads unknown at that breadth and wider: either status
+// field present with no numeric code and no numeric signal,
+// a status field standing neither null nor a number, or the
+// unknown-status closing line itself. Only a closing with
+// no status fields at all, the older protocol, resolves on
+// its finished line) or invalid (the call
 // itself was malformed - no command string - and nothing was
 // subscribed) - and every rejection carries the output
 // collected before the outcome on its output property, an
@@ -74,6 +88,10 @@
 // already has a state is told the current state immediately, so
 // a late subscriber is never left guessing; a handler registered
 // before the first state fires hears the states as they come.
+// While the bridge is down the disconnected condition stands
+// beside the last state, and a late handler is told
+// disconnected first, then the standing state - never
+// reconnecting alone.
 // D2WS.send reports its outcome in its return value: true when
 // the frame went on the wire, false when the socket was not open
 // and nothing was sent. A failed send is never dropped silently
@@ -148,7 +166,8 @@
 // watchdog: if the close event has not arrived by then, the
 // library runs the close event's own path itself, once -
 // pending calls settle as a connection failure carrying what
-// they collected, the standing one second reconnect is armed,
+// they collected, the disconnected state is surfaced and the
+// reconnect delay follows the bounded exponential backoff,
 // and the subscriptions replay. A close event inside the
 // bound is untouched, a late one publishes and arms nothing,
 // and an explicit D2WS.close() is never completed this way:
@@ -199,6 +218,15 @@
     return !!(sub && sub.pageHandlers && sub.pageHandlers.length);
   }
   var currentState = null;   // the last state fired, for late onstate replay
+  // Issue 547: disconnected is a standing condition, not only
+  // a transition. It fires beside reconnecting, which then
+  // stands as the last state fired, so the condition is held
+  // apart from currentState: a handler registered late, while
+  // the bridge is down, is replayed disconnected first and
+  // the standing state after it, never reconnecting alone.
+  // An open clears it; a user close clears it with the rest.
+  var bridgeDown = false;
+  var stateDispatch = 0;
 
   // The canonical form of a subscription identity: the long
   // form of a command subscription whose name is the command
@@ -379,6 +407,12 @@
   var connecting = false;
   var closedByUser = false;
   var reconnectTimer = null;
+  // Issue 547: the reconnect delay doubles on consecutive
+  // failures, from one second to a thirty second cap, and a
+  // successful open resets it. A bridge that cannot connect -
+  // a refused wss certificate is the staged case - must never
+  // retry flat every second for ever.
+  var reconnectDelay = 1000;
   // The count of close paths run, in order: a socket
   // whose close path is no longer the latest has no
   // recovery decision left to publish or arm.
@@ -425,9 +459,23 @@
     }
   }
 
+  // A state callback can synchronously close the bridge or fire a
+  // newer state. Stop the superseded snapshot before it reaches the
+  // handlers that follow the callback.
+  function dispatchState(state) {
+    var dispatch = ++stateDispatch;
+    var handlers = stateHandlers.slice();
+    for (var i = 0; i < handlers.length; i++) {
+      if (dispatch !== stateDispatch) return;
+      deliverState(handlers[i], state);
+    }
+  }
+
   function fireState(state) {
+    if (state === 'disconnected') bridgeDown = true;
+    else if (state === 'open' || state === 'reconnected') bridgeDown = false;
     currentState = state;
-    stateHandlers.slice().forEach(function (fn) { deliverState(fn, state); });
+    dispatchState(state);
   }
 
   function deliver(identity, frame, envelope, sourceToken) {
@@ -559,9 +607,10 @@
       fireState('stale');
       // Issue 549: a stale socket is closed, never left
       // permanent. The close runs the standing close path,
-      // so the library reconnects on its usual timer, the
-      // subscriptions replay, and the states run stale,
-      // close, reconnecting, reconnected. A handler that
+      // so the library surfaces disconnected and reconnects
+      // with bounded exponential backoff, the subscriptions
+      // replay, and the states run stale, close, disconnected,
+      // reconnecting, reconnected. A handler that
       // answered the stale state by closing the library
       // leaves no socket standing here.
       if (socket === staleSocket && staleSocket.readyState === 1) {
@@ -969,13 +1018,17 @@
     return identityBaseCommand(identity);
   }
 
-  // The two closing lines a run of the identity's command can
-  // end with, spelled exactly as the server writes them.
+  // The closing lines a run of the identity's command can
+  // end with whose words alone carry an outcome, spelled
+  // exactly as the server writes them. A failure or signal
+  // line names its number in the words, so no fixed line
+  // stands for it here; its structural fields decide it.
   function closingTexts(identity) {
     var segment = identityCommandSegment(identity);
     return {
       end: "Command '" + segment + "' finished - stream ended",
-      error: "Command '" + segment + "' finished - output could not be read, stream ended"
+      error: "Command '" + segment + "' finished - output could not be read, stream ended",
+      unknown: "Command '" + segment + "' finished - exit status could not be read, stream ended"
     };
   }
 
@@ -1485,6 +1538,7 @@
     var opened = false;
     ws.onopen = function () {
       opened = true;
+      reconnectDelay = 1000;
       connecting = false;
       lastFrameAt = Date.now();
       stale = false;
@@ -1782,7 +1836,18 @@
       // cancel the very timer the publication announces,
       // not a handle the arming then replaces.
       if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
-      reconnectTimer = global.setTimeout(openSocket, 1000);
+      // One failure steps the delay once: the arming stands
+      // here, on the close event alone, so an error followed
+      // by its close arms one timer and takes one step, never
+      // two. The named disconnected state fires beside the
+      // standing reconnecting one, so a page can show the
+      // bridge down without reading the retry machinery.
+      reconnectTimer = global.setTimeout(openSocket, reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+      fireState('disconnected');
+      // A disconnected handler may have closed or reconnected the
+      // session; its old close completion must not publish reconnecting.
+      if (socketSession !== watchdogSession || closedByUser) return;
       fireState('reconnecting');
     }
     // The bounded close watchdog (issue 549). Armed when a
@@ -2843,13 +2908,79 @@
           }
           if (frame.kind === 'closing'
             || (frame.kind === undefined
-              && (line === expected.end || line === expected.error))) {
+              && (line === expected.end || line === expected.error
+                || line === expected.unknown))) {
             // The frame stands identified as the run's
-            // closing by its kind; which of the two
-            // closings it is - the resolve or the fail -
-            // is read from the closing line itself, the
-            // one text read that classifies no output.
+            // closing by its kind. The unreadable closing
+            // keeps precedence, read from the closing line
+            // itself, the one text read that classifies no
+            // output. Every other outcome is the envelope's
+            // structural fields alone (issue 548): a signal
+            // or a non-zero exit_code rejects failed, with
+            // exitCode and signal carried on the error, one
+            // of them null, and the output preserved; only
+            // exit_code 0 alone resolves. Unknown is read
+            // at its real breadth (issue 548): the server
+            // sends both fields null under its unknown line,
+            // and a closing is unknown likewise when either
+            // status field stands present with no numeric
+            // code and no numeric signal, when a status
+            // field stands neither null nor a number, or
+            // when the line itself is the unknown line,
+            // fields or none. Unknown is an error, never a
+            // success, and no code is invented for it. An
+            // envelope carrying no status fields at all
+            // under the ordinary finished line is the older
+            // protocol, whose finished line was its whole
+            // contract, and resolves as before.
             if (line === expected.error) {
+              fail('error', 'D2WS.runCommand: ' + line, true);
+              return;
+            }
+            var env = frame.json && typeof frame.json === 'object'
+              ? frame.json : {};
+            var exitCode = typeof env.exit_code === 'number'
+              ? env.exit_code : null;
+            var deathSignal = typeof env.signal === 'number'
+              ? env.signal : null;
+            var malformedStatus =
+              ('exit_code' in env && env.exit_code !== null
+                && typeof env.exit_code !== 'number')
+              || ('signal' in env && env.signal !== null
+                && typeof env.signal !== 'number');
+            // Unknown and malformed beat the numeric
+            // reading: a closing whose line says the status
+            // could not be read, or whose status fields do
+            // not parse, carries no trustworthy code even
+            // when a number rides beside the fault, so it
+            // rejects error and never failed. The remaining
+            // unknown shape - fields present, no numeric
+            // code or signal - is read after failure, so a
+            // signal death, whose exit_code stands null,
+            // still rejects failed.
+            if (line === expected.unknown || malformedStatus) {
+              fail('error', 'D2WS.runCommand: ' + line, true);
+            }
+            else if (deathSignal !== null
+              || (exitCode !== null && exitCode !== 0)) {
+              var failure = outcomeError('failed',
+                'D2WS.runCommand: ' + line, collected());
+              failure.exitCode = exitCode;
+              failure.signal = deathSignal;
+              settle(reject, failure, true);
+            }
+            else if (exitCode === null
+              && ('exit_code' in env || 'signal' in env)) {
+              fail('error', 'D2WS.runCommand: ' + line, true);
+            }
+            else if (exitCode === null && line !== expected.end) {
+              // A fieldless closing is the older protocol
+              // only under the ordinary finished line, whose
+              // text was its whole contract. Any other typed
+              // closing text with no status fields - a
+              // failure line above all - names an outcome
+              // the fields cannot confirm, so it is an
+              // error, never a success read from silence.
               fail('error', 'D2WS.runCommand: ' + line, true);
             }
             else {
@@ -2950,6 +3081,7 @@
     onstate: function (fn) {
       if (!fn) return;
       if (stateHandlers.indexOf(fn) < 0) stateHandlers.push(fn);
+      if (bridgeDown && currentState !== 'disconnected') deliverState(fn, 'disconnected');
       if (currentState !== null) deliverState(fn, currentState);
       return fn;
     },
@@ -2957,6 +3089,15 @@
       Object.keys(subscriptions).forEach(function (identity) { D2WS.unsubscribe(identity); });
     },
     close: function () {
+      // A repeated close changes no session, but it still
+      // settles one-shot calls registered since the first close.
+      if (closedByUser) {
+        var repeatedPending = pendingRunCalls.slice();
+        for (var repeatedIndex = 0; repeatedIndex < repeatedPending.length; repeatedIndex++) {
+          repeatedPending[repeatedIndex].settleConnection();
+        }
+        return;
+      }
       // An explicit close settles every pending one-shot call
       // as a connection failure through the call's own
       // cleanup; the state handlers see nothing of it, so the
@@ -2968,7 +3109,9 @@
       // detached, the settles run entirely locally. The
       // detached socket is closed through its own close()
       // once the settles are done.
+      var wasDown = bridgeDown;
       closedByUser = true;
+      stateDispatch++;
       watchdogSession++;
       var ws = socket;
       socket = null;
@@ -2981,12 +3124,18 @@
       var pending = pendingRunCalls.slice();
       for (var i = 0; i < pending.length; i++) pending[i].settleConnection();
       currentState = null;
+      bridgeDown = false;
+      // The backoff is this session's, not the next one's:
+      // a close at the 30 second cap must not hand a later
+      // connect() the stale cap as its first reconnect step.
+      reconnectDelay = 1000;
       stale = false;
       if (staleTimer) { if (clearIntervalFn) clearIntervalFn(staleTimer); staleTimer = null; }
       if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
       if (ws) {
         try { ws.close(); } catch (err) {}
       }
+      if (wasDown) dispatchState('closed');
     }
   };
 

@@ -20,9 +20,11 @@ BEGIN {
     );
 }
 
-if ( (!defined $ENV{HOME} || $ENV{HOME} eq '') && defined $ENV{USERPROFILE} && $ENV{USERPROFILE} ne '' ) {
-    $ENV{HOME} = $ENV{USERPROFILE};
-}
+# Resolve HOME, USERPROFILE, or HOMEDRIVE/HOMEPATH once before any hook,
+# result-key or runtime-layer code reads the environment directly.
+require Developer::Dashboard::PathRegistry;
+my $intake_home = Developer::Dashboard::PathRegistry::_resolved_home_from_env();
+$ENV{HOME} = $intake_home if defined $intake_home && $intake_home ne '';
 
 my $dashboard_lib = File::Spec->catdir( $Bin, '..', 'lib' );
 require Developer::Dashboard::PathIdentity;

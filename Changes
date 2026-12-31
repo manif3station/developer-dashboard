@@ -1,5 +1,173 @@
 Unreleased
 
+  - A failed Windows owner-only ACL update now permits runtime startup to
+    continue only after a fresh ACL read verifies the path is already
+    owner-only; broad and unreadable ACLs remain fatal. WebSocket companion
+    stop now inherits the shared absolute stop deadline while preserving its
+    two-second private maximum. An invalid explicit public port stays unknown
+    for WebSocket origin checks. Issue 595 pins cover the ACL failure policy,
+    native Windows ACL invocation, and production companion-stop deadline.
+
+  - The WebSocket companion now receives the dashboard checker filter through
+    the same shared runtime allowlist as the parent, and command launches get
+    the complete merged parent and skill environment, including unchanged
+    values. POSIX companions start in a separate process group so terminal
+    SIGINT does not strike both parent and child. Producer-registry reads keep
+    the last complete snapshot across Windows replacement races; shutdown
+    retries reuse the already-reaped exit result after readiness cleanup fails.
+    The Issue 595 control and process-identity pins cover these paths.
+  - The Issue 595 setup and architecture guides now distinguish the
+    threadless WebSocket companion from plain GoRoutine callbacks and show
+    browser traffic reaching the companion directly. A startup failure that
+    permits degraded serving leaves plain HTTP available, with live streams
+    unavailable; a WebSocket bind failure aborts background startup.
+  - Windows owner-only challenge ACL setup now uses Windows PowerShell ACL APIs
+    to remove inherited and explicit entries and grant the current user full
+    control in one bounded invocation. Native byte paths and identities are
+    decoded separately with the active Windows ANSI code page before UTF-8
+    encoding, while redirected icacls and whoami output is decoded with the
+    active OEM code page only when Encode supports that page; already-decoded
+    Unicode values are preserved. Windows PowerShell receives its system
+    module directory and safe optional program/user directories, excluding
+    inherited PowerShell 7 paths and unsafe optional roots. The Issue 595
+    caller pin covers byte and Unicode ACL inputs, filtered child environment,
+    supported and unsupported OEM pages, successful and failed updates, and
+    bounded child waits that never treat forced cleanup as a successful
+    startup refusal. Cross-platform ACL fixtures stub native and OEM encoding
+    lookups; the Issue 781 fake decodes native paths with ANSI and emits OEM
+    bytes for both ACL output shapes.
+  - The WebSocket runtime now checks the GoRoutine stdin-EOF helper by its
+    fully qualified name, so loading the runtime does not depend on that
+    helper appearing in the export list. The Issue 595 compatibility pin
+    covers both WebSocket modules.
+  - Skill action links now preserve the explicit dashboard route when legacy
+    /app bookmarks handling would resolve the alias to a different dashboard.
+    Custom routes keep their own destination when a conflicting /app alias
+    selects a child skill; decoded custom paths are encoded once per segment.
+    Invalid aliases remain visible as warnings while the explicit skill page
+    stays available. Provider-owned /app aliases also keep the explicit skill
+    route; malformed provider inventories warn while retaining that route.
+    When only a provider owns the rendered alias, the editor link remains
+    because the editor route still resolves to the skill document. Nested
+    child skill URLs with a shadowed /app alias now keep their bare path when selecting the child's
+    index, so a deeper skill named index cannot steal Share or View Source.
+    Bare top-level skill routes remain unchanged.
+    The Issue 697 regression covers these cases; its reserved AUX fixture
+    skips seven assertions on Windows, where AUX is a device name.
+  - Session revocation now updates the standing account records across runtime
+    layers and refuses stale or unreadable state rather than certifying an
+    incomplete cut. WebSocket sessions admitted through the helper gate are
+    rechecked before sends and by the session sweep; revoked clients detach
+    from producers and close through a bounded drain. A session already
+    draining keeps its queued close and priority while its deadline is
+    shortened to the remaining revocation bound. The `d2 auth` commands list
+    users and sessions without exposing credential material and revoke one
+    user's sessions or all reachable sessions. The HTTP API and functionality
+    Wiki now describe account-preserving logout and session invalidation on
+    rotation and removal. The Issue 573 workflow runs the ticket proof on Linux
+    AMD64, Linux ARM64 and macOS ARM64; Windows AMD64 performs build checks only
+    and skips runtime tests. Required live WebSocket cells fail the job instead
+    of silently skipping when a peer cannot be presented. Its classifier-stat
+    probe is written to a temporary
+    Perl file before the child starts, and matches the target against its
+    resolved parent identity so symlinked temporary roots cannot miss the
+    injected denial. The companion loop pin restores its working directory
+    even if the tolerant scan throws.
+  - The malformed-collector fallback now keeps managed and unmanaged status
+    rows in the same priority and collector order as the valid inventory.
+    Its regression covers a lower-priority unmanaged row alongside managed
+    rows. WebSocket command status reads now retain the native Windows process
+    handle before the child resumes, so a fast exit keeps its real code until
+    status capture or child release; the Perl wrapper no longer races to open
+    a handle after spawn. A native exit-status read exception is logged and
+    returned as unknown instead of escaping command-status capture.
+
+  - The saved-Ajax sweep now holds the stable record lock and preserves
+    census-unjudged records. No-listing cash-out rechecks retained process
+    pairs before consuming a dead worker's record. Windows bounded cleanup
+    keeps the command child unreaped until the taskkill helper has finished,
+    and the Issue 618 fixtures signal only children whose ownership is known.
+    Ordinary branch runs of the native workflow now execute both focused
+    suites instead of building without ticket tests.
+
+  - Windows shutdown polling now passes its package-local sleep callback to
+    the shared deadline-charged wait. The Windows taskkill helper also gets a
+    bounded chance to finish the process tree before fallback cleanup. The
+    ticket regression checks the callback seam, holds the POSIX child through
+    TERM to exercise KILL deterministically, and uses native Windows process-
+    tree cleanup for its own fake command.
+
+  - Keep Issue 618's POSIX process-table and process-group test fixtures on
+    Unix, while preserving Windows-native taskkill, CIM identity, failed-KILL,
+    and shutdown coverage on the Windows workflow leg.
+
+  - Bounded stop commands now reserve time for termination and reaping within
+    the shared deadline, so a hung command cannot extend the stop past its
+    wall-clock ceiling.
+
+  - Ajax spawn-record writes now acquire their sibling lock without blocking
+    during a stop and refuse a contended write at the shared deadline. Windows
+    taskkill stdout and stderr are each redirected to NUL with separate opens.
+
+  - Empty process-tree results remain unknown for records published during
+    escalation. Ajax record consumption reloads the current generation, sticky
+    census mark, and retained pairs under the publisher's sibling lock before
+    unlinking, including escape cleanup. A fresh process census judges the
+    reloaded pairs, retained records publish newly merged pairs under the same
+    lock, and a re-entered signal escape never reacquires an active record lock.
+
+  - Keep bounded POSIX command cleanup scoped to the original process group
+    until its final KILL has been sent, and return collectors left standing by
+    an all-scope restart instead of omitting them from the result. Automatic
+    restart selection excludes manual collectors, and Windows listener and
+    per-process title scans distinguish a specific no-match from an unknown
+    failure. Per-pid ps title and creation-time reads also accept procps-ng's
+    silent missing-pid result while refusing genuine failures. A per-pid
+    creation-time read also refuses when the ps command cannot start.
+
+  - Web-state and collector publication locks now poll nonblocking against the
+    shared stop deadline and retain state when lock acquisition expires.
+    Collector status and log locks also use deadline-bounded acquisition during
+    stop operations, while preserving blocking behavior outside a stop.
+    Stop status updates happen before loop-file removal, and internal cleanup
+    clears stale running counters without recording a user-stop timestamp.
+    If a collector handles TERM and removes both loop files itself, the waiting
+    stop still reconciles status under the publication lock. Internal rollback,
+    watchdog, and update stops explicitly avoid user-stop records.
+    Unconfirmed collector-file cleanup remains an unclean stop result, and
+    post-KILL confirmation uses the same deadline. Internal restart collects
+    detailed stop results without recording idle collectors as user-stopped;
+    automatic idle collectors still enter restart selection, and a surviving
+    supervisor plus any restarts it prevents remain explicit in the result.
+
+
+  - The Issue 547 native WSS workflow is documented as Linux AMD64, Linux
+    ARM64 and macOS ARM64 runtime proof plus Windows XS/native build-only
+    checks; Windows runtime and owner-watch proof are not claimed. Windows
+    ephemeral TCP range parsing now reads numeric fields without depending on
+    translated labels and rejects malformed output without conditionally
+    declaring parser variables. Test-port allocation searches both non-privileged
+    intervals outside the configured ephemeral range and retains occupancy,
+    reservation and exhaustion checks. The workflow contract test skips only
+    for distribution archives and fails in a checkout if the workflow is
+    missing.
+
+  - The system menu monitor now increases its capped retry backoff when a
+    replacement watcher cannot publish its identity note. Each failed child
+    must be confirmed ended before another replacement starts, and the
+    foreground service remains available during retries. POSIX watcher notes
+    now require a readable start token; the monitor cleans up a newly spawned
+    child by its direct-child completion state when identity lookup fails, and
+    an exited child with an older bare pid note no longer blocks recovery.
+    The monitor collects exited bare-note children before replacement, retries
+    unreadable replacement cleanup until it confirms, and never sends KILL
+    after the direct child has been reaped.
+
+  - Rendered pages now use print-only rules to hide the product dashboard
+    chrome, set the product page background to white, and remove the product
+    card shadow. User-authored header, navigation, and other content are not
+    targeted, and editor and screen styling remain unchanged.
+
   - Collector loop children now wait for their committed identity before the
     first worker tick. Stale loop cleanup serialises with successor
     publication and retains state while active workers may remain. Stale
@@ -157,6 +325,13 @@ Unreleased
     application heartbeat envelope as well as a protocol ping under the
     production default bound, so a ping-only regression cannot pass Phase A.
 
+  - The optional macOS System Menu no longer blocks the foreground service
+    when its worker fails to start or ends. A dedicated watcher restarts
+    failed workers with capped backoff, shutdown keeps unconfirmed ownership
+    visible for retry, and menu hint/detail payloads have UTF-8-safe byte
+    limits. Root identity is collision-free while collector names and icons
+    stay unchanged.
+
 6.59  2026-12-14
 
   - Added visible 2px blue focus rings to the
@@ -166,33 +341,24 @@ Unreleased
     Added a forced-colours CanvasText outline so
     keyboard focus stays visible when box shadows
     are suppressed. Hardened the regression test
-    against escaped delimiters, invalid selector
-    lists, enclosing form and page layout changes,
-    and reordered outline suppression shorthand.
-    The forced-colours census also preserves width equality checks, rejects
-    negated and print-only alternatives, evaluates mixed forced-colour media
-    conditions, and keeps scanning cascade overrides after earlier findings.
-    It distinguishes a possible forced-colour match from an alternative that
-    proves coverage across every forced-colour screen width. Compound and
-    nested negations of forced-colours-none terms remain in the suppression
-    scan, while an ordinary unnegated none-only condition stays excluded.
-    The regression pin now splits CSS selector
-    lists only at top-level commas, rejects
-    malformed selectors, checks every
-    editor-affecting focus rule for layout
-    changes, and does not exempt other outline
-    suppressions from its census. The forced-colour
-    proof rejects support-conditional or layered
-    fallback rules and checks non-focus selectors
-    that could reset the winning outline, including
-    element-type specificity. The layout census
-    recognises element-qualified editor containers
-    and container IDs. Layered suppressions cannot
-    outrank the unlayered fallback, and :where()
-    contributes zero specificity, including nested selector
-    functions inside :where(). The served-page fallback
-    count uses the same eligibility rules, excluding the
-    inapplicable no-grid support branch.
+    against malformed selector lists, layout
+    changes, and outline suppression outside the
+    exact replacement rings.
+
+  - Resolve bare Windows drive homes through the drive's current directory,
+    and route runtime, configuration, skill, source, helper, static, and
+    workspace paths through the central home-path registry helpers.
+  - Preserve text after .env home markers, resolve leading parent components
+    against the real home, and use registry home resolution for static roots
+    when HOME and USERPROFILE are unset.
+
+  - WebSocket browser sources are checked against the dashboard's actual
+    serving port, including the SSL front proxy and an overridden serve port.
+    An explicit Host port must match the WebSocket listener, while an absent
+    Host skips only Host validation. Duplicate Host, Origin and Referer headers
+    are refused so a later trusted value cannot hide an earlier authority.
+    Host values accept HTTP optional whitespace at the field edges, while
+    explicit port spellings must use ASCII decimal digits.
 
   - The editor no longer offers an uneditable standing bookmark
     as a blank page: save, play and autosave leave it unchanged.
@@ -210,6 +376,26 @@ Unreleased
   - Make the CPAN audit disposition guards scan executable source rather than
     POD, post-data text, comments, or JavaScript; retain the required activation
     forms and fail explicitly if source scanning cannot run.
+  - WebSocket collector tabs no longer lose a row or set change
+    when a new subscriber receives a snapshot. Empty builder
+    windows do not wipe existing tabs, valid hidden and deleted
+    collector projections converge, malformed config or missing
+    managed inventory cannot authorise deletion, configured
+    indicator names are used consistently by status validation and
+    visibility checks, macOS menu
+    visibility follows the payload builder, malformed indicator
+    records still report payload failures, and command closings
+    report their real exit code or signal so the browser rejects
+    failures.
+  - Status response and prompt-summary caches now follow the
+    configured collector projection, so restoring a collector
+    after an all-deleted state does not reuse an empty response.
+
+  - Stop commands and process scans share one 180-second
+    deadline. A live saved-Ajax worker whose process-tree
+    census is unreadable keeps an unjudged record, even
+    after a later listing becomes available.
+
 
   - The editor-script VM harness now models
     scenario-scoped confirmation answers and
@@ -269,9 +455,47 @@ Unreleased
   - Housekeeping in the distribution: SECURITY.md
     is excluded from the tarball beside
     SECURITY_CHECKS.md.
+  - Housekeeping now checks every collector and
+    supervisor process record in an aged state
+    root. A live or unproven holder, worker PID,
+    EPERM probe, unreadable record, or incomplete
+    directory census keeps the whole root and is
+    named in the run summary. Torn roots without a
+    discoverable holder are removed only after the
+    existing age threshold; collector directories
+    are inspected regardless of suffix-like names.
+    Active or unknown collector loop states without
+    a valid PID are retained. Complete worker PID arrays
+    and token maps are recovered from torn loop records
+    only when their key is an object member; null means
+    no workers. Incomplete collections and partial file
+    reads retain the root. Any live or unproven
+    collector PID that appears after the census is
+    checked before removal. Final rechecks probe every distinct positive
+    numeric token in unchanged collector and supervisor PID files, including
+    tokens after a non-bare first line; new or changed invalid entries remain
+    refusals.
   - The compiled prompt engine now bounds UTF-8 label counting at the NUL
     terminator. Malformed and truncated bytes count once each; valid prompt
     output remains unchanged.
+  - Rendered saved pages now share the canonical
+    page route, open plain-text source separately,
+    and expose an Edit this page link. Disk-backed
+    skill renders follow the same doors while
+    typed skill Play renders retain their in-memory
+    source behavior. Share adds dd_render=1 for
+    nested page ids ending in /source or /edit so
+    those links keep the render route; ordinary
+    and bare source/edit Share URLs remain unchanged.
+    An explicit /skill render keeps Share and View Source
+    on the intended skill when a saved bookmark or registered provider owns
+    its /app alias, or a child skill owns the longer smart route. Malformed
+    provider inventories warn and preserve the explicit route. Nested skill
+    identities dispatch by longest
+    installed prefix; an empty route tail selects the nested child's index,
+    while a bare top-level skill URL remains unavailable. Edit is omitted when
+    its alias is invalid
+    or resolves to another document; raw URL editors retain 409.
 
 6.58  2026-12-12
 

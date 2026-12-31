@@ -1174,7 +1174,7 @@ sub command_hook_paths {
 
 # route_response(%args)
 # Serves isolated skill browser routes and the older /skill bookmark namespace.
-# Input: skill name, route path, and optional web app for rendering.
+# Input: skill name, dashboard lookup route, optional original route path, custom route path, and web app.
 # Output: array reference HTTP response.
 sub route_response {
     my ( $self, %args ) = @_;
@@ -1200,6 +1200,7 @@ sub route_response {
             %args,
             skill_name => $skill_name,
             route_id   => $legacy_id,
+            route_path => defined $args{route_path} ? $args{route_path} : $route,
         );
     }
 
@@ -1208,6 +1209,7 @@ sub route_response {
         %args,
         skill_name => $skill_name,
         route_id   => $route_id,
+        route_path => defined $args{route_path} ? $args{route_path} : $route,
     );
 }
 
@@ -1563,7 +1565,7 @@ sub _cache_all_skill_nav_pages {
 
 # _skill_page_response(%args)
 # Loads one skill page and optionally hands it to the web app renderer.
-# Input: skill name, skill path, route id, and optional app plus request metadata.
+# Input: skill name, skill path, route id, optional custom route path, and app plus request metadata.
 # Output: response array reference.
 sub _skill_page_response {
     my ( $self, %args ) = @_;
@@ -1612,7 +1614,12 @@ sub _skill_page_response {
     $mode ||= 'render';
 
     my $app = $args{app};
-    $page = $app->_decorate_skill_page_routes($page);
+    $page = $app->_decorate_skill_page_routes(
+        $page,
+        skill_name        => $args{skill_name},
+        route_path        => $args{route_path},
+        custom_route_path => $args{custom_route_path},
+    );
     my $page_path = $args{path};
     $page_path = '/app/' . $page->{id} if !$page_path;
     $page = $app->_page_with_runtime_state(
@@ -1997,7 +2004,7 @@ sub _skill_env {
     my ( $self, %args ) = @_;
     my $skill_path = $args{skill_path} || die 'Missing skill path';
     my $local_root = File::Spec->catdir( $skill_path, 'perl5' );
-    my $shared_root = File::Spec->catdir( $self->{manager}{paths}->home, 'perl5' );
+    my $paths = $self->{manager}{paths};
     my @perl5lib_extra;
     my %seen_perl5lib_extra;
     my @skill_paths = ( $skill_path, reverse @{ $args{skill_layers} || [] } );
@@ -2017,13 +2024,17 @@ sub _skill_env {
         }
     }
     for my $shared_lib (
-        File::Spec->catdir( $shared_root, 'lib', 'perl5' ),
-        File::Spec->catdir( $shared_root, 'lib', 'perl5', $Config::Config{archname} ),
+        $paths->home_path( 'perl5', 'lib', 'perl5' ),
+        $paths->home_path( 'perl5', 'lib', 'perl5', $Config::Config{archname} ),
     ) {
         if ( -d $shared_lib && !$seen_perl5lib_extra{$shared_lib}++ ) {
             push @perl5lib_extra, $shared_lib;
         }
     }
+
+    my $child_env = Developer::Dashboard::PerlEnv->dashboard_child_env(
+        extra    => \@perl5lib_extra,
+    );
 
     return (
         DEVELOPER_DASHBOARD_SKILL_NAME        => $args{skill_name},
@@ -2035,9 +2046,7 @@ sub _skill_env {
         DEVELOPER_DASHBOARD_SKILL_STATE_ROOT  => File::Spec->catdir( $skill_path, 'state' ),
         DEVELOPER_DASHBOARD_SKILL_LOGS_ROOT   => File::Spec->catdir( $skill_path, 'logs' ),
         DEVELOPER_DASHBOARD_SKILL_LOCAL_ROOT  => $local_root,
-        %{ Developer::Dashboard::PerlEnv->dashboard_child_env(
-            extra => \@perl5lib_extra,
-        ) },
+        %{$child_env},
     );
 }
 
@@ -3281,7 +3290,10 @@ directory, answer 404 plain text naming the case. The bookmarks route alone
 answers the skill's bookmark entries as JSON, 404 when it has none; a deeper
 bookmarks route is that legacy page. Any other route is a page id, the empty
 route meaning index, and the remaining arguments travel to the page response
-untouched.
+untouched. When the caller supplies C<route_path>, it preserves the original
+browser route tail separately from the dashboard lookup route. This keeps an
+empty tail empty in generated action links while the lookup still selects the
+skill's C<index> page.
 
 =head2 skill_static_roots
 

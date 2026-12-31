@@ -69,7 +69,22 @@ class CountingWS extends RealWS {
     socketCount += 1;
     currentSocket = this;
   }
+  send(data, ...args) {
+    CountingWS.sent.push(String(data));
+    return super.send(data, ...args);
+  }
+  set onmessage(fn) {
+    super.onmessage = (event) => {
+      CountingWS.received.push(String(event.data));
+      if (typeof fn === 'function') fn(event);
+    };
+  }
+  get onmessage() {
+    return super.onmessage;
+  }
 }
+CountingWS.sent = [];
+CountingWS.received = [];
 
 // A CountingWS that swallows the server's liveness envelopes
 // before they reach the library: the connection then sees
@@ -4085,7 +4100,13 @@ async function runcmdMain() {
   D2WS.subscribe('ws:collector:flowA', recorder(frames.A));
   D2WS.subscribe('ws:collectors', recorder(frames.S));
   D2WS.subscribe('ws:collector:flowB', recorder(frames.B));
-  await sleep(3500);
+  // Wait for the first real tick from both collectors, rather than charging
+  // Windows startup and worker scheduling against a fixed 3.5 second delay.
+  // The final assertions still require the same actual frames on both routes.
+  await waitFor(() =>
+    frames.A.some((f) => f.raw.indexOf('flowA tick') >= 0) &&
+    frames.B.some((f) => f.raw.indexOf('flowB tick') >= 0), 15000);
+  await sleep(250);
 
   obs({ check: 'one_socket_for_three_subscriptions', sockets: socketCount });
   obs({
@@ -4206,6 +4227,8 @@ async function runcmdMain() {
       splitDeliveries: st.length,
       collectorsSnapshots: col.filter((f) => f.raw.indexOf('"hash"') >= 0).length,
       statusSawCollectorsSnapshot: st.some((f) => f.raw.indexOf('"hash"') >= 0),
+      statusFrames: st.map((f) => f.raw),
+      collectorFrames: col.map((f) => f.raw),
     });
     // A command whose output is a JSON object: routing is on
     // the frame envelope's identity alone (item 87), so the
@@ -4228,11 +4251,12 @@ async function runcmdMain() {
   }
 
   // --- Phase 3: refusal attribution. ---------------------------
-  // A command subscription without the session is refused by
-  // the server; the refusal travels in an envelope naming the
-  // identity it answers (item 87), and the library delivers it
-  // to that subscription's handler alone - no other live
-  // handler sees it.
+  // A subscription for an unknown command is refused by the
+  // server on every peer, including loopback peers exempt from
+  // the helper-session gate. The refusal travels in an envelope
+  // naming the identity it answers (item 87), and the library
+  // delivers it to that subscription's handler alone - no other
+  // live handler sees it.
   {
     const a = [];
     const b = [];
@@ -4244,7 +4268,9 @@ async function runcmdMain() {
     lib.subscribe('ws:collector:flowB', recorder(b));
     lib.subscribe('ws:collectors', recorder(s));
     await waitFor(() => a.length >= 1 && b.length >= 1 && s.length >= 1, 6000);
-    lib.subscribe('ws:cmd@wsfixture.echo', recorder(cmd));
+    const sentBeforeCommand = CountingWS.sent.length;
+    const receivedBeforeCommand = CountingWS.received.length;
+    lib.subscribe('ws:cmd@wsfixture.missing', recorder(cmd));
     await waitFor(() => cmd.some((f) => /refused/i.test(f.raw)), 6000);
     const refused = (bucket) => bucket.some((f) => /refused/i.test(f.raw));
     obs({
@@ -4253,6 +4279,13 @@ async function runcmdMain() {
       b: refused(b),
       s: refused(s),
       cmd: refused(cmd),
+      cmdRaw: cmd.map((frame) => frame.raw),
+      commandWireSent: CountingWS.sent.slice(sentBeforeCommand),
+      commandWireReceived: CountingWS.received.slice(receivedBeforeCommand)
+        .map((raw) => {
+          try { return JSON.parse(raw); } catch (err) { return { raw }; }
+        })
+        .filter((frame) => frame.identity === 'ws:cmd@wsfixture.missing'),
     });
     // D2WS.send itself: the server has the send verb (item 85);
     // a send to a collector identity, which takes no input,

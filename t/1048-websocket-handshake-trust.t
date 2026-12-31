@@ -24,7 +24,17 @@ local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
 
 my $port = Local::WebSocketProbe::free_port();
-Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
+# Issue 729: the dashboard page is served on the web port, never
+# by this listener, so own Origins name the distinct serving port.
+delete $ENV{DEVELOPER_DASHBOARD_WEB_PORT};
+my $serving;
+for my $try ( 1 .. 200 ) {
+    my $c = Local::WebSocketProbe::free_port();
+    next if $c == $port;
+    $serving = $c; last;
+}
+BAIL_OUT('no distinct serving port in 200 tries') if !$serving;
+Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port, port => $serving } );
 my $server  = $LOADED ? Developer::Dashboard::WebSocket->new( paths => $paths ) : undef;
 my $started = $server && eval { $server->start; 1 };
 SKIP: {
@@ -34,7 +44,8 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'server did not start', 10 if !$started;
+    BAIL_OUT('websocket server did not start') if !$started && $Config::Config{useithreads};
+    skip 'this perl is built without interpreter threads', 10 if !$started;
 
     my ( $ctl, $ctl_status ) = Local::WebSocketProbe::ws_handshake($port);
     ok( $ctl && $ctl_status && $ctl_status =~ /101/,
@@ -77,7 +88,7 @@ SKIP: {
 
     my ( $so, $so_status ) = Local::WebSocketProbe::ws_handshake(
         $port,
-        origin => "http://127.0.0.1:$port",
+        origin => "http://127.0.0.1:$serving",
     );
     ok( $so && $so_status && $so_status =~ /101/,
         'an Origin naming this dashboard itself is upgraded' );
@@ -85,7 +96,7 @@ SKIP: {
 
     my ( $alias, $alias_status ) = Local::WebSocketProbe::ws_handshake(
         $port,
-        origin => "http://localhost:$port",
+        origin => "http://localhost:$serving",
     );
     ok( $alias && $alias_status && $alias_status =~ /101/,
         'an Origin naming the localhost alias of the loopback Host is upgraded' );
@@ -103,10 +114,10 @@ t/1048-websocket-handshake-trust.t - pins for the WebSocket handshake trust chec
 
 =head1 PURPOSE
 
-Prove that the WebSocket handshake performs the web layer's own trust
-checks on every bind: the Host is validated through Auth's trust
-semantics, and a cross-site Origin or Referer is refused at the
-handshake rather than upgraded.
+Prove that the WebSocket handshake validates the Host against the
+actual WebSocket listener port and validates browser Origin or Referer
+against the dashboard serving port. The fixture uses distinct serving
+and listener ports so the test detects accidental port-blind trust.
 
 =head1 WHY IT EXISTS
 
@@ -117,20 +128,27 @@ not same-origin-bound, so any page open in the user's browser could
 open ws://127.0.0.1:7531 against the default loopback bind and reach
 the subscription router with no credential and no trust check - the
 web layer's Host trust check and cross-site Origin/Referer check were
-simply not performed by the new listener. These pins hold the fix to
-the web layer's own semantics: Auth's host_is_local_alias for the
-Host, and the App layer's same-site rule (the source authority equals
-the request Host, or names a trusted local alias) for Origin and
-Referer.
+simply not performed by the new listener. These pins hold the
+handshake contract. A supplied Host must be a trusted local name, and
+an explicit Host port must match the WebSocket listener. Browser
+Origin and Referer sources must use a trusted local name and the
+effective port on which the dashboard is served. The serving port is
+distinct from the WebSocket listener port, including when the page is
+served through the SSL front proxy. A missing or empty Host skips only
+Host validation; browser source validation still runs. Requests with
+neither Origin nor Referer retain the non-browser client shape.
+Duplicate Host, Origin or Referer headers are refused so a later
+trusted value cannot hide an earlier authority.
 
 =head1 WHEN TO USE
 
 Run with the item 80 pin set whenever WebSocket.pm's handshake
-handling or the Auth trust semantics change.
+handling, the serving-port handoff, or the shared source-authority
+parsing changes.
 
 =head1 HOW TO USE
 
-prove -Ilib t/1048-websocket-handshake-trust.t
+prove -j 10 -Iblib/lib -Iblib/arch -lv t/1048-websocket-handshake-trust.t
 
 =head1 WHAT USES IT
 
@@ -142,13 +160,17 @@ shapes.
 
 The refusal cases send a foreign Host, a cross-site Origin and a
 cross-site Referer and assert the answer is not a 101 upgrade and the
-connection closes; the controls assert the loopback Host, the
-localhost alias, a same-authority Origin and a localhost-alias Origin
-are all upgraded.
+connection closes. Controls cover the loopback Host, localhost Host,
+dashboard Origin, and localhost alias Origin at the actual serving
+port. Origin and Referer checks are independent of the Host header;
+each authority header must occur at most once.
 
 =head1 EXPECTED STATE
 
-Against code without the trust checks the three refusal cases fail
-(the handshakes are upgraded); with them, every assertion passes.
+Against code without the trust checks the foreign Host and cross-site
+source cases upgrade and fail their assertions. A trusted local source
+on a port other than the serving port must also be refused by the
+ticket-specific t/1262 test. With the checks and explicit serving-port
+handoff, every assertion in this file passes.
 
 =cut
