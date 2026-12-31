@@ -390,7 +390,7 @@ sub _source_has_direct_fork {
     my $code = _source_code_fallback($source);
     $code =~ s/\bsub\s+(?:CORE::)?fork\b/ /g;
     $code =~ s/(^|[;{}]\s*)fork\s*:(?=\s*\{)/$1__fork_label__/gm;
-    while ( $code =~ s/(\$(?:\w+(?:::\w+)*|::\w+)(?:(?:\{[^{}]*\}|\[[^\[\]]*\]))*?)\s*\{\s*fork\s*\}/$1/g ) { }
+    while ( $code =~ s/(\$(?:\w+|::\w+)(?:::\w+)*(?:(?:\{[^{}]*\}|\[[^\[\]]*\]))*?)\s*\{\s*fork\s*\}/$1/g ) { }
     $code =~ s/\$\w+\s*->\s*\{\s*fork\s*\}/ /g;
     $code =~ s/->\s*fork\b/ /g;
     return $code =~ /(?<![\w:\$])(?:CORE::)?fork\b(?!\s*=>)/
@@ -562,8 +562,69 @@ sub _interpolated_source {
             $offset = $start + 1;
         }
     }
-    while ( $quoted =~ /(?<!\\)\$\{\\([^{}]*)\}/g ) {
-        $interpolated .= ' ' . $1;
+    my $scalar_offset = 0;
+    while ( ( my $start = index( $quoted, '${\\', $scalar_offset ) ) >= 0 ) {
+        my $slashes = 0;
+        for ( my $index = $start - 1; $index >= 0 && substr( $quoted, $index, 1 ) eq '\\'; $index-- ) {
+            $slashes++;
+        }
+        if ( $slashes % 2 ) {
+            $scalar_offset = $start + 1;
+            next;
+        }
+        my $expression_start = $start + 3;
+        my $brace_depth = 1;
+        my $quote = '';
+        my $interpolation_end;
+        for ( my $index = $expression_start; $index < length($quoted); $index++ ) {
+            my $character = substr( $quoted, $index, 1 );
+            if ($quote) {
+                if ( $character eq '\\' ) {
+                    $index++;
+                    next;
+                }
+                $quote = '' if $character eq $quote;
+                next;
+            }
+            if ( $character eq '\\' ) {
+                $index++;
+                next;
+            }
+            my $previous = $index ? substr( $quoted, $index - 1, 1 ) : '';
+            if ( $previous !~ /[A-Za-z0-9_:\$\@%]/ ) {
+                my ( $quote_end, $content_start, $operator ) = _quote_like_bounds( $quoted, $index );
+                if ( defined $quote_end ) {
+                    if ( $operator eq 'qq' ) {
+                        my $nested = substr( $quoted, $content_start, $quote_end - $content_start );
+                        $interpolated .= ' ' . _interpolated_source($nested);
+                    }
+                    $index = $quote_end;
+                    next;
+                }
+            }
+            if ( $character eq "'" || $character eq '"' || $character eq '`' ) {
+                $quote = $character;
+                next;
+            }
+            if ( $character eq '{' ) {
+                $brace_depth++;
+                next;
+            }
+            if ( $character eq '}' ) {
+                $brace_depth--;
+                if ( !$brace_depth ) {
+                    $interpolated .= ' ' . substr( $quoted, $expression_start, $index - $expression_start );
+                    $interpolation_end = $index + 1;
+                    last;
+                }
+            }
+        }
+        if ( defined $interpolation_end ) {
+            $scalar_offset = $interpolation_end;
+        }
+        else {
+            $scalar_offset = $start + 1;
+        }
     }
     return $interpolated;
 }
@@ -759,6 +820,8 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin keeps an executable fork before a trailing literal fork key' );
     ok( !_source_has_direct_fork( q{my $x = $::q{fork};}, 0 ),
         'fallback source pin recognises main-package shorthand for a literal fork key' );
+    ok( !_source_has_direct_fork( q{my $x = $::Package::q{fork};}, 0 ),
+        'fallback source pin recognises nested package names after the main namespace' );
     ok( _source_has_direct_fork( q{my $x = $::jobs[fork()]{fork};}, 0 ),
         'fallback source pin preserves executable fork in a main-package subscript chain' );
     ok( _source_has_direct_fork( q{my $x = $Package::jobs[fork()]{fork};}, 0 ),
@@ -785,6 +848,8 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin ignores a braced scalar variable interpolation' );
     ok( _source_has_direct_fork( q{my $text = "${\fork()}";}, 0 ),
         'fallback source pin recognises executable scalar reference interpolation' );
+    ok( _source_has_direct_fork( q{my $text = "${\$Package::q{fork()}}";}, 0 ),
+        'fallback source pin recognises a fork call inside a scalar-reference subscript' );
     ok( _source_has_direct_fork( 'my $x = qq{@{[fork()]}};', 0 ),
         'fallback source pin finds fork inside executable qq interpolation' );
     ok( _source_has_direct_fork( q{my $x = "@{[ $h{q}, fork() ]}";}, 0 ),
@@ -837,7 +902,7 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin ignores fork examples in POD' );
     SKIP: {
         my $ppi_available = eval { require PPI; 1 };
-        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 116
+        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 118
           if !$ppi_available;
         ok( _source_has_threads_load( 'if (1) { require threads; }', 1 ),
             'PPI source pin recognises an inline threads require' );
@@ -992,6 +1057,8 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin keeps an executable fork before a trailing literal fork key' );
         ok( !_source_has_direct_fork( q{my $x = $::q{fork};}, 1 ),
             'PPI source pin recognises main-package shorthand for a literal fork key' );
+        ok( !_source_has_direct_fork( q{my $x = $::Package::q{fork};}, 1 ),
+            'PPI source pin recognises nested package names after the main namespace' );
         ok( _source_has_direct_fork( q{my $x = "@{[ $::jobs[fork()]{fork} ]}";}, 1 ),
             'PPI source pin preserves executable fork in an interpolated main-package subscript chain' );
         ok( _source_has_direct_fork( q{my $x = "@{[ $Package::jobs[fork()]{fork} ]}";}, 1 ),
@@ -1018,6 +1085,8 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin ignores a braced scalar variable interpolation' );
         ok( _source_has_direct_fork( q{my $text = "${\fork()}";}, 1 ),
             'PPI source pin recognises executable scalar reference interpolation' );
+        ok( _source_has_direct_fork( q{my $text = "${\$Package::q{fork()}}";}, 1 ),
+            'PPI source pin recognises a fork call in scalar-reference subscript interpolation' );
         ok( _source_has_direct_fork( 'my $x = qq{@{[fork()]}};', 1 ),
             'PPI source pin finds fork inside executable qq interpolation' );
         ok( _source_has_direct_fork( q{my $x = "@{[ $h{q}, fork() ]}";}, 1 ),
