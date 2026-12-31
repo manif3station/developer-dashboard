@@ -555,7 +555,9 @@ sub _interpolated_source {
             }
         }
         if ( defined $array_end && defined $interpolation_end ) {
-            $interpolated .= ' ' . substr( $quoted, $expression_start, $array_end - $expression_start );
+            $interpolated .= ' ' . _source_code_fallback(
+                substr( $quoted, $expression_start, $array_end - $expression_start )
+            );
             $offset = $interpolation_end;
         }
         else {
@@ -613,7 +615,9 @@ sub _interpolated_source {
             if ( $character eq '}' ) {
                 $brace_depth--;
                 if ( !$brace_depth ) {
-                    $interpolated .= ' ' . substr( $quoted, $expression_start, $index - $expression_start );
+                    $interpolated .= ' ' . _source_code_fallback(
+                        substr( $quoted, $expression_start, $index - $expression_start )
+                    );
                     $interpolation_end = $index + 1;
                     last;
                 }
@@ -850,6 +854,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin recognises executable scalar reference interpolation' );
     ok( _source_has_direct_fork( q{my $text = "${\$Package::q{fork()}}";}, 0 ),
         'fallback source pin recognises a fork call inside a scalar-reference subscript' );
+    ok( !_source_has_direct_fork( q{my $text = "${\$Package::q{'fork'}}";}, 0 ),
+        'fallback source pin ignores a quoted literal key inside scalar-reference interpolation' );
+    ok( !_source_has_direct_fork( q{my $text = "@{[ $Package::q{'fork'} ]}";}, 0 ),
+        'fallback source pin ignores a quoted literal key inside array interpolation' );
     ok( _source_has_direct_fork( 'my $x = qq{@{[fork()]}};', 0 ),
         'fallback source pin finds fork inside executable qq interpolation' );
     ok( _source_has_direct_fork( q{my $x = "@{[ $h{q}, fork() ]}";}, 0 ),
@@ -1087,6 +1095,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin recognises executable scalar reference interpolation' );
         ok( _source_has_direct_fork( q{my $text = "${\$Package::q{fork()}}";}, 1 ),
             'PPI source pin recognises a fork call in scalar-reference subscript interpolation' );
+        ok( !_source_has_direct_fork( q{my $text = "${\$Package::q{'fork'}}";}, 1 ),
+            'PPI source pin ignores a quoted literal key inside scalar-reference interpolation' );
+        ok( !_source_has_direct_fork( q{my $text = "@{[ $Package::q{'fork'} ]}";}, 1 ),
+            'PPI source pin ignores a quoted literal key inside array interpolation' );
         ok( _source_has_direct_fork( 'my $x = qq{@{[fork()]}};', 1 ),
             'PPI source pin finds fork inside executable qq interpolation' );
         ok( _source_has_direct_fork( q{my $x = "@{[ $h{q}, fork() ]}";}, 1 ),
