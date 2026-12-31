@@ -97,6 +97,18 @@ sub write_runnable {
     }
 }
 
+{
+    package Issue766::EnvironmentDispatcher;
+    our @ISA = ('Developer::Dashboard::SkillDispatcher');
+    sub execute_hooks {
+        my $value = defined $ENV{ISSUE766_HOOK_INPUT} ? $ENV{ISSUE766_HOOK_INPUT} : '<missing>';
+        return {
+            hooks => { 'env-hook.pl' => { stdout => "hook-env:$value\n", stderr => '' } },
+            hook_order => ['env-hook.pl'], result_state => {},
+        };
+    }
+}
+
 my $skill_command = write_runnable(
     File::Spec->catfile( $skill, 'cli', '0' ),
     q{print "skill-zero:@ARGV\n";},
@@ -140,6 +152,10 @@ my $ordinary_top = write_runnable(
 my $ordinary_command = write_runnable(
     File::Spec->catfile( $skill, 'cli', 'ordinary' ),
     q{print "ordinary-command:@ARGV\n";},
+);
+my $input_echo_command = write_runnable(
+    File::Spec->catfile( $skill, 'cli', 'input-echo' ),
+    q{my $line = <STDIN>; print "received:$line" if defined $line;},
 );
 my $ordinary_hook = write_runnable(
     File::Spec->catfile( $skill, 'cli', 'ordinary.d', '00-marker.pl' ),
@@ -486,6 +502,19 @@ is( scalar keys %{ $pending_identity_state->{producers} }, 1,
     'same command identity shares one pending WebSocket hook producer' );
 is( scalar keys %{ $pending_identity_producer->{subscribers} }, 2,
     'both WebSocket clients attach to the same pending hook producer' );
+my $pending_send_client = $pending_identity_clients[0];
+{
+    local *Developer::Dashboard::WebSocket::_no_editor_now = sub { return 0 };
+    local *Developer::Dashboard::WebSocket::_send_refusal = sub { $_[1]{refusal} = $_[3] };
+    Developer::Dashboard::WebSocket::_handle_send(
+        { windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+        $pending_identity_state,
+        $pending_send_client,
+        'ws:cmd@zero-skill.0 input-before-hook-completion',
+    );
+}
+is( $pending_identity_producer->{in_queue}, "input-before-hook-completion\n",
+    'WebSocket queues bounded input while the command hook worker is pending' );
 Developer::Dashboard::WebSocket::_route_subscription(
     { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1 },
     $pending_identity_state, $pending_identity_clients[0], 'unsubscribe ws:cmd@zero-skill.0', undef, undef, $dispatch,
@@ -495,8 +524,275 @@ Developer::Dashboard::WebSocket::_route_subscription(
     $pending_identity_state, $pending_identity_clients[1], 'unsubscribe ws:cmd@zero-skill.0', undef, undef, $dispatch,
 );
 Developer::Dashboard::WebSocket::_reap_idle( { idle_seconds => 0 }, $pending_identity_state );
+ok( $pending_identity_state->{producers}{$pending_identity}
+        && $pending_identity_producer->{hook_cancelled},
+    'an idle pending producer remains tracked until its hook worker can be drained' );
+if ( $pending_identity_state->{producers}{$pending_identity} ) {
+    for ( 1 .. 40 ) {
+        Developer::Dashboard::WebSocket::_tick_command(
+            { idle_seconds => 1 }, $pending_identity_state, $pending_identity_producer );
+        last if !$pending_identity_state->{producers}{$pending_identity};
+        sleep 0.025;
+    }
+}
 ok( !keys %{ $pending_identity_state->{producers} },
-    'an unsubscribed pending producer is cancelled before it can spawn its command' );
+    'the cancelled pending producer is removed after its hook result is drained' );
+ok( !defined $pending_identity_producer->{pid},
+    'a cancelled pending hook result never starts its command' );
+
+my ( $parsed_input_echo, $input_parse_error ) =
+  Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd@zero-skill.input-echo');
+my $pending_input_state = { producers => {}, dying => [], clients => {} };
+my $pending_input_client = {
+    fd => 904, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+$pending_input_state->{clients}{ $pending_input_client->{fd} } = $pending_input_client;
+my $pending_input_dispatch = bless { %{$dispatch} }, 'Issue766::ShortSlowDispatcher';
+{
+    local *Developer::Dashboard::WebSocket::_no_editor_now = sub { return 0 };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    Developer::Dashboard::WebSocket::_route_subscription(
+        { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1 },
+        $pending_input_state, $pending_input_client, 'ws:cmd@zero-skill.input-echo', undef, undef,
+        $pending_input_dispatch,
+    );
+}
+my ($pending_input_identity) = keys %{ $pending_input_state->{producers} };
+my $pending_input_producer = $pending_input_state->{producers}{$pending_input_identity};
+{
+    local *Developer::Dashboard::WebSocket::_no_editor_now = sub { return 0 };
+    local *Developer::Dashboard::WebSocket::_send_refusal = sub { $_[1]{refusal} = $_[3] };
+    Developer::Dashboard::WebSocket::_handle_send(
+        { windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+        $pending_input_state,
+        $pending_input_client,
+        'ws:cmd@zero-skill.input-echo delivered-after-hooks',
+    );
+}
+for ( 1 .. 80 ) {
+    {
+        local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+        Developer::Dashboard::WebSocket::_tick_command(
+            { idle_seconds => 1 }, $pending_input_state, $pending_input_producer );
+    }
+    last if !$pending_input_producer->{hook_pending};
+    sleep 0.025;
+}
+ok( $pending_input_producer->{pid}, 'WebSocket starts a pending input command after its hooks finish' );
+my $pending_input_output = '';
+for ( 1 .. 40 ) {
+    {
+        local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+        Developer::Dashboard::WebSocket::_tick_command(
+            { idle_seconds => 1 }, $pending_input_state, $pending_input_producer );
+    }
+    if ( open my $input_fh, '<', $pending_input_producer->{file} ) {
+        local $/;
+        $pending_input_output = <$input_fh> // '';
+        close $input_fh or die "Unable to close pending input log: $!";
+    }
+    last if $pending_input_output =~ /received:delivered-after-hooks/;
+    sleep 0.025;
+}
+like( $pending_input_output, qr/received:delivered-after-hooks/,
+    'WebSocket delivers input queued before hook completion to the started command' );
+Developer::Dashboard::WebSocket::_terminate_command($pending_input_producer);
+unlink $pending_input_producer->{file} if $pending_input_producer->{file} && -e $pending_input_producer->{file};
+
+my $threadless_dispatch = bless { %{$dispatch} }, 'Issue766::ShortSlowDispatcher';
+my ( $threadless_producer, $threadless_error );
+{
+    local *Developer::Dashboard::WebSocket::go = sub {
+        die "go() could not start an engine thread (this perl may have been built without interpreter threads)\n";
+    };
+    my $created = eval {
+        ( $threadless_producer, $threadless_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
+            { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+            $parsed_zero,
+            $threadless_dispatch,
+        );
+        1;
+    };
+    $threadless_error = $@ if !$created;
+}
+ok( $threadless_producer && $threadless_producer->{pid},
+    'command subscriptions remain usable when GoRoutine cannot start an interpreter worker' )
+  or diag $threadless_error // 'no producer returned';
+if ($threadless_producer) {
+    Developer::Dashboard::WebSocket::_terminate_command($threadless_producer);
+    unlink $threadless_producer->{file} if $threadless_producer->{file} && -e $threadless_producer->{file};
+}
+
+my ( $environment_producer, $environment_error );
+my $environment_dispatch = bless { %{$dispatch} }, 'Issue766::EnvironmentDispatcher';
+{
+    local *Developer::Dashboard::WebSocket::_command_env_overlay = sub { return { ISSUE766_HOOK_INPUT => 'from-service' } };
+    ( $environment_producer, $environment_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
+        {
+            paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ),
+            command_environment => { ISSUE766_HOOK_INPUT => 'from-service' },
+        },
+        $parsed_zero,
+        $environment_dispatch,
+    );
+}
+{
+    local *Developer::Dashboard::WebSocket::_command_env_overlay = sub { return { ISSUE766_HOOK_INPUT => 'from-service' } };
+    if ($environment_producer) {
+        for ( 1 .. 80 ) {
+            Developer::Dashboard::WebSocket::_tick_command(
+                { idle_seconds => 1 }, { producers => {}, dying => [] }, $environment_producer );
+            last if !$environment_producer->{hook_pending};
+            sleep 0.025;
+        }
+    }
+}
+my $environment_output = '';
+if ( $environment_producer && open my $environment_fh, '<', $environment_producer->{file} ) {
+    local $/;
+    $environment_output = <$environment_fh> // '';
+    close $environment_fh or die "Unable to close environment hook log: $!";
+}
+like( $environment_output, qr/hook-env:from-service/,
+    'WebSocket hooks inherit the original command environment snapshot' );
+if ($environment_producer) {
+    Developer::Dashboard::WebSocket::_terminate_command($environment_producer);
+    unlink $environment_producer->{file} if $environment_producer->{file} && -e $environment_producer->{file};
+}
+
+my ( $idle_producer, $idle_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
+    { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+    $parsed_zero,
+    $threadless_dispatch,
+);
+if ($idle_producer) {
+    $idle_producer->{last_empty_at} = 42;
+    for ( 1 .. 80 ) {
+        Developer::Dashboard::WebSocket::_tick_command(
+            { idle_seconds => 1 }, { producers => {}, dying => [] }, $idle_producer );
+        last if !$idle_producer->{hook_pending};
+        sleep 0.025;
+    }
+    is( $idle_producer->{last_empty_at}, 42,
+        'starting a command after hooks preserves its existing idle timestamp' );
+    Developer::Dashboard::WebSocket::_terminate_command($idle_producer);
+    unlink $idle_producer->{file} if $idle_producer->{file} && -e $idle_producer->{file};
+}
+else {
+    fail('starting a command after hooks preserves its existing idle timestamp');
+}
+
+my $replacement_state = { producers => {}, dying => [], clients => {} };
+my $replacement_old_client = {
+    fd => 905, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $replacement_new_client = {
+    fd => 906, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my ( $replacement_old_parsed, $replacement_old_parse_error ) =
+  Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd:named:zero-skill.0?old');
+my $replacement_old_identity = $replacement_old_parsed->{identity};
+my $replacement_old = {
+    kind => 'cmd', form => 'colon', name => 'named', command => 'zero-skill.0', args => 'old',
+    identity => $replacement_old_identity, pid => 987654321, subscribers => { 905 => $replacement_old_client },
+    last_empty_at => undef, terminating_at => undef, killed => 0,
+};
+$replacement_old_client->{subs}{$replacement_old_identity} = 1;
+$replacement_state->{clients}{905} = $replacement_old_client;
+$replacement_state->{clients}{906} = $replacement_new_client;
+$replacement_state->{producers}{$replacement_old_identity} = $replacement_old;
+my ( $replacement_new_parsed, $replacement_parse_error ) =
+  Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd:named:zero-skill.0?new');
+my $replacement_dispatch = bless { %{$dispatch} }, 'Issue766::FailingDispatcher';
+{
+    local *Developer::Dashboard::WebSocket::_no_editor_now = sub { return 0 };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_termination_term_step = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+    Developer::Dashboard::WebSocket::_route_subscription(
+        { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1 },
+        $replacement_state, $replacement_new_client, 'ws:cmd:named:zero-skill.0?new', undef, undef,
+        $replacement_dispatch,
+    );
+}
+ok( !$replacement_old->{terminating_at}
+        && $replacement_old_client->{subs}{$replacement_old_identity},
+    'a pending replacement keeps the named command and subscribers until startup succeeds' );
+my $replacement_new_identity = $replacement_new_parsed->{identity};
+my $replacement_new_producer = $replacement_state->{producers}{$replacement_new_identity};
+if ($replacement_new_producer) {
+    for ( 1 .. 40 ) {
+        local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+        Developer::Dashboard::WebSocket::_tick_command(
+            { idle_seconds => 1 }, $replacement_state, $replacement_new_producer );
+        last if !$replacement_state->{producers}{$replacement_new_identity};
+        sleep 0.025;
+    }
+}
+ok( !$replacement_old->{terminating_at}
+        && $replacement_old_client->{subs}{$replacement_old_identity}
+        && $replacement_state->{producers}{$replacement_old_identity},
+    'a failed pending replacement leaves the existing named command intact' );
+
+my $successful_replacement_state = { producers => {}, dying => [], clients => {} };
+my $successful_replacement_old_client = {
+    fd => 907, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $successful_replacement_new_client = {
+    fd => 908, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $successful_replacement_old = {
+    kind => 'cmd', form => 'colon', name => 'named', command => 'zero-skill.0', args => 'old',
+    identity => $replacement_old_identity, pid => 987654322,
+    subscribers => { 907 => $successful_replacement_old_client },
+    last_empty_at => undef, terminating_at => undef, killed => 0,
+};
+$successful_replacement_old_client->{subs}{$replacement_old_identity} = 1;
+$successful_replacement_state->{clients}{907} = $successful_replacement_old_client;
+$successful_replacement_state->{clients}{908} = $successful_replacement_new_client;
+$successful_replacement_state->{producers}{$replacement_old_identity} = $successful_replacement_old;
+my $successful_replacement_new_identity = $replacement_new_parsed->{identity};
+my $successful_replacement_slot = 'issue766-successful-replacement';
+Developer::Dashboard::GoRoutine::channel( slot => $successful_replacement_slot, 1 );
+my $successful_replacement_new_producer = {
+    kind => 'cmd', form => 'colon', name => 'named', command => 'zero-skill.0', args => 'new',
+    identity => $successful_replacement_new_identity, hook_pending => 1,
+    hook_slot => $successful_replacement_slot, hook_preflight_env => {}, hook_path => $top_command,
+    hook_args => [], pending_attempts => {}, subscribers => { 908 => $successful_replacement_new_client },
+    file => File::Spec->catfile( $state, 'successful-replacement.wslog' ), offset => 0,
+    partial => '', in_queue => '', replacement_for => $successful_replacement_old,
+};
+my $successful_replacement_log_path = $successful_replacement_new_producer->{file};
+open my $successful_replacement_log, '>', $successful_replacement_log_path
+  or die "Unable to prepare replacement log: $!";
+close $successful_replacement_log or die "Unable to close replacement log: $!";
+$successful_replacement_new_client->{subs}{$successful_replacement_new_identity} = 1;
+$successful_replacement_state->{producers}{$successful_replacement_new_identity} =
+  $successful_replacement_new_producer;
+Developer::Dashboard::GoRoutine::channel( send => $successful_replacement_slot,
+    { ok => 1, hook_result => { hooks => {}, result_state => {} } } );
+Developer::Dashboard::GoRoutine::channel( close => $successful_replacement_slot );
+{
+    local *Developer::Dashboard::WebSocket::spawn = sub { return 424242 };
+    local *Developer::Dashboard::WebSocket::_capture_root_token = sub { return 'issue766-fake-root' };
+    local *Developer::Dashboard::WebSocket::process_exited = sub { return 0 };
+    local *Developer::Dashboard::WebSocket::_table_snapshot = sub { return ( undef, [], 1 ) };
+    local *Developer::Dashboard::WebSocket::_warn_table_absent = sub { return };
+    local *Developer::Dashboard::WebSocket::_termination_term_step = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+    Developer::Dashboard::WebSocket::_tick_command(
+        { windows => ( $^O eq 'MSWin32' ? 1 : 0 ), idle_seconds => 1 },
+        $successful_replacement_state, $successful_replacement_new_producer,
+    );
+}
+ok( $successful_replacement_old->{terminating_at}
+        && !$successful_replacement_old_client->{subs}{$replacement_old_identity}
+        && $successful_replacement_old_client->{subs}{$successful_replacement_new_identity}
+        && $successful_replacement_new_producer->{subscribers}{907}
+        && $successful_replacement_new_producer->{pid},
+    'a successful pending replacement transfers subscribers and terminates the old command after spawn' );
+Developer::Dashboard::WebSocket::_close_producer_files($successful_replacement_new_producer);
+unlink $successful_replacement_log_path if -e $successful_replacement_log_path;
 
 my $ordered_hook_log = File::Temp->new( UNLINK => 1, SUFFIX => '.wslog' );
 my $ordered_hook_log_path = $ordered_hook_log->filename;
