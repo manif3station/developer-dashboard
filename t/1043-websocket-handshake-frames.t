@@ -163,7 +163,7 @@ sub _source_token_is_threads_module {
     return 0
       if !$token->isa('PPI::Token::Quote')
       && !$token->isa('PPI::Token::QuoteLike::Words');
-    return $token->content =~ /\A(?:['"]threads(?:\.pm)?['"]|q[qw]?\s*[({\[<]\s*threads(?:\.pm)?\s*[)}\]>]|q[qw]?\/threads(?:\.pm)?\/|qw\/\s*threads(?:\.pm)?(?:\s|\/) )\z/x ? 1 : 0;
+    return $token->content =~ /\A(?:['"]threads(?:\.pm)?['"]|q[qw]?\s*[({\[<]\s*threads(?:\.pm)?\s*[)}\]>]|q[qw]?\/threads(?:\.pm)?\/|qw\/\s*threads(?:\.pm)?(?:\s[^\/]*)?\/)\z/ ? 1 : 0;
 }
 
 # _source_token_is_dynamic_module($token)
@@ -680,6 +680,8 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin recognises threads in a parenthesised conditional list' );
     ok( _source_has_threads_load( q{use if (1, 'threads'), 'stringify';}, 0 ),
         'fallback source pin sees a threads module before parenthesised import arguments' );
+    ok( _source_has_threads_load( q{use if (1, qw/ threads stringify /), 'stringify';}, 0 ),
+        'fallback source pin sees threads in a parenthesised padded qw module list' );
     ok( _source_has_threads_load( q{use if (1, $module);}, 0 ),
         'fallback source pin rejects a dynamic module in a parenthesised conditional list' );
     ok( !_source_has_threads_load( q{use if (1, 'constant');}, 0 ),
@@ -862,6 +864,8 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin recognises threads in a parenthesised conditional list' );
         ok( _source_has_threads_load( q{use if (1, 'threads'), 'stringify';}, 1 ),
             'PPI source pin sees a threads module before parenthesised import arguments' );
+        ok( _source_has_threads_load( q{use if (1, qw/ threads stringify /), 'stringify';}, 1 ),
+            'PPI source pin sees threads in a parenthesised padded qw module list' );
         ok( _source_has_threads_load( q{use if (1, $module);}, 1 ),
             'PPI source pin rejects a dynamic module in a parenthesised conditional list' );
         ok( !_source_has_threads_load( q{use if (1, 'constant');}, 1 ),
