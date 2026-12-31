@@ -83,6 +83,24 @@ like( $print_css // '', qr/\.editor-topbar\s*\{[^}]*position:\s*static\s*;/s,
 like( $print_css // '', qr/\.editor-rail\s*\{[^}]*position:\s*static\s*;[^}]*max-height:\s*none\s*;[^}]*overflow:\s*visible\s*;/s,
     'printing keeps the rail in normal flow without its viewport scroll box' );
 
+my @scripts = $html =~ m{<script>(.*?)</script>}sg;
+my ($script) = grep { /const\s+ddForm\s*=\s*document\.getElementById\(['"]instruction-form['"]\)/ } @scripts;
+ok( defined $script, 'the editor behaviour script is available' );
+like( $script // '', qr/const\s+ddEditorTopbar\s*=\s*document\.querySelector\(['"]\.editor-topbar['"]\)/,
+    'the toolbar measurement targets the rendered top bar' );
+like( $script // '', qr/ddEditorTopbar\.getBoundingClientRect\(\)\.height/,
+    'the shared offset uses the rendered toolbar height' );
+like( $script // '', qr/document\.documentElement\.style\.setProperty\(\s*['"]--editor-topbar-height['"]\s*,\s*height\s*\+\s*['"]px['"]\s*\)/,
+    'the measured height updates the CSS offset used by the rail and focus margins' );
+like( $script // '', qr/new\s+ResizeObserver\(\s*ddUpdateEditorTopbarHeight\s*\)/,
+    'toolbar size changes are observed after the initial measurement' );
+like( $script // '', qr/ddEditorTopbarResizeObserver\.observe\(\s*ddEditorTopbar\s*\)/,
+    'the resize observer watches the rendered toolbar' );
+my $initial_measure = index( $script // '', 'ddUpdateEditorTopbarHeight();' );
+my $observer_setup  = index( $script // '', 'new ResizeObserver(ddUpdateEditorTopbarHeight)' );
+ok( $initial_measure >= 0 && $observer_setup > $initial_measure,
+    'the offset is measured synchronously before resize observation begins' );
+
 done_testing();
 
 # Extract one complete CSS media block from a stylesheet.
