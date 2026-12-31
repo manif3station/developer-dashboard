@@ -31,6 +31,191 @@ sub envelope_parts {
         defined $env->{payload} && !ref $env->{payload} ? $env->{payload} : '__NOT_A_TEXT_PAYLOAD__' );
 }
 
+# _source_has_threads_load($source, $use_ppi)
+# Purpose: detect ordinary threads imports without counting comments, POD or
+# string text as executable Perl. Input: source text and an optional boolean
+# selecting the dependency-free fallback. Output: true if a threads load is
+# present, otherwise false.
+sub _source_has_threads_load {
+    my ( $source, $use_ppi ) = @_;
+    return 0 if !defined $source;
+
+    if ( !defined $use_ppi ) {
+        $use_ppi = eval { require PPI; 1 } ? 1 : 0;
+    }
+    if ($use_ppi) {
+        my $candidate = $source;
+        $candidate =~ s/^__(?:END|DATA)__\b.*\z//ms;
+        $candidate =~ s/^[ \t]*#.*$//gm;
+        return 0 if $candidate !~ /\b(?:threads|fork)\b/;
+        my $doc = eval { PPI::Document->new( \$source, readonly => 1 ) };
+        if ($doc) {
+            my $words = $doc->find('PPI::Token::Word') || [];
+            for my $word (@$words) {
+                my $directive = $word->content;
+                next if $directive ne 'use' && $directive ne 'require';
+                my $argument = $word->snext_sibling;
+                next if !$argument;
+                return 1
+                  if $argument->isa('PPI::Token::Word')
+                  && $argument->content eq 'threads';
+                return 1
+                  if $argument->isa('PPI::Token::Quote')
+                  && $argument->content =~ /\A(?:['"]threads(?:\.pm)?['"]|q[qw]?\s*[({\[]\s*threads(?:\.pm)?\s*[)}\]])\z/;
+                next if $directive ne 'use' || $argument->content ne 'if';
+
+                my $token = $argument;
+                my $module;
+                while ( $token = $token->snext_sibling ) {
+                    last if $token->content eq ';';
+                    if ( $token->content eq ',' || $token->content eq '=>' ) {
+                        $module = $token->snext_sibling;
+                        last;
+                    }
+                }
+                return 1 if $module && $module->content =~ /\bthreads(?:\.pm)?\b/;
+            }
+            return 0;
+        }
+    }
+
+    my $code = _source_code_fallback($source);
+    return $code =~ /\b(?:use|require)\s+(?:threads\b|__threads_module__\b)/
+      || _source_has_conditional_threads_load($code) ? 1 : 0;
+}
+
+# _source_has_conditional_threads_load($code)
+# Purpose: find a threads module as the first argument after the top-level
+# condition separator in a masked use-if statement. Input: Perl code with
+# strings and comments masked. Output: true only when the selected module is
+# threads, otherwise false.
+sub _source_has_conditional_threads_load {
+    my ($code) = @_;
+    while ( $code =~ /\buse\s+if\b/g ) {
+        my $cursor = pos($code);
+        my $depth  = 0;
+        for ( my $index = $cursor; $index < length $code; $index++ ) {
+            my $character = substr( $code, $index, 1 );
+            if ( $character eq '(' || $character eq '[' || $character eq '{' ) {
+                $depth++;
+                next;
+            }
+            if ( $character eq ')' || $character eq ']' || $character eq '}' ) {
+                $depth-- if $depth > 0;
+                next;
+            }
+            last if !$depth && $character eq ';';
+            next if $depth;
+            my $two_chars = substr( $code, $index, 2 );
+            my $separator_length = $two_chars eq '=>' ? 2 : 1;
+            next if substr( $code, $index, $separator_length ) ne ','
+              && substr( $code, $index, $separator_length ) ne '=>';
+            my $module = substr( $code, $index + $separator_length );
+            $module =~ s/\A\s*(?:\(\s*)*//;
+            return 1 if $module =~ /\A(?:threads\b|__threads_module__\b)/;
+            last;
+        }
+    }
+    return 0;
+}
+
+# _source_has_direct_fork($source, $use_ppi)
+# Purpose: detect executable calls to Perl's fork builtin while ignoring
+# comments, POD, strings and names that merely contain the word. Input:
+# source text and an optional boolean selecting the dependency-free fallback.
+# Output: true for a direct fork call, otherwise false.
+sub _source_has_direct_fork {
+    my ( $source, $use_ppi ) = @_;
+    return 0 if !defined $source;
+
+    if ( !defined $use_ppi ) {
+        $use_ppi = eval { require PPI; 1 } ? 1 : 0;
+    }
+    if ($use_ppi) {
+        my $candidate = $source;
+        $candidate =~ s/^__(?:END|DATA)__\b.*\z//ms;
+        $candidate =~ s/^[ \t]*#.*$//gm;
+        return 0 if $candidate !~ /\bfork\b/;
+        my $doc = eval { PPI::Document->new( \$source, readonly => 1 ) };
+        if ($doc) {
+            my $words = $doc->find('PPI::Token::Word') || [];
+            for my $word (@$words) {
+                my $name = $word->content;
+                next if $name ne 'fork' && $name ne 'CORE::fork';
+                my $previous = $word->sprevious_sibling;
+                next if $previous && $previous->content eq '->';
+                next if $previous && $previous->content eq 'sub';
+                my $parent = $word->parent;
+                my $next = $word->snext_sibling;
+                next if $name eq 'fork' && $next && $next->content eq '=>';
+                next if $name eq 'fork' && $parent && $parent->parent
+                  && $parent->parent->isa('PPI::Structure::Subscript')
+                  && ( !$next || $next->content !~ /\A\(/ );
+                return 1;
+            }
+            my $quotes = $doc->find('PPI::Token::Quote::Double') || [];
+            return 1 if grep { _source_has_direct_fork( _interpolated_source( $_->content ), 0 ) } @$quotes;
+            return 0;
+        }
+    }
+
+    my $code = _source_code_fallback($source);
+    $code =~ s/\bsub\s+(?:CORE::)?fork\b/ /g;
+    $code =~ s/(^|[;{}]\s*)fork\s*:(?=\s*\{)/$1__fork_label__/gm;
+    $code =~ s/\$\w+(?:(?:\{[^{}]*\}|\[[^\[\]]*\]))*\s*\{\s*fork\s*\}/ /g;
+    $code =~ s/\$\w+\s*->\s*\{\s*fork\s*\}/ /g;
+    return $code =~ /(?<![\w:\$>])(?:CORE::)?fork\b(?!\s*=>)/
+      ? 1 : 0;
+}
+
+# _source_code_fallback($source)
+# Purpose: remove comments, POD, data and quoted text for the dependency-free
+# source checks while retaining braced interpolation code and threads module
+# arguments. Input: Perl source text. Output: executable source text with
+# quoted threads module names retained as a private marker.
+sub _source_code_fallback {
+    my ($source) = @_;
+    my $code = $source;
+    $code =~ s/^__(?:END|DATA)__\b.*\z//ms;
+    $code =~ s/^=(?!cut\b).*?^=cut\b[^\n]*(?:\n|\z)/ /gms;
+    $code =~ s/^=cut\b[^\n]*(?:\n|\z)/ /g;
+    $code =~ s{
+        ("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|
+         \b(?:qq|qw|qx|qr|q)\s*(?:\{[^{}]*\}|\([^()]*\)|\[[^\[\]]*\]|<[^<>]*>|/[^/]*/)|
+         (?<!\$)\#[^\n]*)
+    }{
+        my $quoted = $1;
+        if ( $quoted =~ /\A\#/ ) {
+            ' ';
+        }
+        elsif ( $quoted =~ /\A(?:"|')threads(?:\.pm)?(?:"|')\z/
+            || $quoted =~ /\A(?:qq|qw|q)\s*[({\[]\s*threads(?:\.pm)?\s*[)}\]]\z/ ) {
+            '__threads_module__';
+        }
+        elsif ( $quoted =~ /\A"/ || $quoted =~ /\Aqq\b/ ) {
+            _interpolated_source($quoted);
+        }
+        else {
+            ' ';
+        }
+    }gsex;
+    return $code;
+}
+
+# _interpolated_source($quoted)
+# Purpose: preserve executable code in braced Perl string interpolation while
+# masking literal text. Input: one double-quoted string token. Output: the
+# concatenated contents of its braced interpolation expressions.
+sub _interpolated_source {
+    my ($quoted) = @_;
+    return '' if !defined $quoted;
+    my $interpolated = '';
+    while ( $quoted =~ /(?<!\\)(?:\@\{(\[[^{}]*\])\}|\$\{\\([^{}]*)\})/g ) {
+        $interpolated .= ' ' . ( defined $1 ? $1 : $2 );
+    }
+    return $interpolated;
+}
+
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
@@ -53,13 +238,159 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         $source = do { local $/; <$fh> };
         close $fh;
     }
+    my $companion_file = File::Spec->catfile(
+        $root, 'lib', 'Developer', 'Dashboard', 'WebSocket', 'Companion.pm' );
+    my $companion_source = '';
+    if ( open my $fh, '<', $companion_file ) {
+        $companion_source = do { local $/; <$fh> };
+        close $fh;
+    }
+    ok( _source_has_threads_load( 'if (1) { require threads; }', 0 ),
+        'source pin recognises an inline threads require' );
+    ok( _source_has_threads_load( q{require 'threads.pm';}, 0 ),
+        'source pin recognises a quoted threads require' );
+    ok( !_source_has_threads_load(
+            qq{my \$note = "require threads;"; # require threads;\n__END__\nrequire threads;\n}, 0 ),
+        'source pin ignores strings, comments and POD when checking threads' );
+    ok( _source_has_threads_load( 'use if $enabled, qw(threads);', 0 ),
+        'fallback source pin recognises a conditional qw threads load' );
+    ok( _source_has_threads_load( 'use if $enabled, q{threads};', 0 ),
+        'fallback source pin recognises a conditional q threads load' );
+    ok( _source_has_threads_load( 'use if $enabled, (qw(threads));', 0 ),
+        'fallback source pin recognises a parenthesised conditional threads load' );
+    ok( _source_has_threads_load( q{use if $enabled => 'threads';}, 0 ),
+        'fallback source pin recognises the conditional fat-comma separator' );
+    ok( _source_has_threads_load( q{use if index($^O, 'linux') >= 0, 'threads';}, 0 ),
+        'fallback source pin finds the module after a nested condition comma' );
+    ok( !_source_has_threads_load( q{use if 1, 'constant', threads => 1;}, 0 ),
+        'fallback source pin checks only the conditional module argument' );
+    ok( !_source_has_threads_load( q{use if $threads, 'constant';}, 0 ),
+        'fallback source pin ignores threads in the conditional expression' );
+    ok( _source_has_direct_fork( 'fork or die;', 0 ),
+        'source pin recognises a bare fork before an error branch' );
+    ok( _source_has_direct_fork( 'CORE::fork;', 0 ),
+        'source pin recognises a qualified bare fork' );
+    ok( _source_has_direct_fork( 'defined( my $pid = fork )', 0 ),
+        'fallback source pin recognises a fork in a defined expression' );
+    ok( _source_has_direct_fork( 'fork // die;', 0 ),
+        'fallback source pin recognises a fork before defined-or' );
+    ok( _source_has_direct_fork( 'fork ? 1 : 0', 0 ),
+        'fallback source pin recognises a fork in a conditional expression' );
+    ok( _source_has_direct_fork( 'fork == 0', 0 ),
+        'fallback source pin recognises a fork in a comparison' );
+    ok( !_source_has_direct_fork( q{my $fork = 0; # do not fork}, 0 ),
+        'source pin ignores variable names and comments when checking fork' );
+    ok( !_source_has_direct_fork( q{my %calls = ( fork => 0 )}, 0 ),
+        'source pin ignores an autoquoted fork hash key' );
+    ok( !_source_has_direct_fork( q{$h{fork} = 1; $obj->{fork}; $h{a}{fork};}, 0 ),
+        'fallback source pin ignores bareword hash subscripts' );
+    ok( _source_has_direct_fork( q{my $pid = $enabled ? fork : undef;}, 0 ),
+        'fallback source pin recognises fork in a ternary true branch' );
+    ok( !_source_has_direct_fork( q{fork: { 1; }}, 0 ),
+        'fallback source pin ignores a statement label named fork' );
+    ok( _source_has_direct_fork( q{my $pid = "@{[fork()]}";}, 0 ),
+        'fallback source pin recognises executable interpolation' );
+    ok( !_source_has_direct_fork( q{my $text = "${fork}ed";}, 0 ),
+        'fallback source pin ignores a braced scalar variable interpolation' );
+    ok( _source_has_direct_fork( q{my $text = "${\fork()}";}, 0 ),
+        'fallback source pin recognises executable scalar reference interpolation' );
+    ok( _source_has_direct_fork( "my \$x = 1; # don't\nfork;", 0 ),
+        'fallback source pin does not let comment apostrophes hide fork' );
+    ok( _source_has_threads_load( "my \$x = 1; # don't\nrequire threads;", 0 ),
+        'fallback source pin does not let comment apostrophes hide threads' );
+    ok( _source_has_direct_fork( q{my $n = $#items; fork;}, 0 ),
+        'fallback source pin preserves Perl array-index syntax before fork' );
+    ok( _source_has_direct_fork( q{do { fork }}, 0 ),
+        'fallback source pin recognises fork inside a do block' );
+    ok( _source_has_direct_fork( q{if ($x) { 1 } { fork }}, 0 ),
+        'fallback source pin recognises fork in a bare block' );
+    ok( _source_has_direct_fork( q{$h{CORE::fork}}, 0 ),
+        'fallback source pin recognises a qualified fork in a hash expression' );
+    ok( _source_has_direct_fork( q{$h{fork()}}, 0 ),
+        'fallback source pin recognises a fork call in a hash expression' );
+    ok( !_source_has_direct_fork( "=head1 Example\nfork\n=cut\n", 0 ),
+        'fallback source pin ignores fork examples in POD' );
+    SKIP: {
+        my $ppi_available = eval { require PPI; 1 };
+        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 28
+          if !$ppi_available;
+        ok( _source_has_threads_load( 'if (1) { require threads; }', 1 ),
+            'PPI source pin recognises an inline threads require' );
+        ok( _source_has_threads_load( q{require 'threads.pm';}, 1 ),
+            'PPI source pin recognises a quoted threads require' );
+        ok( _source_has_threads_load( 'use if $enabled, qw(threads);', 1 ),
+            'PPI source pin recognises a conditional qw threads load' );
+        ok( _source_has_threads_load( 'use if $enabled, q{threads};', 1 ),
+            'PPI source pin recognises a conditional q threads load' );
+        ok( _source_has_threads_load( 'use if $enabled, (qw(threads));', 1 ),
+            'PPI source pin recognises a conditional parenthesised threads list' );
+        ok( _source_has_threads_load( q{use if $enabled => 'threads';}, 1 ),
+            'PPI source pin recognises the conditional fat-comma separator' );
+        ok( _source_has_threads_load( q{use if index($^O, 'linux') >= 0, 'threads';}, 1 ),
+            'PPI source pin finds the module after a nested condition comma' );
+        ok( _source_has_direct_fork( 'defined( my $pid = fork )', 1 ),
+            'PPI source pin recognises a fork in a defined expression' );
+        ok( _source_has_direct_fork( 'fork // die;', 1 ),
+            'PPI source pin recognises a fork before defined-or' );
+        ok( _source_has_direct_fork( 'fork ? 1 : 0', 1 ),
+            'PPI source pin recognises a fork in a conditional expression' );
+        ok( _source_has_direct_fork( 'fork == 0', 1 ),
+            'PPI source pin recognises a fork in a comparison' );
+        ok( !_source_has_direct_fork( q{my $fork = 0; # do not fork}, 1 ),
+            'PPI source pin ignores variable names and comments when checking fork' );
+        ok( !_source_has_direct_fork( q{my %calls = ( fork => 0 )}, 1 ),
+            'PPI source pin ignores an autoquoted fork hash key' );
+        ok( !_source_has_threads_load( q{use if 1, 'constant', threads => 1;}, 1 ),
+            'PPI source pin checks only the conditional module argument' );
+        ok( !_source_has_threads_load( q{use if $threads, 'constant';}, 1 ),
+            'PPI source pin ignores threads in the conditional expression' );
+        ok( !_source_has_direct_fork( q{$h{fork} = 1; $obj->{fork}; $h{a}{fork};}, 1 ),
+            'PPI source pin ignores bareword hash subscripts' );
+        ok( _source_has_direct_fork( q{my $pid = $enabled ? fork : undef;}, 1 ),
+            'PPI source pin recognises fork in a ternary true branch' );
+        ok( !_source_has_direct_fork( q{fork: { 1; }}, 1 ),
+            'PPI source pin ignores a statement label named fork' );
+        ok( _source_has_direct_fork( q{my $pid = "@{[fork()]}";}, 1 ),
+            'PPI source pin recognises executable interpolation' );
+        ok( !_source_has_direct_fork( q{my $text = "${fork}ed";}, 1 ),
+            'PPI source pin ignores a braced scalar variable interpolation' );
+        ok( _source_has_direct_fork( q{my $text = "${\fork()}";}, 1 ),
+            'PPI source pin recognises executable scalar reference interpolation' );
+        ok( _source_has_direct_fork( "my \$x = 1; # don't\nfork;", 1 ),
+            'PPI source pin does not let comment apostrophes hide fork' );
+        ok( _source_has_threads_load( "my \$x = 1; # don't\nrequire threads;", 1 ),
+            'PPI source pin does not let comment apostrophes hide threads' );
+        ok( _source_has_direct_fork( q{my $n = $#items; fork;}, 1 ),
+            'PPI source pin preserves Perl array-index syntax before fork' );
+        ok( _source_has_direct_fork( q{do { fork }}, 1 ),
+            'PPI source pin recognises fork inside a do block' );
+        ok( _source_has_direct_fork( q{if ($x) { 1 } { fork }}, 1 ),
+            'PPI source pin recognises fork in a bare block' );
+        ok( _source_has_direct_fork( q{$h{CORE::fork}}, 1 ),
+            'PPI source pin recognises a qualified fork in a hash expression' );
+        ok( _source_has_direct_fork( q{$h{fork()}}, 1 ),
+            'PPI source pin recognises a fork call in a hash expression' );
+    }
     ok( length $source, 'the WebSocket module source exists' );
+    ok( length $companion_source, 'the WebSocket companion source exists' );
     unlike( $source, qr/use\s+(?:Protocol::WebSocket|Net::WebSocket|AnyEvent::WebSocket|WebSocket::|Mojo::|Twiggy|Starman|Plack)/,
         'source pin: no CPAN WebSocket module and no Starman or Plack is loaded' );
-    unlike( $source, qr/^\s*use\s+threads/m, 'source pin: no threads module is loaded' );
-    unlike( $source, qr/(?<!\w)fork\s*\(/, 'source pin: no direct fork call' );
+    ok( !_source_has_threads_load($source),
+        'source pin: no threads module is loaded' );
+    ok( !_source_has_threads_load($companion_source),
+        'source pin: the serving companion does not load threads' );
+    ok( !_source_has_direct_fork($source),
+        'source pin: no direct fork call' );
+    ok( !_source_has_direct_fork($companion_source),
+        'source pin: the serving companion does not call fork directly' );
     like( $source, qr/Developer::Dashboard::GoRoutine/, 'source pin: concurrency is built on the GoRoutine family' );
-    like( $source, qr/^\s*go\s+sub/m, 'source pin: the serving loop is launched with go' );
+    like( $source, qr/\$self->\{companion\}->start\(\$cfg\)/,
+        'source pin: the server starts its serving companion' );
+    like( $companion_source, qr/\bspawn\s*\(\s*\[/,
+        'source pin: the companion starts through GoRoutine spawn' );
+    like( $companion_source,
+        qr/use\s+Developer::Dashboard::GoRoutine\s+qw\([^)]*\bspawn\b[^)]*\)/,
+        'source pin: companion spawn comes from the GoRoutine family' );
     like( $source, qr/\bchannel\(\s*slot/, 'source pin: channel slots carry the registry traffic' );
     like( $source, qr/\bcontext\(\s*(?:background|with_cancel|cancel|err)/, 'source pin: context carries cancellation for the run' );
     like( $source, qr/\bwaitgroup\(\s*(?:add|wait|done)/, 'source pin: the waitgroup family tracks the serving loop' );
