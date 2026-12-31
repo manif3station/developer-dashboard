@@ -392,7 +392,7 @@ sub _source_has_direct_fork {
     $code =~ s/(^|[;{}]\s*)fork\s*:(?=\s*\{)/$1__fork_label__/gm;
     $code =~ s/\$\w+(?:(?:\{[^{}]*\}|\[[^\[\]]*\]))*\s*\{\s*fork\s*\}/ /g;
     $code =~ s/\$\w+\s*->\s*\{\s*fork\s*\}/ /g;
-    return $code =~ /(?<![\w:\$>])(?:CORE::)?fork\b(?!\s*=>)/
+    return $code =~ /(?<![\w:\$])(?<!->)(?:CORE::)?fork\b(?!\s*=>)/
       ? 1 : 0;
 }
 
@@ -409,7 +409,7 @@ sub _source_code_fallback {
     $code =~ s/^=cut\b[^\n]*(?:\n|\z)/ /g;
     $code =~ s{
         ("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|
-         \b(?:qq|qw|qx|qr|q)\s*(?:\{[^{}]*\}|\([^()]*\)|\[[^\[\]]*\]|<[^<>]*>|/[^/]*/)|
+         (?<![\$\@%])\b(?:qq|qw|qx|qr|q)\s*(?:\{[^{}]*\}|\([^()]*\)|\[[^\[\]]*\]|<[^<>]*>|/[^/]*/)|
          (?<!\$)\#[^\n]*)
     }{
         my $quoted = $1;
@@ -770,6 +770,12 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin finds fork after a q-like variable in interpolation' );
     ok( _source_has_direct_fork( q{my $x = "@{[ q => fork() ]}";}, 0 ),
         'fallback source pin finds fork after a q-like fat-comma key in interpolation' );
+    ok( _source_has_direct_fork( q{my $x = "@{[ q=>fork() ]}";}, 0 ),
+        'fallback source pin finds fork immediately after a fat comma in interpolation' );
+    ok( _source_has_direct_fork( q{my $x = "@{[ $q[fork()] ]}";}, 0 ),
+        'fallback source pin finds fork in a subscript on a q-like variable' );
+    ok( !_source_has_direct_fork( q{my $x = $object->fork();}, 0 ),
+        'fallback source pin ignores a method named fork after an arrow' );
     ok( !_source_has_direct_fork( 'my $x = qq{fork;};', 0 ),
         'fallback source pin ignores fork text in static qq content' );
     ok( _source_has_direct_fork( 'my $x = "@{[do { fork() }]}";', 0 ),
@@ -796,7 +802,7 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin ignores fork examples in POD' );
     SKIP: {
         my $ppi_available = eval { require PPI; 1 };
-        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 84
+        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 95
           if !$ppi_available;
         ok( _source_has_threads_load( 'if (1) { require threads; }', 1 ),
             'PPI source pin recognises an inline threads require' );
@@ -963,6 +969,12 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin finds fork after a q-like variable in interpolation' );
         ok( _source_has_direct_fork( q{my $x = "@{[ q => fork() ]}";}, 1 ),
             'PPI source pin finds fork after a q-like fat-comma key in interpolation' );
+        ok( _source_has_direct_fork( q{my $x = "@{[ q=>fork() ]}";}, 1 ),
+            'PPI source pin finds fork immediately after a fat comma in interpolation' );
+        ok( _source_has_direct_fork( q{my $x = "@{[ $q[fork()] ]}";}, 1 ),
+            'PPI source pin finds fork in a subscript on a q-like variable' );
+        ok( !_source_has_direct_fork( q{my $x = $object->fork();}, 1 ),
+            'PPI source pin ignores a method named fork after an arrow' );
         ok( !_source_has_direct_fork( 'my $x = qq{fork;};', 1 ),
             'PPI source pin ignores fork text in static qq content' );
         ok( _source_has_direct_fork( 'my $x = "@{[do { fork() }]}";', 1 ),
@@ -1113,7 +1125,9 @@ later supports.
 The dynamic-load pin treats unescaped C<$name> and C<@name> targets as
 unprovable module names, including after an even number of backslashes, while
 an escaped sigil remains literal. Its interpolation scan also preserves
-executable calls such as C<fork()> after q-like hash keys and variables.
+executable calls such as C<fork()> after q-like hash keys, fat-comma keys and
+variables, including a subscript on a q-like variable. A method call such as
+C<$object-E<gt>fork()> remains distinct from a direct core fork call.
 
 =head1 EXPECTED STATE
 
