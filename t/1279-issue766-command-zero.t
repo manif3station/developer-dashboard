@@ -73,6 +73,30 @@ sub write_runnable {
     return $path;
 }
 
+{
+    package Issue766::FailingDispatcher;
+    our @ISA = ('Developer::Dashboard::SkillDispatcher');
+    sub execute_hooks { die "hook worker fixture failure\n" }
+}
+
+{
+    package Issue766::SlowDispatcher;
+    our @ISA = ('Developer::Dashboard::SkillDispatcher');
+    sub execute_hooks {
+        sleep 1.5;
+        return { hooks => {}, result_state => {} };
+    }
+}
+
+{
+    package Issue766::ShortSlowDispatcher;
+    our @ISA = ('Developer::Dashboard::SkillDispatcher');
+    sub execute_hooks {
+        sleep 0.5;
+        return { hooks => {}, result_state => {} };
+    }
+}
+
 my $skill_command = write_runnable(
     File::Spec->catfile( $skill, 'cli', '0' ),
     q{print "skill-zero:@ARGV\n";},
@@ -80,6 +104,14 @@ my $skill_command = write_runnable(
 my $skill_hook = write_runnable(
     File::Spec->catfile( $skill, 'cli', '0.d', '00-marker.pl' ),
     q{print "skill-hook-zero\n";},
+);
+my $project_hook = write_runnable(
+    File::Spec->catfile( $home, 'project', '.developer-dashboard', 'skills', 'zero-skill', 'cli', '0.d', '00-marker.pl' ),
+    q{print "project-hook-zero\n";},
+);
+my $nested_project_hook = write_runnable(
+    File::Spec->catfile( $home, 'project', 'nested', '.developer-dashboard', 'skills', 'zero-skill', 'cli', '0.d', '00-marker.pl' ),
+    q{print "nested-project-hook-zero\n";},
 );
 my $nested_command = write_runnable(
     File::Spec->catfile( $nested, 'skills', 'bar', 'cli', '0' ),
@@ -169,14 +201,66 @@ ok( !$skill_result->{error}, 'dispatch accepts command name 0' ) or diag $skill_
 like( $skill_result->{stdout} // '', qr/^skill-hook-zero$/m, 'dispatch runs the command-0 hook marker' );
 like( $skill_result->{stdout} // '', qr/^skill-zero:arg$/m, 'dispatch runs command 0 with its argument marker' );
 ok( exists $skill_result->{hooks}{'00-marker.pl'}, 'dispatch reports the command-0 hook result' );
+my $home_runtime_root = File::Spec->catdir( $home, '.developer-dashboard' );
+make_path($home_runtime_root) if !-d $home_runtime_root;
+my $runtime_env_file = File::Spec->catfile( $home_runtime_root, '.env.pl' );
+my $runtime_inc_marker = File::Spec->catdir( $home_runtime_root, 'runtime-inc-marker' );
+open my $runtime_env_fh, '>', $runtime_env_file or die "Unable to write $runtime_env_file: $!";
+print {$runtime_env_fh} 'push @INC, ' . "'$runtime_inc_marker';\n";
+close $runtime_env_fh or die "Unable to close $runtime_env_file: $!";
+my @inc_before_hooks = @INC;
 my $direct_hooks = $dispatch->execute_hooks( 'zero-skill', '0' );
 ok( exists $direct_hooks->{hooks}{'00-marker.pl'}, 'direct execute_hooks accepts command name 0' );
 like( $direct_hooks->{hooks}{'00-marker.pl'}{stdout} // '', qr/^skill-hook-zero$/m,
     'direct execute_hooks runs the anchored command-0 hook marker' );
+is_deeply( \@INC, \@inc_before_hooks, 'hook environment loading does not leak runtime paths into the dispatcher @INC' );
+unlink $runtime_env_file or die "Unable to remove $runtime_env_file: $!";
 my $stream_hooks = $dispatch->_execute_hooks_streaming( 'zero-skill', '0', [$skill] );
 ok( exists $stream_hooks->{hooks}{'00-marker.pl'}, 'direct streaming-hook road accepts command name 0' );
 like( $stream_hooks->{hooks}{'00-marker.pl'}{stdout} // '', qr/^skill-hook-zero$/m,
     'direct streaming-hook road runs the anchored command-0 marker' );
+
+chdir File::Spec->catdir( $home, 'project', 'nested' )
+  or die "Unable to enter layered hook fixture: $!";
+my $duplicate_hooks = $dispatch->execute_hooks( 'zero-skill', '0' );
+is( scalar keys %{ $duplicate_hooks->{hooks} }, 3,
+    'three same-named command hooks retain separate result entries across layers' );
+my $duplicate_hook_log = File::Temp->new( UNLINK => 1, SUFFIX => '.wslog' );
+my $duplicate_hook_log_path = $duplicate_hook_log->filename;
+close $duplicate_hook_log or die "Unable to close $duplicate_hook_log_path: $!";
+ok( Developer::Dashboard::WebSocket::_write_command_hook_output(
+        $duplicate_hook_log_path, $duplicate_hooks ),
+    'WebSocket can record output from duplicate hook basenames' );
+open my $duplicate_hook_fh, '<:raw', $duplicate_hook_log_path
+  or die "Unable to read $duplicate_hook_log_path: $!";
+my $duplicate_hook_output = do { local $/; <$duplicate_hook_fh> // '' };
+close $duplicate_hook_fh or die "Unable to close $duplicate_hook_log_path: $!";
+is( $duplicate_hook_output,
+    "skill-hook-zero\nproject-hook-zero\nnested-project-hook-zero\n",
+    'WebSocket preserves every same-named hook result in layer order' );
+my $duplicate_spec = $dispatch->command_spec( 'zero-skill', '0' );
+my $duplicate_stream_hooks = $dispatch->_execute_hooks_streaming(
+    'zero-skill', '0', $duplicate_spec->{skill_layers} );
+is( scalar keys %{ $duplicate_stream_hooks->{hooks} }, 3,
+    'streaming hooks retain all same-named results across three layers' );
+is_deeply(
+    [ sort map { $_->{stdout} } values %{ $duplicate_stream_hooks->{hooks} } ],
+    [ sort ( "skill-hook-zero\n", "project-hook-zero\n", "nested-project-hook-zero\n" ) ],
+    'streaming hook results keep each layer output distinct',
+);
+my $nonzero_last_result_hook = write_runnable(
+    File::Spec->catfile( $home, 'project', 'nested', '.developer-dashboard', 'skills', 'zero-skill', 'cli', '0.d', '99-nonzero.pl' ),
+    q{print "nonzero-hook\n"; exit 7;},
+);
+my $nonzero_hook_result = $dispatch->execute_hooks( 'zero-skill', '0' );
+is( $nonzero_hook_result->{last_result}{exit}, 7,
+    'execute_hooks exposes the final hook exit code instead of the raw wait status' );
+my $nonzero_stream_result = $dispatch->_execute_hooks_streaming(
+    'zero-skill', '0', $duplicate_spec->{skill_layers} );
+is( $nonzero_stream_result->{last_result}{exit}, 7,
+    'streaming hooks expose the final hook exit code instead of the raw wait status' );
+unlink $nonzero_last_result_hook or die "Unable to remove $nonzero_last_result_hook: $!";
+chdir $home or die "Unable to restore test working directory: $!";
 
 my $ordinary_result = $dispatch->dispatch( 'zero-skill', 'ordinary', 'control-arg' );
 ok( !$ordinary_result->{error}, 'ordinary command control still dispatches' ) or diag $ordinary_result->{error};
@@ -251,8 +335,12 @@ my ( $producer, $producer_error ) = Developer::Dashboard::WebSocket::_new_comman
 );
 ok( $producer, 'WebSocket command road starts command 0' ) or diag $producer_error;
 if ($producer) {
+    my $producer_state = { producers => {}, dying => [] };
     my $websocket_output = '';
     for ( 1 .. 40 ) {
+        Developer::Dashboard::WebSocket::_tick_command(
+            { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), idle_seconds => 1 },
+            $producer_state, $producer );
         if ( open my $fh, '<', $producer->{file} ) {
             local $/;
             $websocket_output = <$fh> // '';
@@ -280,8 +368,12 @@ my ( $ordinary_ws_producer, $ordinary_ws_error ) = Developer::Dashboard::WebSock
 );
 ok( $ordinary_ws_producer, 'WebSocket starts ordinary command control' ) or diag $ordinary_ws_error;
 if ($ordinary_ws_producer) {
+    my $ordinary_producer_state = { producers => {}, dying => [] };
     my $ordinary_ws_output = '';
     for ( 1 .. 40 ) {
+        Developer::Dashboard::WebSocket::_tick_command(
+            { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), idle_seconds => 1 },
+            $ordinary_producer_state, $ordinary_ws_producer );
         if ( open my $fh, '<', $ordinary_ws_producer->{file} ) {
             local $/;
             $ordinary_ws_output = <$fh> // '';
@@ -301,6 +393,132 @@ else {
     fail('WebSocket ordinary command control runs its hook marker');
     fail('WebSocket ordinary command control emits its command marker');
 }
+
+my ( $slow_hook_producer, $slow_hook_error );
+my $slow_hook_started = Time::HiRes::time();
+my $slow_dispatch = bless { %{$dispatch} }, 'Issue766::SlowDispatcher';
+{
+    local *Developer::Dashboard::WebSocket::_command_env_overlay = sub { return {} };
+    ( $slow_hook_producer, $slow_hook_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
+        { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+        $parsed_zero,
+        $slow_dispatch,
+    );
+}
+my $slow_hook_elapsed = Time::HiRes::time() - $slow_hook_started;
+ok( $slow_hook_elapsed < 0.75, 'WebSocket command producer does not block the serving call while hooks run' )
+  or diag sprintf 'hook call took %.3f seconds; producer error: %s', $slow_hook_elapsed, $slow_hook_error // '';
+ok( $slow_hook_producer && $slow_hook_producer->{hook_pending},
+    'WebSocket keeps a command subscription pending while hooks run' );
+ok( $slow_hook_producer && !defined $slow_hook_producer->{pid},
+    'WebSocket does not spawn the command before hook completion' );
+if ($slow_hook_producer) {
+    my $slow_hook_state = { producers => {}, dying => [] };
+    for ( 1 .. 100 ) {
+        Developer::Dashboard::WebSocket::_tick_command(
+            { idle_seconds => 1 }, $slow_hook_state, $slow_hook_producer );
+        last if !$slow_hook_producer->{hook_pending};
+        sleep 0.05;
+    }
+    ok( !$slow_hook_producer->{hook_pending} && $slow_hook_producer->{pid},
+        'WebSocket starts the command after the asynchronous hook chain completes' );
+    Developer::Dashboard::WebSocket::_terminate_command($slow_hook_producer);
+    unlink $slow_hook_producer->{file} if $slow_hook_producer->{file} && -e $slow_hook_producer->{file};
+}
+
+my $hook_failure_state = { producers => {}, dying => [], clients => {} };
+my $hook_failure_client = {
+    fd => 901, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+$hook_failure_state->{clients}{ $hook_failure_client->{fd} } = $hook_failure_client;
+my $failing_dispatch = bless { %{$dispatch} }, 'Issue766::FailingDispatcher';
+my ( $hook_failure_producer, $hook_failure_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
+    { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+    $parsed_zero,
+    $failing_dispatch,
+);
+my $hook_failure_identity = $hook_failure_producer->{identity};
+$hook_failure_state->{producers}{$hook_failure_identity} = $hook_failure_producer;
+$hook_failure_state->{clients}{ $hook_failure_client->{fd} } = $hook_failure_client;
+$hook_failure_producer->{subscribers}{ $hook_failure_client->{fd} } = $hook_failure_client;
+$hook_failure_producer->{pending_attempts}{ $hook_failure_client->{fd} } = 'ws:cmd@zero-skill.0';
+$hook_failure_client->{subs}{$hook_failure_identity} = 1;
+ok( $hook_failure_producer, 'WebSocket creates a pending producer before hook completion' );
+ok( $hook_failure_producer && $hook_failure_producer->{hook_pending},
+    'WebSocket retains the failed hook chain as a pending producer until its result is polled' );
+if ($hook_failure_producer) {
+    for ( 1 .. 40 ) {
+        Developer::Dashboard::WebSocket::_tick_command(
+            { idle_seconds => 1 }, $hook_failure_state, $hook_failure_producer );
+        last if !$hook_failure_producer->{hook_pending};
+        sleep 0.025;
+    }
+}
+like( $hook_failure_client->{out}, qr/Subscription refused/,
+    'WebSocket reports a hook worker failure as a subscription refusal' );
+ok( !keys %{ $hook_failure_state->{producers} } && !keys %{ $hook_failure_client->{subs} },
+    'WebSocket removes a refused pending producer and its client subscription' );
+
+my $pending_identity_state = { producers => {}, dying => [], clients => {} };
+my @pending_identity_clients = map {
+    {
+        fd => $_, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+    }
+} ( 902, 903 );
+$pending_identity_state->{clients}{ $_->{fd} } = $_ for @pending_identity_clients;
+{
+    local *Developer::Dashboard::WebSocket::_command_env_overlay = sub { return {} };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_no_editor_now = sub { return 0 };
+    my $short_slow_dispatch = bless { %{$dispatch} }, 'Issue766::ShortSlowDispatcher';
+    Developer::Dashboard::WebSocket::_route_subscription(
+        { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1 },
+        $pending_identity_state, $pending_identity_clients[0], 'ws:cmd@zero-skill.0', undef, undef, $short_slow_dispatch,
+    );
+    Developer::Dashboard::WebSocket::_route_subscription(
+        { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1 },
+        $pending_identity_state, $pending_identity_clients[1], 'ws:cmd@zero-skill.0', undef, undef, $short_slow_dispatch,
+    );
+}
+my ($pending_identity) = keys %{ $pending_identity_state->{producers} };
+my $pending_identity_producer = $pending_identity_state->{producers}{$pending_identity};
+is( scalar keys %{ $pending_identity_state->{producers} }, 1,
+    'same command identity shares one pending WebSocket hook producer' );
+is( scalar keys %{ $pending_identity_producer->{subscribers} }, 2,
+    'both WebSocket clients attach to the same pending hook producer' );
+Developer::Dashboard::WebSocket::_route_subscription(
+    { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1 },
+    $pending_identity_state, $pending_identity_clients[0], 'unsubscribe ws:cmd@zero-skill.0', undef, undef, $dispatch,
+);
+Developer::Dashboard::WebSocket::_route_subscription(
+    { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1 },
+    $pending_identity_state, $pending_identity_clients[1], 'unsubscribe ws:cmd@zero-skill.0', undef, undef, $dispatch,
+);
+Developer::Dashboard::WebSocket::_reap_idle( { idle_seconds => 0 }, $pending_identity_state );
+ok( !keys %{ $pending_identity_state->{producers} },
+    'an unsubscribed pending producer is cancelled before it can spawn its command' );
+
+my $ordered_hook_log = File::Temp->new( UNLINK => 1, SUFFIX => '.wslog' );
+my $ordered_hook_log_path = $ordered_hook_log->filename;
+close $ordered_hook_log or die "Unable to close $ordered_hook_log_path: $!";
+my $ordered_hook_result = {
+    hooks => {
+        '90-home.pl'    => { stdout => "home-hook-first\n", stderr => '' },
+        '10-project.pl' => { stdout => "project-hook-second\n", stderr => '' },
+    },
+    hook_order => [ '90-home.pl', '10-project.pl' ],
+};
+ok( Developer::Dashboard::WebSocket::_write_command_hook_output( $ordered_hook_log_path, $ordered_hook_result ),
+    'WebSocket records hook output from multiple layers' );
+open my $ordered_hook_fh, '<:raw', $ordered_hook_log_path
+  or die "Unable to read $ordered_hook_log_path: $!";
+my $ordered_hook_output = do { local $/; <$ordered_hook_fh> // '' };
+close $ordered_hook_fh or die "Unable to close $ordered_hook_log_path: $!";
+is(
+    $ordered_hook_output,
+    "home-hook-first\nproject-hook-second\n",
+    'WebSocket preserves hook execution order across skill layers',
+);
 
 my $preflight_hook_calls = 0;
 {
@@ -322,21 +540,26 @@ is( $preflight_hook_calls, 0, 'WebSocket does not execute hooks when environment
 
 my $failed_hook_log;
 {
+    $failed_hook_log = File::Spec->catfile( $state, 'failed-hook-output.wslog' );
+    open my $failed_fh, '>', $failed_hook_log or die "Unable to prepare test log: $!";
+    close $failed_fh or die "Unable to close test log: $!";
     local *Developer::Dashboard::WebSocket::_write_command_hook_output = sub {
-        $failed_hook_log = $_[0];
         return 0;
     };
-    local *Developer::Dashboard::SkillDispatcher::execute_hooks = sub {
-        return { hooks => { '00-marker.pl' => { stdout => "hook-output\n" } }, result_state => {} };
+    my $failed_log_producer = {
+        kind => 'cmd', command => 'zero-skill.ordinary', identity => 'ws:cmd@zero-skill.ordinary',
+        file => $failed_hook_log, hook_preflight_env => {}, subscribers => {}, pending_attempts => {},
     };
-    my ( $failed_log_producer, $failed_log_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
+    my ( $started, $failed_log_error ) = Developer::Dashboard::WebSocket::_start_command_after_hooks(
         { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
-        $ordinary_ws_parsed,
-        $dispatch,
+        $failed_log_producer, { hooks => {}, result_state => {} },
     );
-    ok( !$failed_log_producer, 'WebSocket refuses a producer when hook output cannot be recorded' );
+    ok( !$started, 'WebSocket refuses to start when hook output cannot be recorded' );
     like( $failed_log_error // '', qr/hook output could not be recorded/i,
         'WebSocket reports the hook output recording refusal' );
+    Developer::Dashboard::WebSocket::_refuse_pending_command(
+        { producers => { $failed_log_producer->{identity} => $failed_log_producer } },
+        $failed_log_producer, $failed_log_error );
 }
 ok( defined $failed_hook_log && !-e $failed_hook_log, 'WebSocket removes the temporary log after hook output recording fails' );
 

@@ -214,6 +214,7 @@ sub execute_hooks {
     my $resolved_command = $command_spec ? $command_spec->{command_name} : $command;
 
     my %results;
+    my @hook_order;
     my $last_result = {};
     for my $layer_path (@skill_layers) {
         my $hooks_dir = File::Spec->catdir( $layer_path, 'cli', "$resolved_command.d" );
@@ -234,6 +235,7 @@ sub execute_hooks {
             _prepend_skill_lib_to_perl_argv( \@command, $layer_path );
             my ( $stdout, $stderr, $exit ) = capture {
                 local %ENV = ( %ENV, %env );
+                local @INC = @INC;
                 Developer::Dashboard::Runtime::Result::set_current( \%results );
                 if (%{$last_result}) {
                     Developer::Dashboard::Runtime::Result::set_last_result($last_result);
@@ -249,17 +251,19 @@ sub execute_hooks {
             };
             my $result_key = $entry;
             if ( exists $results{$entry} ) {
-                my $leaf = basename( dirname($hook_path) );
-                $result_key = $leaf . '/' . basename($hook_path);
+                my $duplicate = 2;
+                $duplicate++ while exists $results{"$entry#$duplicate"};
+                $result_key = "$entry#$duplicate";
             }
             $results{$result_key} = {
                 stdout    => $stdout,
                 stderr    => $stderr,
                 exit_code => $exit >> 8,
             };
+            push @hook_order, $result_key;
             $last_result = {
                 file   => $hook_path,
-                exit   => $exit,
+                exit   => $exit >> 8,
                 STDOUT => $stdout,
                 STDERR => $stderr,
             };
@@ -268,6 +272,7 @@ sub execute_hooks {
     }
     my %payload = (
         hooks        => \%results,
+        hook_order   => \@hook_order,
         result_state => \%results,
     );
     $payload{last_result} = $last_result if %{$last_result};
@@ -320,8 +325,9 @@ sub _execute_hooks_streaming {
             );
             my $result_key = $entry;
             if ( exists $results{$entry} ) {
-                my $leaf = basename( dirname($hook_path) );
-                $result_key = $leaf . '/' . basename($hook_path);
+                my $duplicate = 2;
+                $duplicate++ while exists $results{"$entry#$duplicate"};
+                $result_key = "$entry#$duplicate";
             }
             $results{$result_key} = {
                 stdout    => $run->{stdout},

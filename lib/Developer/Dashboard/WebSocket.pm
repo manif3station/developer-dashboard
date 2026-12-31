@@ -74,6 +74,7 @@ use constant CERTIFICATE_DEATH => 'DD-WS-CERTIFICATE-DEATH: ';
 
 my $NEXT_SERVER_ID = 0;
 my $NEXT_PRODUCER_RUN_ID = 0;
+my $NEXT_HOOK_JOB_ID = 0;
 my $WEBSOCKET_PROCESS_NONCE = join '-', $$, sprintf( '%.9f', Time::HiRes::time() );
 
 # _monotonic_now()
@@ -3356,6 +3357,7 @@ sub _route_subscription {
     $producer->{subscribers}{$fd} = $client;
     $producer->{last_empty_at} = undef;
     $client->{subs}{$identity} = 1;
+    $producer->{pending_attempts}{$fd} = $raw if $producer->{hook_pending};
     delete $client->{ended_subs}{$identity};
     if ( defined $declaration_id && $parsed->{kind} eq 'cmd' ) {
         _queue_envelope( $client, $parsed->{identity}, '',
@@ -4089,17 +4091,71 @@ sub _new_command_producer {
     # tokens above are matched the same way for the same
     # reason.
     my @args = defined $parsed->{args} ? $parsed->{args} =~ /([^ \t\n\f\r\x0B]+)/g : ();
-    my $hook_result = $dispatcher->execute_hooks( $skill, $command, @args );
-    my $env_overlay = _command_env_overlay( $cfg, $dispatcher, $skill, $spec, $hook_result );
-    return ( undef, "Subscription refused: the skill environment could not be loaded for command '$parsed->{command}'" )
-      if !$env_overlay;
     my $tmp  = File::Temp->new( UNLINK => 0, SUFFIX => '.wslog' );
     my $file = $tmp->filename;
-    close $tmp;
-    if ( !_write_command_hook_output( $file, $hook_result ) ) {
-        unlink $file;
-        return ( undef, "Subscription refused: command '$parsed->{command}' hook output could not be recorded" );
+    close $tmp or do { unlink $file; return ( undef, "Subscription refused: command '$parsed->{command}' output could not be prepared" ); };
+    my $hook_slot = join ':', 'ws', 'hooks', $$, ++$NEXT_HOOK_JOB_ID;
+    channel( slot => $hook_slot, 1 );
+    go sub {
+        my ( $hook_result, $failure );
+        my $ok = eval {
+            $hook_result = $dispatcher->execute_hooks( $skill, $command, @args );
+            1;
+        };
+        if ( !$ok ) {
+            $failure = 'hook execution failed';
+            $hook_result = undef;
+        }
+        channel( send => $hook_slot, { ok => $ok ? 1 : 0, failure => $failure, hook_result => $hook_result } );
+        channel( close => $hook_slot );
+    };
+    return (
+        {
+            kind          => 'cmd',
+            form          => $parsed->{form},
+            name          => $parsed->{name},
+            command       => $parsed->{command},
+            args          => $parsed->{args},
+            identity      => $parsed->{identity},
+            hook_pending  => 1,
+            hook_slot     => $hook_slot,
+            hook_dispatcher => $dispatcher,
+            hook_skill    => $skill,
+            hook_spec     => $spec,
+            hook_preflight_env => $preflight_env_overlay,
+            hook_path     => $path,
+            hook_args     => \@args,
+            pending_attempts => {},
+            subscribers   => {},
+            last_empty_at => undef,
+            terminating_at => undef,
+            killed        => 0,
+            file          => $file,
+            offset        => 0,
+            partial       => '',
+        },
+        undef
+    );
+}
+
+# _start_command_after_hooks($cfg, $producer, $hook_result)
+# Applies the completed hook state, records ordered hook output, and starts the
+# command only after the serving loop has received the worker result.
+# Input: serving configuration, pending command producer, and hook result.
+# Output: true on spawn, false plus a safe refusal string on failure.
+sub _start_command_after_hooks {
+    my ( $cfg, $producer, $hook_result ) = @_;
+    my $env_overlay = ref( $hook_result->{hooks} ) eq 'HASH' && keys %{ $hook_result->{hooks} }
+      ? _command_env_overlay(
+        $cfg, $producer->{hook_dispatcher}, $producer->{hook_skill}, $producer->{hook_spec}, $hook_result )
+      : $producer->{hook_preflight_env};
+    return ( 0, "Subscription refused: the skill environment could not be loaded for command '$producer->{command}'" )
+      if !$env_overlay;
+    if ( !_write_command_hook_output( $producer->{file}, $hook_result ) ) {
+        return ( 0, "Subscription refused: command '$producer->{command}' hook output could not be recorded" );
     }
+    my $path = $producer->{hook_path};
+    my @args = @{ $producer->{hook_args} || [] };
     # The spawned pid must BE the command's pid - the pid the stream
     # names and the idle rule terminates - so the command runs inside
     # one wrapper process, never behind a second exec'd parent. The
@@ -4138,7 +4194,7 @@ sub _new_command_producer {
     # writes through it under the same contract.
     my ( $fifo, $keeper );
     if ( !$cfg->{windows} ) {
-        my $candidate = "$file.fifo";
+        my $candidate = "$producer->{file}.fifo";
         if ( POSIX::mkfifo( $candidate, 0600 )
             && sysopen( $keeper, $candidate, O_RDWR ) )
         {
@@ -4155,7 +4211,7 @@ sub _new_command_producer {
     # skill path or environment value is encoded once and a
     # byte string from disk or the process is left as it stands.
     my %spawn_options = (
-        stdout        => _spawn_bytes($file),
+        stdout        => _spawn_bytes( $producer->{file} ),
         stderr        => File::Spec->devnull(),
         process_group => 1,
         env           => {
@@ -4180,39 +4236,17 @@ sub _new_command_producer {
     if ( !$pid ) {
         close $keeper if $keeper;
         unlink $fifo  if $fifo;
-        return ( undef, "Subscription refused: command '$parsed->{command}' could not be started" );
+        return ( 0, "Subscription refused: command '$producer->{command}' could not be started" );
     }
-    return (
-        {
-            kind          => 'cmd',
-            form          => $parsed->{form},
-            name          => $parsed->{name},
-            command       => $parsed->{command},
-            args          => $parsed->{args},
-            identity      => $parsed->{identity},
-            pid           => $pid,
-            root_token    => _capture_root_token($pid),
-            census        => {},
-            file          => $file,
-            offset        => 0,
-            partial       => '',
-            subscribers   => {},
-            last_empty_at => undef,
-            terminating_at => undef,
-            killed        => 0,
-            exit_seen_at  => undef,
-            output_moved_at => undef,
-            escape_warned => 0,
-            read_failed   => 0,
-            content_observed => 0,
-            in_fifo       => $fifo,
-            in_keeper     => $keeper,
-            in_pipe_pid   => $cfg->{windows} ? $pid : undef,
-            in_fh         => undef,
-            in_queue      => '',
-        },
-        undef
-    );
+    @{$producer}{qw(pid root_token census last_empty_at terminating_at killed
+      exit_seen_at output_moved_at escape_warned read_failed content_observed
+      in_fifo in_keeper in_pipe_pid in_fh in_queue)} =
+      ( $pid, _capture_root_token($pid), {}, undef, undef, 0,
+        undef, undef, 0, 0, 0, $fifo, $keeper,
+        $cfg->{windows} ? $pid : undef, undef, '' );
+    delete @{$producer}{qw(hook_pending hook_slot hook_dispatcher hook_skill
+      hook_spec hook_preflight_env hook_path hook_args pending_attempts)};
+    return ( 1, undef );
 }
 
 # _write_command_hook_output($file, $hook_result)
@@ -4226,7 +4260,10 @@ sub _write_command_hook_output {
     return 1 if ref($hook_result) ne 'HASH' || ref($hook_result->{hooks}) ne 'HASH';
     open my $hook_log, '>>:raw', $file or return 0;
     my $write_ok = 1;
-    for my $entry ( sort keys %{ $hook_result->{hooks} } ) {
+    my @entries = ref( $hook_result->{hook_order} ) eq 'ARRAY'
+      ? @{ $hook_result->{hook_order} }
+      : sort keys %{ $hook_result->{hooks} };
+    for my $entry (@entries) {
         my $result = $hook_result->{hooks}{$entry};
         next if ref($result) ne 'HASH';
         if ( defined $result->{stdout} && $result->{stdout} ne '' ) {
@@ -4893,6 +4930,34 @@ sub _capture_command_status {
 my $EXIT_CONFIRM_SECONDS = 2;
 sub _tick_command {
     my ( $cfg, $state, $producer ) = @_;
+    if ( $producer->{hook_pending} ) {
+        my $outcome;
+        my $which = choose(
+            { receive => $producer->{hook_slot}, into => \$outcome },
+            { default => 1 },
+        );
+        return if $which < 0;
+        if ( $producer->{hook_cancelled} ) {
+            _close_producer_files($producer);
+            _forget_producer( $state, $producer );
+            $state->{dirty} = 1;
+            return;
+        }
+        if ( ref $outcome ne 'HASH' || !$outcome->{ok}
+            || ref $outcome->{hook_result} ne 'HASH' )
+        {
+            _refuse_pending_command( $state, $producer,
+                "Subscription refused: command '$producer->{command}' hooks could not be completed" );
+            return;
+        }
+        my ( $started, $error ) = _start_command_after_hooks(
+            $cfg, $producer, $outcome->{hook_result} );
+        if ( !$started ) {
+            _refuse_pending_command( $state, $producer, $error );
+            return;
+        }
+        delete $producer->{pending_attempts};
+    }
     if ( $producer->{internal_status} ) {
         _tick_status( $cfg, $state, $producer );
         return;
@@ -4975,6 +5040,27 @@ sub _tick_command {
     _collect_ended_producer($producer);
     $producer->{pid} = undef;
     _detach_all( $state, $producer );
+    _close_producer_files($producer);
+    _forget_producer( $state, $producer );
+    $state->{dirty} = 1;
+    return;
+}
+
+# _refuse_pending_command($state, $producer, $message)
+# Refuses every subscriber attached while a command's hooks were pending,
+# removes its identity, and closes its temporary output resources.
+# Input: serving state, pending command producer, and safe refusal text.
+# Output: nothing.
+sub _refuse_pending_command {
+    my ( $state, $producer, $message ) = @_;
+    $producer->{hook_failure_reason} = $message;
+    for my $fd ( keys %{ $producer->{pending_attempts} || {} } ) {
+        my $client = $producer->{subscribers}{$fd} or next;
+        my $raw = $producer->{pending_attempts}{$fd};
+        _queue_subscription_refusal( $client, $raw, $message );
+        delete $client->{subs}{ $producer->{identity} };
+        delete $producer->{subscribers}{$fd};
+    }
     _close_producer_files($producer);
     _forget_producer( $state, $producer );
     $state->{dirty} = 1;
@@ -5124,6 +5210,16 @@ sub _reap_idle {
         next if keys %{ $producer->{subscribers} };
         next if !defined $producer->{last_empty_at};
         next if $now - $producer->{last_empty_at} < $cfg->{idle_seconds};
+        if ( $producer->{kind} eq 'cmd' && $producer->{hook_pending} ) {
+            # No command has started, so an idle pending hook needs no process
+            # termination. Mark it cancelled before freeing its identity; the
+            # worker result is ignored if it arrives later.
+            $producer->{hook_cancelled} = 1;
+            _close_producer_files($producer);
+            _forget_producer( $state, $producer );
+            $state->{dirty} = 1;
+            next;
+        }
         if ( $producer->{kind} eq 'collector' ) {
             _close_producer_files($producer);
             _forget_producer( $state, $producer );
