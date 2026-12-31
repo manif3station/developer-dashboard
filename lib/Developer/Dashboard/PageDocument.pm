@@ -476,7 +476,7 @@ sub _html_document_style {
       color: var(--accent, var(--text, var(--ink)));
     }
     @page{size:letter;margin:0;}
-    @media print{body{background:#fff!important;font-size:16px!important;}.dd-top-chrome{display:none!important;}.dashboard-nav-items{display:none!important;}#bridge-disconnected{display:none!important;}body>main{margin:69px auto!important;max-width:684px!important;padding:28px!important;box-shadow:none!important;}}
+    @media print{body{background:#fff!important;font-size:16px!important;}.dd-top-chrome{display:none!important;}body>main>.dashboard-nav-items{display:none!important;}#bridge-disconnected{display:none!important;}body>main{margin:69px auto!important;max-width:684px!important;padding:28px!important;box-shadow:none!important;}}
   </style>
 STYLE
 }

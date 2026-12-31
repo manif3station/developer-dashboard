@@ -167,8 +167,9 @@ Unreleased
     the section rail sticks below it and scrolls within its own column. The
     measured bar height keeps the rail and focused fields clear at phone and
     desktop widths, while print restores both elements to normal flow.
-  - Rendered-page printing now uses a zero-margin Letter sheet, hides the
-    product chrome, dashboard navigation, and live-update disconnection notice,
+  - Rendered-page printing now uses a zero-margin Letter sheet and hides
+    product chrome, only direct product navigation, and the live-update
+    disconnection notice.
     and applies measured typography and card geometry. Only the product card
     shadow is removed; user-authored content, the editor route, and screen
     styling remain unchanged. The focused regression and a 110-DPI Letter PDF

@@ -23,6 +23,7 @@ my $store = Developer::Dashboard::PageStore->new( paths => $paths );
 my $user_content = join "\n",
   '<header id="user-header">User heading</header>',
   '<nav id="user-nav"><a href="/kept">User navigation</a></nav>',
+  '<nav class="dashboard-nav-items" id="user-nav-collision"><a href="/also-kept">User navigation with product class</a></nav>',
   '<main id="user-main" style="box-shadow: 0 4px 8px #456">User main</main>',
   '<div id="user-shadow" style="box-shadow: 0 4px 8px #123">User card</div>';
 my $page = Developer::Dashboard::PageDocument->new(
@@ -50,6 +51,7 @@ is( $render->[0], 200, 'saved rendered-page route responds successfully' );
 my $html = $render->[2] // '';
 like( $html, qr{<header id="user-header">User heading</header>}, 'user header is present in rendered content' );
 like( $html, qr{<nav id="user-nav">.*?User navigation.*?</nav>}s, 'user navigation is present in rendered content' );
+like( $html, qr{<nav class="dashboard-nav-items" id="user-nav-collision">.*?User navigation with product class.*?</nav>}s, 'user navigation reusing the product class is present in rendered content' );
 like( $html, qr{<main id="user-main" style="box-shadow: 0 4px 8px #456">User main</main>}, 'user main element and its shadow are present in rendered content' );
 like( $html, qr{<div id="user-shadow" style="box-shadow: 0 4px 8px #123">User card</div>}, 'user shadowed content is present in rendered content' );
 like( $html, qr{id="bridge-disconnected"}, 'product live-update disconnection notice is present in rendered content' );
@@ -61,13 +63,13 @@ my ($print_block) = $css =~ /(\@media\s+print\s*\{[^\n]*\})/;
 ok( defined $print_block, 'served rendered-page CSS contains one single-line print block' );
 like(
     $print_block // '',
-    qr/\A\@media\s+print\s*\{\s*body\s*\{\s*background\s*:\s*#fff\s*!important\s*;\s*font-size\s*:\s*16px\s*!important\s*;\s*\}\.dd-top-chrome\s*\{\s*display\s*:\s*none\s*!important\s*;\s*\}\.dashboard-nav-items\s*\{\s*display\s*:\s*none\s*!important\s*;\s*\}#bridge-disconnected\s*\{\s*display\s*:\s*none\s*!important\s*;\s*\}body\s*>\s*main\s*\{\s*margin\s*:\s*69px\s+auto\s*!important\s*;\s*max-width\s*:\s*684px\s*!important\s*;\s*padding\s*:\s*28px\s*!important\s*;\s*box-shadow\s*:\s*none\s*!important\s*;\s*\}\s*\}\z/s,
+    qr/\A\@media\s+print\s*\{\s*body\s*\{\s*background\s*:\s*#fff\s*!important\s*;\s*font-size\s*:\s*16px\s*!important\s*;\s*\}\.dd-top-chrome\s*\{\s*display\s*:\s*none\s*!important\s*;\s*\}body\s*>\s*main\s*>\s*\.dashboard-nav-items\s*\{\s*display\s*:\s*none\s*!important\s*;\s*\}#bridge-disconnected\s*\{\s*display\s*:\s*none\s*!important\s*;\s*\}body\s*>\s*main\s*\{\s*margin\s*:\s*69px\s+auto\s*!important\s*;\s*max-width\s*:\s*684px\s*!important\s*;\s*padding\s*:\s*28px\s*!important\s*;\s*box-shadow\s*:\s*none\s*!important\s*;\s*\}\s*\}\z/s,
     'print rules whiten the product body, hide only product chrome, and remove only the product card shadow',
 );
 like(
     $print_block // '',
-    qr/\.dashboard-nav-items\s*\{\s*display\s*:\s*none\s*!important\s*;\s*\}/,
-    'print rules hide the rendered page dashboard navigation',
+    qr/body\s*>\s*main\s*>\s*\.dashboard-nav-items\s*\{\s*display\s*:\s*none\s*!important\s*;\s*\}/,
+    'print rules hide only direct product navigation and preserve user content reusing its class',
 );
 like(
     $print_block // '',
@@ -139,7 +141,9 @@ route does not receive the rendered-page print block.
 Rendered dashboard pages previously printed their screen chrome, connection
 warning, gradient, and card shadow. A generic header, navigation, or universal
 selector would also remove or restyle content authored by the user, so this
-test requires the product-owned selectors only.
+test requires product-owned selectors only. The navigation hide rule is scoped
+to the product's direct child, preserving authored navigation that reuses the
+product class.
 
 =head1 WHEN TO USE
 

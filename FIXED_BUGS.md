@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Issue 742: A broad print rule for `.dashboard-nav-items` could hide
+  user-authored navigation that reused that class. The rule now matches only
+  the direct product navigation under `body > main`; a focused regression
+  checks that a colliding user navigation element remains outside the rule.
+
 - Issue 595: Windows owner-only ACL requests encoded unflagged native path and
   account bytes as Latin-1, changing characters outside ASCII before
   PowerShell read them, and redirected icacls and whoami output was parsed as
