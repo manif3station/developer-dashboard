@@ -390,7 +390,7 @@ sub _source_has_direct_fork {
     my $code = _source_code_fallback($source);
     $code =~ s/\bsub\s+(?:CORE::)?fork\b/ /g;
     $code =~ s/(^|[;{}]\s*)fork\s*:(?=\s*\{)/$1__fork_label__/gm;
-    $code =~ s/(\$(?:\w+(?:::\w+)*|::\w+)(?:(?:\{[^{}]*\}|\[[^\[\]]*\]))*)\s*\{\s*fork\s*\}/$1/g;
+    while ( $code =~ s/(\$(?:\w+(?:::\w+)*|::\w+)(?:(?:\{[^{}]*\}|\[[^\[\]]*\]))*?)\s*\{\s*fork\s*\}/$1/g ) { }
     $code =~ s/\$\w+\s*->\s*\{\s*fork\s*\}/ /g;
     $code =~ s/->\s*fork\b/ /g;
     return $code =~ /(?<![\w:\$])(?:CORE::)?fork\b(?!\s*=>)/
@@ -763,6 +763,16 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin preserves executable fork in a main-package subscript chain' );
     ok( _source_has_direct_fork( q{my $x = $Package::jobs[fork()]{fork};}, 0 ),
         'fallback source pin preserves executable fork in a qualified subscript chain' );
+    ok( !_source_has_direct_fork( q{my $x = $::jobs{fork}[0]{task};}, 0 ),
+        'fallback source pin masks an earlier literal key in a main-package subscript chain' );
+    ok( !_source_has_direct_fork( q{my $x = $Package::jobs{fork}[0]{task};}, 0 ),
+        'fallback source pin masks an earlier literal key in a qualified subscript chain' );
+    ok( !_source_has_direct_fork( q{my $x = $::jobs{fork}[0]{fork};}, 0 ),
+        'fallback source pin masks earlier literal fork keys in a main-package chain' );
+    ok( !_source_has_direct_fork( q{my $x = $Package::jobs{fork}[0]{fork};}, 0 ),
+        'fallback source pin masks earlier literal fork keys in a qualified chain' );
+    ok( _source_has_direct_fork( q{my $x = $::jobs{fork}[fork()]{fork};}, 0 ),
+        'fallback source pin retains executable fork between literal fork keys' );
     ok( !_source_has_direct_fork( q{my $x = "@{[ $Package::q{fork} ]}";}, 0 ),
         'fallback source pin ignores a package-qualified bareword hash key in interpolation' );
     ok( _source_has_direct_fork( q{my $pid = $enabled ? fork : undef;}, 0 ),
@@ -827,7 +837,7 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin ignores fork examples in POD' );
     SKIP: {
         my $ppi_available = eval { require PPI; 1 };
-        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 111
+        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 116
           if !$ppi_available;
         ok( _source_has_threads_load( 'if (1) { require threads; }', 1 ),
             'PPI source pin recognises an inline threads require' );
@@ -986,6 +996,16 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin preserves executable fork in an interpolated main-package subscript chain' );
         ok( _source_has_direct_fork( q{my $x = "@{[ $Package::jobs[fork()]{fork} ]}";}, 1 ),
             'PPI source pin preserves executable fork in an interpolated qualified subscript chain' );
+        ok( !_source_has_direct_fork( q{my $x = "@{[ $::jobs{fork}[0]{task} ]}";}, 1 ),
+            'PPI source pin masks an earlier literal key in an interpolated main-package chain' );
+        ok( !_source_has_direct_fork( q{my $x = "@{[ $Package::jobs{fork}[0]{task} ]}";}, 1 ),
+            'PPI source pin masks an earlier literal key in an interpolated qualified chain' );
+        ok( !_source_has_direct_fork( q{my $x = "@{[ $::jobs{fork}[0]{fork} ]}";}, 1 ),
+            'PPI source pin masks earlier literal fork keys in an interpolated main-package chain' );
+        ok( !_source_has_direct_fork( q{my $x = "@{[ $Package::jobs{fork}[0]{fork} ]}";}, 1 ),
+            'PPI source pin masks earlier literal fork keys in an interpolated qualified chain' );
+        ok( _source_has_direct_fork( q{my $x = "@{[ $::jobs{fork}[fork()]{fork} ]}";}, 1 ),
+            'PPI source pin retains executable fork between interpolated literal fork keys' );
         ok( !_source_has_direct_fork( q{my $x = "@{[ $Package::q{fork} ]}";}, 1 ),
             'PPI source pin ignores a package-qualified bareword hash key in interpolation' );
         ok( _source_has_direct_fork( q{my $pid = $enabled ? fork : undef;}, 1 ),
