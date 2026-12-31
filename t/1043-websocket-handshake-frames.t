@@ -411,7 +411,7 @@ sub _source_code_fallback {
     $code =~ s{
         ("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|
          (?<![\$\@%])(?<!::)\b(?:qq|qw|qx|qr|q)\s*(?:\{[^{}]*\}|\([^()]*\)|\[[^\[\]]*\]|<[^<>]*>|/[^/]*/)|
-         (?<![\$\@%])(?<!::)\b(?:qq|qw|qx|qr|q)\s*(?<delimiter>[^A-Za-z0-9\s])(?:\\.|(?!\k<delimiter>)[\s\S])*\k<delimiter>|
+         (?<![\$\@%])(?<!::)\b(?:qq|qw|qx|qr|q)\s*(?!=>|\})(?<delimiter>[^A-Za-z0-9\s])(?:\\.|(?!\k<delimiter>)[\s\S])*\k<delimiter>|
          (?<!\$)\#[^\n]*)
     }{
         my $quoted = $1;
@@ -881,6 +881,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin ignores a quoted literal key inside array interpolation' );
     ok( _source_has_direct_fork( q{my $text = "@{[ q!#!, fork() ]}";}, 0 ),
         'fallback source pin preserves executable fork after a hash-delimited quote' );
+    ok( _source_has_direct_fork( q{my $text = "@{[ $h{q}, fork(), $h{x} ]}";}, 0 ),
+        'fallback source pin preserves fork between bare q hash keys' );
+    ok( _source_has_direct_fork( q{my $text = "@{[ q => fork(), x => 1 ]}";}, 0 ),
+        'fallback source pin preserves fork after a q fat-comma key' );
     ok( _source_has_direct_fork( q{my $text = qq!@{[ fork() ]}!;}, 0 ),
         'fallback source pin preserves executable fork inside a non-paired qq quote' );
     ok( !_source_has_direct_fork( q{my $text = "@{[ $Package::q{q!fork!} ]}";}, 0 ),
@@ -939,7 +943,7 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin ignores fork examples in POD' );
     SKIP: {
         my $ppi_available = eval { require PPI; 1 };
-        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 125
+        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 127
           if !$ppi_available;
         ok( _source_has_threads_load( 'if (1) { require threads; }', 1 ),
             'PPI source pin recognises an inline threads require' );
@@ -1132,6 +1136,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin ignores a quoted literal key inside array interpolation' );
         ok( _source_has_direct_fork( q{my $text = "@{[ q!#!, fork() ]}";}, 1 ),
             'PPI source pin preserves executable fork after a hash-delimited quote' );
+        ok( _source_has_direct_fork( q{my $text = "@{[ $h{q}, fork(), $h{x} ]}";}, 1 ),
+            'PPI source pin preserves fork between bare q hash keys' );
+        ok( _source_has_direct_fork( q{my $text = "@{[ q => fork(), x => 1 ]}";}, 1 ),
+            'PPI source pin preserves fork after a q fat-comma key' );
         ok( _source_has_direct_fork( q{my $text = qq!@{[ fork() ]}!;}, 1 ),
             'PPI source pin preserves executable fork inside a non-paired qq quote' );
         ok( !_source_has_direct_fork( q{my $text = "@{[ $Package::q{q!fork!} ]}";}, 1 ),
