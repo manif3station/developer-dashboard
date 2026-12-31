@@ -180,7 +180,7 @@ sub _source_token_is_dynamic_module {
     return 1 if $token->isa('PPI::Token::Symbol');
     if ( $token->isa('PPI::Token::Quote::Double')
         || $token->isa('PPI::Token::Quote::Interpolate') ) {
-        return $token->content =~ /(?<!\\)(?:\$[A-Za-z_^$]|\$\x7b|\@[A-Za-z_]|\@\x7b)/ ? 1 : 0;
+        return $token->content =~ /(?<!\\)(?:\\\\)*[\$\@]/ ? 1 : 0;
     }
     if ( $token->isa('PPI::Token::QuoteLike::Words') ) {
         return 1
@@ -426,7 +426,7 @@ sub _source_code_fallback {
         elsif ( $quoted =~ /\A"/ || $quoted =~ /\Aqq\b/ ) {
             my $interpolated = _interpolated_source($quoted);
             length $interpolated ? '__dynamic_module__ ' . $interpolated
-              : $quoted =~ /(?<!\\)(?:\$[A-Za-z_^$]|\$\x7b|\@[A-Za-z_]|\@\x7b)/ ? '__dynamic_module__' : '__static_module__';
+              : $quoted =~ /(?<!\\)(?:\\\\)*[\$\@]/ ? '__dynamic_module__' : '__static_module__';
         }
         elsif ( $quoted =~ /\A(?:qx|qr)\b/ ) {
             '__dynamic_module__';
@@ -447,6 +447,7 @@ sub _source_code_fallback {
 sub _quote_like_bounds {
     my ( $source, $start ) = @_;
     my $tail = substr( $source, $start );
+    return if $tail =~ /\A(?:qq|qw|qx|qr|q)\s*(?:=>|\})/;
     return if $tail !~ /\A(qq|qw|qx|qr|q)\s*([^\w\s])/;
     my ( $operator, $opening ) = ( $1, $2 );
     my $content_start = $start + length($&);
@@ -511,7 +512,7 @@ sub _interpolated_source {
                 next;
             }
             my $previous = $index ? substr( $quoted, $index - 1, 1 ) : '';
-            if ( $previous !~ /[A-Za-z0-9_:]/ ) {
+            if ( $previous !~ /[A-Za-z0-9_:\$\@%]/ ) {
                 my ( $quote_end, $content_start, $operator ) = _quote_like_bounds( $quoted, $index );
                 if ( defined $quote_end ) {
                     if ( $operator eq 'qq' ) {
@@ -613,6 +614,16 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin rejects an interpolated require module' );
     ok( _source_has_threads_load( 'require qq{$module.pm};', 0 ),
         'fallback source pin rejects an interpolated qq require module' );
+    ok( _source_has_threads_load( q{require "@m";}, 0 ),
+        'fallback source pin rejects an interpolated at-sign module name' );
+    ok( _source_has_threads_load( q{require "$::m";}, 0 ),
+        'fallback source pin rejects an interpolated package variable module name' );
+    ok( _source_has_threads_load( q{require "$4";}, 0 ),
+        'fallback source pin rejects an interpolated capture variable module name' );
+    ok( !_source_has_threads_load( q{require "\@m";}, 0 ),
+        'fallback source pin permits an escaped literal at-sign module name' );
+    ok( _source_has_threads_load( q{require "\\\\@m";}, 0 ),
+        'fallback source pin detects interpolation after an escaped backslash' );
     ok( _source_has_threads_load( 'require (qq{$module.pm});', 0 ),
         'fallback source pin rejects a parenthesised interpolated qq require module' );
     ok( _source_has_threads_load(
@@ -753,6 +764,12 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin recognises executable scalar reference interpolation' );
     ok( _source_has_direct_fork( 'my $x = qq{@{[fork()]}};', 0 ),
         'fallback source pin finds fork inside executable qq interpolation' );
+    ok( _source_has_direct_fork( q{my $x = "@{[ $h{q}, fork() ]}";}, 0 ),
+        'fallback source pin finds fork after a q-like hash key in interpolation' );
+    ok( _source_has_direct_fork( q{my $x = "@{[ $q, fork() ]}";}, 0 ),
+        'fallback source pin finds fork after a q-like variable in interpolation' );
+    ok( _source_has_direct_fork( q{my $x = "@{[ q => fork() ]}";}, 0 ),
+        'fallback source pin finds fork after a q-like fat-comma key in interpolation' );
     ok( !_source_has_direct_fork( 'my $x = qq{fork;};', 0 ),
         'fallback source pin ignores fork text in static qq content' );
     ok( _source_has_direct_fork( 'my $x = "@{[do { fork() }]}";', 0 ),
@@ -799,6 +816,16 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin rejects an interpolated require module' );
         ok( _source_has_threads_load( 'require qq{$module.pm};', 1 ),
             'PPI source pin rejects an interpolated qq require module' );
+        ok( _source_has_threads_load( q{require "@m";}, 1 ),
+            'PPI source pin rejects an interpolated at-sign module name' );
+        ok( _source_has_threads_load( q{require "$::m";}, 1 ),
+            'PPI source pin rejects an interpolated package variable module name' );
+        ok( _source_has_threads_load( q{require "$4";}, 1 ),
+            'PPI source pin rejects an interpolated capture variable module name' );
+        ok( !_source_has_threads_load( q{require "\@m";}, 1 ),
+            'PPI source pin permits an escaped literal at-sign module name' );
+        ok( _source_has_threads_load( q{require "\\\\@m";}, 1 ),
+            'PPI source pin detects interpolation after an escaped backslash' );
         ok( _source_has_threads_load( 'require (qq{$module.pm});', 1 ),
             'PPI source pin rejects a parenthesised interpolated qq require module' );
         ok( _source_has_threads_load(
@@ -930,6 +957,12 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin recognises executable scalar reference interpolation' );
         ok( _source_has_direct_fork( 'my $x = qq{@{[fork()]}};', 1 ),
             'PPI source pin finds fork inside executable qq interpolation' );
+        ok( _source_has_direct_fork( q{my $x = "@{[ $h{q}, fork() ]}";}, 1 ),
+            'PPI source pin finds fork after a q-like hash key in interpolation' );
+        ok( _source_has_direct_fork( q{my $x = "@{[ $q, fork() ]}";}, 1 ),
+            'PPI source pin finds fork after a q-like variable in interpolation' );
+        ok( _source_has_direct_fork( q{my $x = "@{[ q => fork() ]}";}, 1 ),
+            'PPI source pin finds fork after a q-like fat-comma key in interpolation' );
         ok( !_source_has_direct_fork( 'my $x = qq{fork;};', 1 ),
             'PPI source pin ignores fork text in static qq content' );
         ok( _source_has_direct_fork( 'my $x = "@{[do { fork() }]}";', 1 ),
@@ -1076,6 +1109,11 @@ The round-trip uses a subscription for a collector that does not exist
 (ws:collector:no-such-collector) because a named refusal is the one response
 every conforming server must produce at the frame layer, whatever streams it
 later supports.
+
+The dynamic-load pin treats unescaped C<$name> and C<@name> targets as
+unprovable module names, including after an even number of backslashes, while
+an escaped sigil remains literal. Its interpolation scan also preserves
+executable calls such as C<fork()> after q-like hash keys and variables.
 
 =head1 EXPECTED STATE
 
