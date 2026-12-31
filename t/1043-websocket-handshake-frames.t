@@ -392,7 +392,8 @@ sub _source_has_direct_fork {
     $code =~ s/(^|[;{}]\s*)fork\s*:(?=\s*\{)/$1__fork_label__/gm;
     $code =~ s/\$\w+(?:(?:\{[^{}]*\}|\[[^\[\]]*\]))*\s*\{\s*fork\s*\}/ /g;
     $code =~ s/\$\w+\s*->\s*\{\s*fork\s*\}/ /g;
-    return $code =~ /(?<![\w:\$])(?<!->)(?:CORE::)?fork\b(?!\s*=>)/
+    $code =~ s/->\s*fork\b/ /g;
+    return $code =~ /(?<![\w:\$])(?:CORE::)?fork\b(?!\s*=>)/
       ? 1 : 0;
 }
 
@@ -776,6 +777,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin finds fork in a subscript on a q-like variable' );
     ok( !_source_has_direct_fork( q{my $x = $object->fork();}, 0 ),
         'fallback source pin ignores a method named fork after an arrow' );
+    ok( !_source_has_direct_fork( q{my $x = $object-> fork();}, 0 ),
+        'fallback source pin ignores a method named fork after a spaced arrow' );
+    ok( !_source_has_direct_fork( "my \$x = \$object->\nfork();", 0 ),
+        'fallback source pin ignores a method named fork after a multiline arrow' );
     ok( !_source_has_direct_fork( 'my $x = qq{fork;};', 0 ),
         'fallback source pin ignores fork text in static qq content' );
     ok( _source_has_direct_fork( 'my $x = "@{[do { fork() }]}";', 0 ),
@@ -802,7 +807,7 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin ignores fork examples in POD' );
     SKIP: {
         my $ppi_available = eval { require PPI; 1 };
-        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 95
+        skip 'optional PPI parser is unavailable; dependency-free assertions cover this host', 97
           if !$ppi_available;
         ok( _source_has_threads_load( 'if (1) { require threads; }', 1 ),
             'PPI source pin recognises an inline threads require' );
@@ -975,6 +980,10 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin finds fork in a subscript on a q-like variable' );
         ok( !_source_has_direct_fork( q{my $x = $object->fork();}, 1 ),
             'PPI source pin ignores a method named fork after an arrow' );
+        ok( !_source_has_direct_fork( q{my $x = $object-> fork();}, 1 ),
+            'PPI source pin ignores a method named fork after a spaced arrow' );
+        ok( !_source_has_direct_fork( "my \$x = \$object->\nfork();", 1 ),
+            'PPI source pin ignores a method named fork after a multiline arrow' );
         ok( !_source_has_direct_fork( 'my $x = qq{fork;};', 1 ),
             'PPI source pin ignores fork text in static qq content' );
         ok( _source_has_direct_fork( 'my $x = "@{[do { fork() }]}";', 1 ),
@@ -1127,7 +1136,8 @@ unprovable module names, including after an even number of backslashes, while
 an escaped sigil remains literal. Its interpolation scan also preserves
 executable calls such as C<fork()> after q-like hash keys, fat-comma keys and
 variables, including a subscript on a q-like variable. A method call such as
-C<$object-E<gt>fork()> remains distinct from a direct core fork call.
+C<$object-E<gt>fork()> and spaced or multiline arrow method calls remain distinct
+from a direct core fork call.
 
 =head1 EXPECTED STATE
 
