@@ -147,7 +147,40 @@ jobs:
 
       - name: Run Issue 549 liveness tests on Unix
         if: runner.os != 'Windows' && (github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue549') || contains(github.head_ref, 'issue-549') || (!contains(github.head_ref, 'issue549') && !contains(github.head_ref, 'issue-549') && !contains(github.head_ref, 'issue618') && !contains(github.head_ref, 'issue-618')))
-        run: prove -j 10 -blv t/1043-websocket-handshake-frames.t t/1049-websocket-resource-bounds.t t/1069-websocket-js-liveness.t t/1177-issue549-websocket-unicode-liveness.t
+        run: |
+          if [ "$RUNNER_OS" = 'macOS' ]; then
+            ulimit -c unlimited
+          fi
+          prove -j 10 -blv t/1043-websocket-handshake-frames.t t/1049-websocket-resource-bounds.t t/1069-websocket-js-liveness.t t/1177-issue549-websocket-unicode-liveness.t
+
+      - name: Diagnose macOS liveness crashes
+        if: failure() && runner.os == 'macOS'
+        run: |
+          if ! command -v lldb >/dev/null 2>&1; then
+            echo 'lldb is unavailable; no native backtrace can be collected.'
+            exit 0
+          fi
+          core_pattern="$(sysctl -n kern.corefile)"
+          core_dir="$(dirname "$core_pattern")"
+          if [ ! -d "$core_dir" ]; then
+            echo "Core dump directory is unavailable: $core_dir"
+            exit 0
+          fi
+          core_files="$(find "$core_dir" -maxdepth 1 -type f -name 'core.*' -mmin -20 -print)"
+          if [ -z "$core_files" ]; then
+            echo "No fresh core dump found in $core_dir."
+            exit 0
+          fi
+          while IFS= read -r core_file; do
+            [ -n "$core_file" ] || continue
+            echo "::group::Native backtrace for $core_file"
+            if ! lldb --batch -c "$core_file" -o 'thread backtrace all'; then
+              echo "lldb could not read core dump: $core_file"
+            fi
+            echo '::endgroup::'
+          done <<EOF
+          $core_files
+          EOF
 
       - name: Run Issue 549 liveness tests on Windows
         if: runner.os == 'Windows' && (github.event_name == 'workflow_dispatch' || contains(github.head_ref, 'issue549') || contains(github.head_ref, 'issue-549') || (!contains(github.head_ref, 'issue549') && !contains(github.head_ref, 'issue-549') && !contains(github.head_ref, 'issue618') && !contains(github.head_ref, 'issue-618')))

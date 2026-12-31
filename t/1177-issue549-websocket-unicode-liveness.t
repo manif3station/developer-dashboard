@@ -24,7 +24,7 @@ my $JSON = JSON::PP->new->utf8->allow_nonref;
 my $workflow_path = File::Spec->catfile(
     $Bin, '..', '.github', 'workflows', 'issue-549-native-websocket.yml' );
 SKIP: {
-    skip 'repository workflow metadata is unavailable in a source distribution', 11
+    skip 'repository workflow metadata is unavailable in a source distribution', 16
       if !-f $workflow_path;
     open my $workflow_fh, '<', $workflow_path or die "Cannot read $workflow_path: $!";
     local $/;
@@ -36,6 +36,9 @@ SKIP: {
         'Unix proof fails clearly if Node is unavailable' );
     like( $tools_step // '', qr/command -v timeout/,
         'Unix proof fails clearly if timeout is unavailable' );
+    my ($unix_step) = $workflow =~ /(^      - name: Run Issue 549 liveness tests on Unix\n.*?)(?=^      - name:|\z)/ms;
+    like( $unix_step // '', qr/ulimit -c unlimited/,
+        'Unix proof enables core dumps before the liveness process tree runs' );
     my ($windows_step) = $workflow =~ /(^      - name: Run Issue 549 liveness tests on Windows\n.*?)(?=^      - name:|\z)/ms;
     ok( defined $windows_step, 'Windows proof has a dedicated liveness test step' );
     like( $windows_step // '', qr/\$env:DD_REQUIRE_NODE = '1'/,
@@ -52,6 +55,15 @@ SKIP: {
         'native proof avoids duplicate push and pull request runs' );
     like( $workflow, qr/runner: macos-26\n/,
         'macOS proof uses the current native ARM64 runner label' );
+    my ($diagnostic_step) = $workflow =~ /(^      - name: Diagnose macOS liveness crashes\n.*?)(?=^      - name:|\z)/ms;
+    ok( defined $diagnostic_step,
+        'macOS proof has a crash diagnostic step' );
+    like( $diagnostic_step // '', qr/\blldb\b.*thread backtrace all/s,
+        'macOS crash diagnostics print the native all-thread backtrace' );
+    like( $diagnostic_step // '', qr/kern\.corefile/s,
+        'macOS crash diagnostics read the runner core dump location' );
+    like( $diagnostic_step // '', qr/-name 'core\.\*'/,
+        'macOS crash diagnostics inspect only core dump files' );
 }
 
 my $guide_path = File::Spec->catfile(
