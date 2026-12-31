@@ -64,13 +64,33 @@ sub _source_has_threads_load {
                 return 1
                   if ( $argument->isa('PPI::Token::Quote')
                     || $argument->isa('PPI::Token::QuoteLike::Words') )
-                  && $argument->content =~ /\A(?:['"]threads(?:\.pm)?['"]|q[qw]?\s*[({\[<]\s*threads(?:\.pm)?\s*[)}\]>]|q[qw]?\/threads(?:\.pm)?\/)\z/;
+                  && _source_token_is_threads_module($argument);
                 return 1
                   if $directive eq 'require'
                   && $argument->isa('PPI::Structure::List')
                   && $argument->content =~ /\A\(\s*threads(?:\.pm)?\s*\)\z/;
                 return 1 if $directive eq 'require' && _source_token_is_dynamic_module($argument);
                 next if $directive ne 'use' || $argument->content ne 'if';
+
+                my $condition = $argument->snext_sibling;
+                my $condition_has_module = 0;
+                if ( $condition && $condition->isa('PPI::Structure::Condition') ) {
+                    my ($expression) = $condition->schildren;
+                    if ( $expression && $expression->isa('PPI::Statement::Expression') ) {
+                        my @condition_tokens = $expression->schildren;
+                        for my $index ( 0 .. $#condition_tokens ) {
+                            next if $condition_tokens[$index]->content ne ','
+                              && $condition_tokens[$index]->content ne '=>';
+                            $condition_has_module = 1;
+                            my $module = $condition_tokens[ $index + 1 ];
+                            return 1
+                              if _source_token_is_threads_module($module)
+                              || _source_token_is_dynamic_module($module);
+                            last;
+                        }
+                    }
+                }
+                next if $condition_has_module;
 
                 my $token = $argument;
                 my $module;
@@ -122,7 +142,7 @@ sub _source_has_dynamic_require {
         $argument =~ s/\A\s+|\s+\z//g;
         return 1 if $argument =~ /\A(?:__dynamic_module__|(?:do|eval|qx|qr)\b|\$|\@)/;
         return 1
-          if $argument !~ /\A(?:[A-Za-z_][A-Za-z0-9_:]*|__static_module__|__threads_module__|v?\d+\.\d+(?:\.\d+)*)\z/;
+          if $argument !~ /\A(?:[A-Za-z_][A-Za-z0-9_:]*|__static_module__|__threads_module__|v?\d+(?:\.\d+)*)\z/;
         $remaining //= '';
         $remaining =~ s/\A\s*//;
         return 1
@@ -130,6 +150,20 @@ sub _source_has_dynamic_require {
           && $remaining !~ /\A(?:;|\}|if\b|unless\b|or\b|and\b|xor\b|for\b|foreach\b|while\b|until\b|\|\||&&)/;
     }
     return 0;
+}
+
+# _source_token_is_threads_module($token)
+# Purpose: recognise a literal threads module operand in a PPI token. Input:
+# one token that may be a word, quoted module path or qw list. Output: true
+# when the token names threads or threads.pm, otherwise false.
+sub _source_token_is_threads_module {
+    my ($token) = @_;
+    return 0 if !$token;
+    return 1 if $token->isa('PPI::Token::Word') && $token->content eq 'threads';
+    return 0
+      if !$token->isa('PPI::Token::Quote')
+      && !$token->isa('PPI::Token::QuoteLike::Words');
+    return $token->content =~ /\A(?:['"]threads(?:\.pm)?['"]|q[qw]?\s*[({\[<]\s*threads(?:\.pm)?\s*[)}\]>]|q[qw]?\/threads(?:\.pm)?\/|qw\/\s*threads(?:\.pm)?(?:\s|\/) )\z/x ? 1 : 0;
 }
 
 # _source_token_is_dynamic_module($token)
@@ -150,12 +184,12 @@ sub _source_token_is_dynamic_module {
     }
     if ( $token->isa('PPI::Token::QuoteLike::Words') ) {
         return 1
-          if $token->content =~ /\Aqw\s*(?:[({\[<]\s*threads(?:\.pm)?(?=\s|[)}\]>])|\/threads(?:\.pm)?(?=\s|\/))/;
+          if $token->content =~ /\Aqw\s*(?:[({\[<]\s*threads(?:\.pm)?(?=\s|[)}\]>])|\/\s*threads(?:\.pm)?(?=\s|\/))/;
         return 0;
     }
     return 0
       if $token->isa('PPI::Token::Number')
-      && $token->content =~ /\Av?\d+\.\d+(?:\.\d+)*\z/;
+      && $token->content =~ /\Av?\d+(?:\.\d+)*\z/;
     return 1 if $token->isa('PPI::Token::Quote') && $token->content =~ /\A(?:qx|qr)\b/;
     if ( $token->isa('PPI::Statement::Expression') ) {
         my @children = $token->schildren;
@@ -217,7 +251,7 @@ sub _source_has_conditional_threads_load {
                     $separator_length = 1;
                 }
             }
-            if ( defined $outer_end ) {
+            if ( !defined $separator && defined $outer_end ) {
                 my $outside = $outer_end + 1;
                 $outside++ while $outside < length($code)
                   && substr( $code, $outside, 1 ) =~ /\s/;
@@ -304,7 +338,7 @@ sub _source_conditional_module_is_dynamic {
     $tail =~ s/\A\s*// if defined $tail;
     return 1 if !defined $argument
       || $argument =~ /\A(?:__dynamic_module__|(?:do|eval|qx|qr)\b|\$|\@)/
-      || $argument !~ /\A(?:[A-Za-z_][A-Za-z0-9_:]*|__static_module__|__threads_module__|v?\d+\.\d+(?:\.\d+)*)\z/
+      || $argument !~ /\A(?:[A-Za-z_][A-Za-z0-9_:]*|__static_module__|__threads_module__|v?\d+(?:\.\d+)*)\z/
       || ( defined $tail && length $tail && $tail !~ /\A(?:,|=>|;|\))/ );
     return 0;
 }
@@ -386,12 +420,12 @@ sub _source_code_fallback {
             || $quoted =~ /\A(?:qq|qw|q)\s*[({\[<]\s*threads(?:\.pm)?\s*[)}\]>]\z/
             || $quoted =~ /\A(?:qq|qw|q)\/threads(?:\.pm)?\/\z/
             || $quoted =~ /\Aqw\s*[({\[<]\s*threads(?:\.pm)?(?:\s|[)}\]>])/
-            || $quoted =~ /\Aqw\/threads(?:\.pm)?(?:\s|\/)/ ) {
+          || $quoted =~ /\Aqw\/\s*threads(?:\.pm)?(?:\s|\/)/ ) {
             '__threads_module__';
         }
         elsif ( $quoted =~ /\A"/ || $quoted =~ /\Aqq\b/ ) {
             my $interpolated = _interpolated_source($quoted);
-            length $interpolated ? $interpolated
+            length $interpolated ? '__dynamic_module__ ' . $interpolated
               : $quoted =~ /(?<!\\)(?:\$[A-Za-z_^$]|\$\x7b|\@[A-Za-z_]|\@\x7b)/ ? '__dynamic_module__' : '__static_module__';
         }
         elsif ( $quoted =~ /\A(?:qx|qr)\b/ ) {
@@ -581,6 +615,9 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin rejects an interpolated qq require module' );
     ok( _source_has_threads_load( 'require (qq{$module.pm});', 0 ),
         'fallback source pin rejects a parenthesised interpolated qq require module' );
+    ok( _source_has_threads_load(
+            q{sub module_name { 'threads.pm' } require "@{[ module_name ]}";}, 0 ),
+        'fallback source pin keeps executable module interpolation dynamic' );
     ok( _source_has_threads_load( q{require("$module.pm");}, 0 ),
         'fallback source pin rejects a parenthesised interpolated double-quoted require module' );
     ok( _source_has_threads_load( 'require(q{threads.pm});', 0 ),
@@ -641,6 +678,8 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin rejects a concatenated conditional module' );
     ok( _source_has_threads_load( q{use if (1, 'threads');}, 0 ),
         'fallback source pin recognises threads in a parenthesised conditional list' );
+    ok( _source_has_threads_load( q{use if (1, 'threads'), 'stringify';}, 0 ),
+        'fallback source pin sees a threads module before parenthesised import arguments' );
     ok( _source_has_threads_load( q{use if (1, $module);}, 0 ),
         'fallback source pin rejects a dynamic module in a parenthesised conditional list' );
     ok( !_source_has_threads_load( q{use if (1, 'constant');}, 0 ),
@@ -649,12 +688,16 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
         'fallback source pin permits a static conditional import with a fat comma' );
     ok( _source_has_threads_load( q{use if (1 => 'threads');}, 0 ),
         'fallback source pin recognises a parenthesised fat-comma threads target' );
-    ok( _source_has_threads_load( q{use if (1, 2), 'threads';}, 0 ),
-        'fallback source pin finds module after comma in parenthesised condition' );
+    ok( !_source_has_threads_load( q{use if (1, 2), 'threads';}, 0 ),
+        'fallback source pin does not treat a parenthesised import argument as module' );
     ok( _source_has_threads_load( q{use if 1, qw(threads stringify);}, 0 ),
         'fallback source pin finds threads at the start of conditional qw imports' );
     ok( _source_has_threads_load( 'require qw<threads.pm>;', 0 ),
         'fallback source pin recognises threads in angle-delimited qw require' );
+    ok( _source_has_threads_load( 'require qw/ threads.pm /;', 0 ),
+        'fallback source pin recognises threads after whitespace in slash qw require' );
+    ok( _source_has_threads_load( 'use if 1, qw/ threads stringify /;', 0 ),
+        'fallback source pin recognises threads after whitespace in slash qw import' );
     ok( _source_has_threads_load( 'my $x = "@{[require threads]}";', 0 ),
         'fallback source pin finds require inside executable interpolation' );
     ok( _source_has_threads_load( 'my $x = qq{@{[require threads]}};', 0 ),
@@ -756,6 +799,9 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin rejects an interpolated qq require module' );
         ok( _source_has_threads_load( 'require (qq{$module.pm});', 1 ),
             'PPI source pin rejects a parenthesised interpolated qq require module' );
+        ok( _source_has_threads_load(
+                q{sub module_name { 'threads.pm' } require "@{[ module_name ]}";}, 1 ),
+            'PPI source pin keeps executable module interpolation dynamic' );
         ok( _source_has_threads_load( q{require("$module.pm");}, 1 ),
             'PPI source pin rejects a parenthesised interpolated double-quoted require module' );
         ok( _source_has_threads_load( 'require(q{threads.pm});', 1 ),
@@ -814,6 +860,8 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin rejects a concatenated conditional module' );
         ok( _source_has_threads_load( q{use if (1, 'threads');}, 1 ),
             'PPI source pin recognises threads in a parenthesised conditional list' );
+        ok( _source_has_threads_load( q{use if (1, 'threads'), 'stringify';}, 1 ),
+            'PPI source pin sees a threads module before parenthesised import arguments' );
         ok( _source_has_threads_load( q{use if (1, $module);}, 1 ),
             'PPI source pin rejects a dynamic module in a parenthesised conditional list' );
         ok( !_source_has_threads_load( q{use if (1, 'constant');}, 1 ),
@@ -822,12 +870,16 @@ ok( $LOADED, 'Developer::Dashboard::WebSocket loads' ) or diag $LOAD_ERROR;
             'PPI source pin permits a static conditional import with a fat comma' );
         ok( _source_has_threads_load( q{use if (1 => 'threads');}, 1 ),
             'PPI source pin recognises a parenthesised fat-comma threads target' );
-        ok( _source_has_threads_load( q{use if (1, 2), 'threads';}, 1 ),
-            'PPI source pin finds module after comma in parenthesised condition' );
+        ok( !_source_has_threads_load( q{use if (1, 2), 'threads';}, 1 ),
+            'PPI source pin does not treat a parenthesised import argument as module' );
         ok( _source_has_threads_load( q{use if 1, qw(threads stringify);}, 1 ),
             'PPI source pin finds threads at the start of conditional qw imports' );
         ok( _source_has_threads_load( 'require qw<threads.pm>;', 1 ),
             'PPI source pin recognises threads in angle-delimited qw require' );
+        ok( _source_has_threads_load( 'require qw/ threads.pm /;', 1 ),
+            'PPI source pin recognises threads after whitespace in slash qw require' );
+        ok( _source_has_threads_load( 'use if 1, qw/ threads stringify /;', 1 ),
+            'PPI source pin recognises threads after whitespace in slash qw import' );
         ok( _source_has_threads_load( 'my $x = "@{[require threads]}";', 1 ),
             'PPI source pin finds require inside executable interpolation' );
         ok( _source_has_threads_load( 'my $x = qq{@{[require threads]}};', 1 ),
