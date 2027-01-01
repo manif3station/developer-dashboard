@@ -1132,7 +1132,9 @@ sub _id_run_for {
 # record freeing as they fall due), never at the idle grace. The
 # new run is already
 # created and registered when this runs, so a creation failure
-# leaves the old run standing untouched.
+# leaves the old run standing untouched. Retiring a hook-pending old run marks
+# it cancelled so a completed hook result is drained without starting its
+# command, and its identity stays reserved until its termination targets end.
 # Input: serving state, the old and new producer records.
 # Output: nothing.
 sub _replace_id_run {
@@ -3087,6 +3089,9 @@ sub _leave_subscriptions {
 # starts. A collector producer tails the collector's combined log; a
 # command producer runs the dotted command once through spawn() with
 # its output redirected to a file the producer tails the same way.
+# A cancelled hook producer holds its named identity until its worker and
+# descendant termination targets settle, so a new argument set cannot start a
+# competing hook worker in that window.
 # ---------------------------------------------------------------------
 
 # _route_subscription($cfg, $state, $client, $raw, $collectors, $sessions, $dispatcher)
@@ -3360,9 +3365,26 @@ sub _route_subscription {
             return;
         }
     }
+    if ( $parsed->{kind} eq 'cmd' && ( $parsed->{form} // '' ) eq 'colon' ) {
+        my ($cancelled_run) = grep {
+            $_->{kind} eq 'cmd'
+              && $_->{hook_cancelled}
+              && $_->{terminating_at}
+              && ( $_->{form} // '' ) eq 'colon'
+              && $_->{name} eq $parsed->{name}
+              && $_->{command} eq $parsed->{command}
+        } _all_producers($state);
+        if ($cancelled_run) {
+            _queue_subscription_refusal( $client, $raw,
+                "Subscription refused: command '$cancelled_run->{command}' hooks are stopping" );
+            _flush_client( $state, $client );
+            return;
+        }
+    }
     if ( $producer && $producer->{kind} eq 'cmd'
-        && $producer->{hook_pending}
-        && ( $producer->{hook_cancelled} || $producer->{terminating_at} ) )
+        && ( ( $producer->{hook_pending}
+                && ( $producer->{hook_cancelled} || $producer->{terminating_at} ) )
+            || ( $producer->{hook_cancelled} && $producer->{terminating_at} ) ) )
     {
         _queue_subscription_refusal( $client, $raw,
             "Subscription refused: command '$producer->{command}' hooks are stopping" );
@@ -4201,7 +4223,12 @@ sub _new_command_producer {
     # tokens above are matched the same way for the same
     # reason.
     my @args = defined $parsed->{args} ? $parsed->{args} =~ /([^ \t\n\f\r\x0B]+)/g : ();
-    my $tmp  = File::Temp->new( UNLINK => 0, SUFFIX => '.wslog' );
+    my $tmp = eval { File::Temp->new( UNLINK => 0, SUFFIX => '.wslog' ) };
+    if ( !$tmp ) {
+        my $allocation_error = $@ || 'unknown tempfile allocation failure';
+        warn "Unable to prepare command output tempfile for '$parsed->{command}': $allocation_error";
+        return ( undef, "Subscription refused: command '$parsed->{command}' output could not be prepared" );
+    }
     my $file = $tmp->filename;
     close $tmp or do { unlink $file; return ( undef, "Subscription refused: command '$parsed->{command}' output could not be prepared" ); };
     my $hook_result_tmp = eval { File::Temp->new( UNLINK => 0, SUFFIX => '.hook.json' ) };

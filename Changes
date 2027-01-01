@@ -40,10 +40,12 @@ Unreleased
     Idle termination and replacement retain producer file ownership on cleanup
     failure, shutdown reports false cleanup results, and a failed handle close
     is not repeated while tempfile cleanup continues.
-    Failure to allocate the hook-result tempfile now refuses the subscription
-    and removes the output tempfile already allocated. A replacement retires a
-    pending-hook producer through cancellation, so a completed old hook result
-    cannot start a command with no subscribers.
+    Failure to allocate either command tempfile now refuses the subscription;
+    a hook-result allocation failure also removes the output tempfile already
+    allocated. A replacement retires a pending-hook producer through
+    cancellation, so a completed old hook result cannot start a command with
+    no subscribers. Its command identity remains reserved until worker
+    descendants finish terminating.
     Command-zero coverage verifies
     that a terminating exact-identity run queues behind its active replacement,
     both path encodings, request-file transport, inherited runtime isolation

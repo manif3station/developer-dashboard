@@ -481,6 +481,26 @@ ok( !$oversized_request_producer && $oversized_request_error =~ /exceeds the siz
     'oversized hook requests are refused before worker spawn' );
 is( scalar @oversized_request_files, 0,
     'oversized hook request refusal removes its temporary output and result files' );
+my ( $output_allocation_failure_producer, $output_allocation_failure_error );
+{
+    local $ENV{TMPDIR} = $state;
+    local *File::Temp::new = sub { die "synthetic output tempfile allocation failure\n" };
+    my $output_allocation_exception = '';
+    eval {
+        ( $output_allocation_failure_producer, $output_allocation_failure_error ) =
+          Developer::Dashboard::WebSocket::_new_command_producer(
+            { paths => $payload_paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+            $parsed_zero,
+            $payload_dispatch,
+          );
+        1;
+    } or $output_allocation_exception = $@;
+    $output_allocation_failure_error ||= $output_allocation_exception;
+}
+ok( !$output_allocation_failure_producer,
+    'initial output tempfile allocation failure refuses the command before worker startup' );
+like( $output_allocation_failure_error // '', qr/output could not be prepared/,
+    'initial output tempfile allocation failure returns an explicit subscription refusal' );
 my ( $allocation_failure_producer, $allocation_failure_error, $allocation_failure_output_path, $allocation_failure_count );
 {
     local $ENV{TMPDIR} = $state;
@@ -888,12 +908,22 @@ open my $replacement_hook_result_fh, '>:raw', $replacement_hook_result_file
 print {$replacement_hook_result_fh} encode_json(
     { ok => 1, hook_result => { hooks => {}, result_state => {} } } );
 close $replacement_hook_result_fh or die "Unable to close replacement hook result fixture: $!";
-my $retired_identity = $parsed_zero->{identity};
+my ( $retired_old_parsed, $retired_old_parse_error ) =
+  Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd:named:zero-skill.0?old');
+my ( $retired_replacement_parsed, $retired_replacement_parse_error ) =
+  Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd:named:zero-skill.0?replacement');
+ok( $retired_old_parsed && !$retired_old_parse_error,
+    'retired-run fixture parses the old colon-form command identity' );
+ok( $retired_replacement_parsed && !$retired_replacement_parse_error,
+    'retired-run fixture parses a replacement under the same command id' );
+my $retired_identity = $retired_old_parsed->{identity};
 my $retired_old_producer = {
-    kind => 'cmd', command => 'zero-skill.0?old', identity => $retired_identity,
+    kind => 'cmd', form => 'colon', name => 'named', command => 'zero-skill.0', args => 'old',
+    identity => $retired_identity,
     hook_pending => 1, hook_result_file => $retired_hook_result_file,
     file => File::Spec->catfile( $state, 'retired-command.wslog' ),
     subscribers => {}, pending_attempts => {}, pid => 12345,
+    termination_targets => { 12345 => 1 },
     replacement_queue => [], offset => 0, partial => '', in_queue => '',
 };
 open my $retired_output_fh, '>', $retired_old_producer->{file}
@@ -901,7 +931,8 @@ open my $retired_output_fh, '>', $retired_old_producer->{file}
 print {$retired_output_fh} "retired output\n";
 close $retired_output_fh or die "Unable to close retired command output fixture: $!";
 my $retired_new_producer = {
-    kind => 'cmd', command => 'zero-skill.0?replacement', identity => $retired_identity,
+    kind => 'cmd', form => 'colon', name => 'named', command => 'zero-skill.0', args => 'replacement',
+    identity => $retired_replacement_parsed->{identity},
     hook_pending => 1, hook_result_file => $replacement_hook_result_file,
     file => File::Spec->catfile( $state, 'replacement-command.wslog' ),
     subscribers => {}, pending_attempts => {}, replacement_for => $retired_old_producer,
@@ -911,9 +942,11 @@ my $retired_run_state = {
     producers => { $retired_identity => $retired_old_producer }, dying => [], clients => {},
 };
 my @retired_run_starts;
+my $retired_target_standing = 1;
 {
     local *Developer::Dashboard::WebSocket::_termination_term_step = sub { return 1 };
     local *Developer::Dashboard::WebSocket::_table_snapshot = sub { return ( [], {}, 0 ) };
+    local *Developer::Dashboard::WebSocket::_termination_standing = sub { return $retired_target_standing };
     local *Developer::Dashboard::WebSocket::process_exited = sub { return 1 };
     local *Developer::Dashboard::WebSocket::_capture_command_status = sub { return { exit_code => 0 } };
     local *Developer::Dashboard::WebSocket::_start_command_after_hooks = sub {
@@ -930,9 +963,37 @@ my @retired_run_starts;
         { idle_seconds => 1 }, $retired_run_state, $retired_new_producer );
     Developer::Dashboard::WebSocket::_tick_command(
         { idle_seconds => 1 }, $retired_run_state, $retired_old_producer );
+    my $retired_retry_client = {
+        fd => 944, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+    };
+    $retired_run_state->{clients}{ $retired_retry_client->{fd} } = $retired_retry_client;
+    my $retired_retry_spawns = 0;
+    {
+        local *Developer::Dashboard::WebSocket::_no_editor_now = sub { return 0 };
+        local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+        local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+        local *Developer::Dashboard::WebSocket::_new_command_producer = sub {
+            $retired_retry_spawns++;
+            return ( { kind => 'cmd', identity => $retired_identity, subscribers => {} }, undef );
+        };
+        Developer::Dashboard::WebSocket::_route_subscription(
+            { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1 },
+            $retired_run_state, $retired_retry_client, 'ws:cmd:named:zero-skill.0?retry',
+            undef, undef, $dispatch,
+        );
+    }
+    like( $retired_retry_client->{out}, qr/Subscription refused.*stopping/i,
+        'a cancelled producer stays reserved while a descendant termination target remains' );
+    is( $retired_retry_spawns, 0,
+        'a new subscription cannot start another worker before retired descendants stop' );
+    ok( $retired_run_state->{producers}{$retired_identity} == $retired_old_producer,
+        'the cancelled identity remains owned until its termination targets settle' );
+    $retired_target_standing = 0;
+    $retired_old_producer->{killed} = 1;
+    delete $retired_old_producer->{termination_targets};
     Developer::Dashboard::WebSocket::_reap_idle( { idle_seconds => 1 }, $retired_run_state );
 }
-is_deeply( \@retired_run_starts, ['zero-skill.0?replacement'],
+is_deeply( \@retired_run_starts, ['zero-skill.0'],
     'a completed replacement starts while its retired hook-pending command never starts' );
 ok( $retired_old_producer->{hook_cancelled} && !$retired_old_producer->{hook_pending},
     'a retired hook-pending run consumes its result only through the cancellation path' );
@@ -2804,8 +2865,9 @@ Its route-level replacement case also proves a repeated pending request stays
 behind an intervening queued replacement. Oversized request refusal must remove
 the already-created output and result files, and immediate TERM collection must
 refuse every connected queued client before releasing the producer. Hook-result
-tempfile allocation failure must refuse the request and remove the output file;
-a completed hook result for a retired producer must not start its command.
+output and result tempfile allocation failures must refuse the request and
+remove the output file; a completed hook result for a retired producer must not
+start its command and its identity stays reserved until descendants stop.
 
 Run this ticket-specific test from the repository root with:
 
