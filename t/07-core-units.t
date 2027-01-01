@@ -2830,7 +2830,7 @@ is( $fresh_page_item->{alias}, 'NEW', 'page header status prefers the configured
     my $race_paths = Developer::Dashboard::PathRegistry->new( home => $race_home );
     my $race_indicators = Developer::Dashboard::IndicatorStore->new( paths => $race_paths );
     $race_indicators->set_indicator(
-        'healthy.indicator',
+        'healthy.collector',
         collector_name       => 'healthy.collector',
         icon                 => 'OLD',
         label                => 'Stale Healthy',
@@ -2844,7 +2844,7 @@ is( $fresh_page_item->{alias}, 'NEW', 'page header status prefers the configured
     my $injected_ok_update = 0;
     local *Developer::Dashboard::IndicatorStore::set_indicator = sub {
         my ( $self, $name, %data ) = @_;
-        if ( !$injected_ok_update && $name eq 'healthy.indicator' && ( $data{status} || '' ) eq 'missing' ) {
+        if ( !$injected_ok_update && $name eq 'healthy.collector' && ( $data{status} || '' ) eq 'missing' ) {
             $injected_ok_update = 1;
             $original_set_indicator->(
                 $self,
@@ -2867,14 +2867,13 @@ is( $fresh_page_item->{alias}, 'NEW', 'page header status prefers the configured
                 indicator => {
                     icon  => 'H',
                     label => 'Healthy',
-                    name  => 'healthy.indicator',
                 },
             },
         ]
     );
 
     is(
-        $race_indicators->get_indicator('healthy.indicator')->{status},
+        $race_indicators->get_indicator('healthy.collector')->{status},
         'ok',
         'sync_collectors preserves a concurrent collector status update instead of writing stale missing state',
     );
