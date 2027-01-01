@@ -1,4 +1,4 @@
-# t/1304-issue868-runtime-defects.t
+# t/1307-issue868-runtime-defects.t
 #
 # Issue 868: Runtime/GoRoutine defects from Tim's 588 group 8,
 # mapped against master c337db07 by Ruth's investigation
@@ -58,7 +58,7 @@
 # one run per shape under a hard bound, a hang reds as a hang.
 # No retry, no sleep masking in the parent beyond the poll slice.
 #
-# HOW TO USE: prove -Iblib/lib -Iblib/arch t/1304-issue868-runtime-defects.t
+# HOW TO USE: prove -Iblib/lib -Iblib/arch t/1307-issue868-runtime-defects.t
 
 use strict;
 use warnings;
@@ -363,3 +363,68 @@ SKIP: {
 }
 
 done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1307-issue868-runtime-defects.t - the four seated issue 868 Runtime/GoRoutine defects, pinned at their fix contracts
+
+=head1 PURPOSE
+
+Pins the four defects Ryan seated from the 868 mapping at master
+c337db07: a plain go routine is abandoned at exit because it never
+registers in the table the END drain reads; the END drain's 30
+second deadline is checked only between pump calls, so one blocking
+callback, or one pump dispatching many due callbacks, overruns it;
+a misspelled go() trigger key is silently dropped by the options
+snapshot and the call becomes a plain routine; and Handle::run
+returns a signal-killed subcommand's stdout as success because it
+judges only the exit byte of $?. The three mapped items shown gone
+on master (torn write counter, wait_all interpreter blindness,
+WebSocket select past 64) and the ruled-out FIFO bound are not
+pinned here.
+
+=head1 WHY IT EXISTS
+
+Each defect is a silent failure of a public contract: work that
+never runs, an exit that hangs past its own bound, a timer that
+never exists, and a killed command reported as done. All four were
+documented as defects in the product's own pages while the code
+stood unchanged, so only executable pins at the fix contracts
+close them.
+
+=head1 WHEN TO USE
+
+On every proof leg. Exit and drain behaviour is staged in child
+processes, so a native death or a hang reds exactly its own cell
+under its hard bound. The Handle signal cells are POSIX staging
+and are named skips on Windows, never passes.
+
+=head1 HOW TO USE
+
+prove -Iblib/lib -Iblib/arch t/1307-issue868-runtime-defects.t
+
+=head1 WHAT USES IT
+
+The branch proof for issue 868 and any later change to GoRoutine
+exit drain, go() option handling, or Handle::run status judging.
+
+=head1 EXAMPLES
+
+A child whose plain routine sleeps one second and writes a marker,
+exiting without wait_all: the marker stands once plain routines
+are drained at exit, and is absent while they are abandoned. A
+child whose triggered callback blocks 40 seconds: exit lands
+inside the 30 second bound once the deadline binds between
+callbacks, and at 40 seconds while it does not.
+
+=head1 EXPECTED STATE
+
+Red on master in exactly the defect cells: the plain-routine
+markers, the two drain elapsed cells, the misspelling cells and
+the two signal cells - 20 reds of 41. Every control stands green
+on master and must stay green: the inside-bound drain, repeating
+service cancellation, the known-key and empty-options controls,
+and the Handle nonzero-exit, clean-stdout and JSON controls. All
+green once the four fixes land at full strength.
