@@ -956,10 +956,13 @@ reaped before that identity can be reused. Failed hook results refuse the
 subscription explicitly. Same-command replacements are queued in arrival
 order, so only one replacement hook worker runs at a time; subscribers move
 from the existing command only after the replacement has started successfully.
+A repeat of a pending replacement joins it directly only when no later
+replacement is queued; otherwise the repeat stays at its arrival position.
 A failed replacement leaves the last running command and its subscribers
 intact. If cancellation stops a producer that owns queued replacements, each
 connected queued client receives an explicit refusal before that producer is
-released. Queue replay only starts for the same client record while it remains
+released, including when TERM collects the worker immediately. Queue replay only
+starts for the same client record while it remains
 registered and is not draining. Only adjacent live requests for the same
 identity coalesce, so intervening replacements retain their position. Duplicate
 adjacent declarations share a producer while each keeps its own declaration
@@ -973,8 +976,9 @@ containing bytes that are not valid UTF-8 use a validated hexadecimal byte
 envelope, so the worker can reconstruct the exact filesystem bytes before hook
 lookup. The request is limited to 8 MiB and stored in a private temp file
 rather than passed as one process argument. It uses mode 0600 on POSIX; bounded
-worker reads and both cleanup paths remove it. Invalid WebSocket text remains
-rejected by the frame decoder.
+worker reads and both cleanup paths remove it. Oversized requests are refused
+after removing their temporary output and result files. Invalid WebSocket text
+remains rejected by the frame decoder.
 
 If you add C<--edit>, C<d2 which> skips the
 inspection output and re-enters C<d2 open-file> with the resolved

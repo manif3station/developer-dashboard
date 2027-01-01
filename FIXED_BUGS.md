@@ -12,8 +12,11 @@
   reset, and UTF-8 filesystem paths survive the worker request. Same-command
   replacements are queued in arrival order, preserve the last running command
   on failure, and transfer subscribers only after the new command starts
-  successfully. Connected requests left in a cancelled replacement queue
-  receive an explicit refusal before the producer is released. Queue replay
+  successfully. A repeat of a pending replacement remains behind intervening
+  queued replacements. Connected requests left in a cancelled replacement
+  queue receive an explicit refusal before the producer is released, including
+  when TERM collects the worker immediately. Oversized worker request refusals
+  clean up their temporary output and result files. Queue replay
   ignores disconnected or draining clients, coalesces adjacent duplicate
   declarations without losing their acknowledgement IDs, reuses matching live
   producers, and displaces terminating records before reuse. Producer cleanup

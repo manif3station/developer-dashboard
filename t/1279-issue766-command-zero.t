@@ -460,6 +460,27 @@ ok( $large_request_file && !scalar( grep { length($_) > 131_072 } @{$large_reque
     'large JSON payload is not passed as a process argument' );
 Developer::Dashboard::WebSocket::_close_producer_files($large_request_producer)
   if $large_request_producer;
+my ( $oversized_request_producer, $oversized_request_error, @oversized_request_files );
+my $oversized_request_parsed = { %{$parsed_zero}, args => 'x' x ( 8 * 1024 * 1024 + 1 ) };
+{
+    local $ENV{TMPDIR} = $state;
+    my @before = glob( File::Spec->catfile( $state, '*' ) );
+    {
+        local *Developer::Dashboard::WebSocket::spawn = sub { die 'oversized request must be refused before spawn' };
+        ( $oversized_request_producer, $oversized_request_error ) =
+          Developer::Dashboard::WebSocket::_new_command_producer(
+            { paths => $payload_paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+            $oversized_request_parsed,
+            $payload_dispatch,
+          );
+    }
+    my %before = map { $_ => 1 } @before;
+    @oversized_request_files = grep { !$before{$_} } glob( File::Spec->catfile( $state, '*' ) );
+}
+ok( !$oversized_request_producer && $oversized_request_error =~ /exceeds the size limit/,
+    'oversized hook requests are refused before worker spawn' );
+is( scalar @oversized_request_files, 0,
+    'oversized hook request refusal removes its temporary output and result files' );
 my ( $unicode_producer, $unicode_producer_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
     { paths => $payload_paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
     $parsed_zero,
@@ -1507,6 +1528,25 @@ is( scalar @pending_named_replacements, 1,
     'only one pending replacement can stand beside the original named command' );
 is( scalar @{ $replacement_new_producer->{replacement_queue} || [] }, 1,
     'the later replacement is held on the first replacement in arrival order' );
+my $replacement_late_client = {
+    fd => 916, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+$replacement_state->{clients}{916} = $replacement_late_client;
+{
+    local *Developer::Dashboard::WebSocket::_no_editor_now = sub { return 0 };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+    Developer::Dashboard::WebSocket::_route_subscription(
+        { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1 },
+        $replacement_state, $replacement_late_client, 'ws:cmd:named:zero-skill.0?new', undef, undef,
+        $dispatch,
+    );
+}
+is_deeply(
+    [ map { $_->{parsed}{args} } @{ $replacement_new_producer->{replacement_queue} || [] } ],
+    [ 'newer', 'new' ],
+    'a repeated pending C after queued D stays behind D in replacement arrival order',
+);
 if ($replacement_new_producer) {
     local $SIG{__WARN__} = sub { push @replacement_failure_warnings, @_ };
     for ( 1 .. 200 ) {
@@ -1731,6 +1771,34 @@ like( $cancelled_queue_client->{out}, qr/Subscription refused.*cancel/i,
     'cancellation explicitly refuses queued replacement requests' );
 ok( !exists $cancelled_queue_state->{producers}{ $cancelled_queue_producer->{identity} },
     'cancelled pending producer is released after its queued clients are refused' );
+
+my $immediate_cancel_state = { producers => {}, dying => [], clients => {} };
+my $immediate_cancel_client = {
+    fd => 917, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $immediate_cancel_identity = 'cmd:named:zero-skill.0?immediate-cancel';
+my $immediate_cancel_producer = {
+    kind => 'cmd', identity => $immediate_cancel_identity, hook_pending => 1,
+    last_empty_at => time() - 2, subscribers => {}, replacement_queue => [
+        {
+            parsed => $replacement_competing_parsed,
+            raw => 'ws:cmd:named:zero-skill.0?newer',
+            client => $immediate_cancel_client,
+        },
+    ],
+};
+$immediate_cancel_state->{clients}{917} = $immediate_cancel_client;
+$immediate_cancel_state->{producers}{$immediate_cancel_identity} = $immediate_cancel_producer;
+{
+    local *Developer::Dashboard::WebSocket::_table_snapshot = sub { return ( [], [], 0 ) };
+    local *Developer::Dashboard::WebSocket::_termination_term_step = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+    Developer::Dashboard::WebSocket::_reap_idle( { idle_seconds => 1 }, $immediate_cancel_state );
+}
+like( $immediate_cancel_client->{out}, qr/Subscription refused.*cancel/i,
+    'immediate hook TERM collection refuses queued replacement requests' );
+ok( !exists $immediate_cancel_state->{producers}{$immediate_cancel_identity},
+    'immediately collected cancelled hook producer is released after its queued clients are refused' );
 
 my $ordered_hook_log = File::Temp->new( UNLINK => 1, SUFFIX => '.wslog' );
 my $ordered_hook_log_path = $ordered_hook_log->filename;
@@ -2186,6 +2254,10 @@ separately. WebSocket coverage checks the command and its matching hook marker
 for both command C<0> and an ordinary control. Further WebSocket regressions pin
 same-identity queue ordering, producer-slot ownership, held unsubscribe cleanup,
 lossless filesystem-path bytes, and bounded private-file worker requests.
+Its route-level replacement case also proves a repeated pending request stays
+behind an intervening queued replacement. Oversized request refusal must remove
+the already-created output and result files, and immediate TERM collection must
+refuse every connected queued client before releasing the producer.
 
 Run this ticket-specific test from the repository root with:
 
@@ -2236,5 +2308,8 @@ replace them with substring checks that could pass when a different command
 or hook printed the marker. Preserve the public traversal refusal and WebSocket
 hook marker checks alongside the ordinary command controls. Keep request-file
 mode, size and cleanup checks aligned with the worker's launch and teardown.
+Keep routing assertions at the subscription entry point so duplicate pending
+requests cannot bypass intervening replacements, and retain the immediate
+cancellation case where TERM collects the worker in the first idle-reap pass.
 
 =cut

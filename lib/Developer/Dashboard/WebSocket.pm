@@ -3303,6 +3303,19 @@ sub _route_subscription {
         $identity = $standing->{identity};
     }
     my $producer = $state->{producers}{$identity};
+    if ( $producer
+        && $producer->{kind} eq 'cmd'
+        && $producer->{hook_pending}
+        && $producer->{replacement_for}
+        && ref $producer->{replacement_queue} eq 'ARRAY'
+        && @{ $producer->{replacement_queue} }
+        && ( $parsed->{form} // '' ) eq 'colon' )
+    {
+        push @{ $producer->{replacement_queue} },
+          { parsed => { %{$parsed} }, raw => $raw, client => $client,
+            ( defined $declaration_id ? ( declaration_id => $declaration_id ) : () ) };
+        return;
+    }
     if ( !$producer
         && $parsed->{kind} eq 'cmd'
         && ( $parsed->{form} // '' ) eq 'colon' )
@@ -4228,8 +4241,10 @@ sub _new_command_producer {
         _close_producer_files($producer);
         return ( undef, "Subscription refused: command '$parsed->{command}' hook request could not be encoded: $payload_error" );
     }
-    return ( undef, "Subscription refused: command '$parsed->{command}' hook request exceeds the size limit" )
-      if length($payload) > 8 * 1024 * 1024;
+    if ( length($payload) > 8 * 1024 * 1024 ) {
+        _close_producer_files($producer);
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook request exceeds the size limit" );
+    }
     my $hook_request_tmp = eval { File::Temp->new( UNLINK => 0, SUFFIX => '.hook.request.json' ) };
     if ( !$hook_request_tmp ) {
         _close_producer_files($producer);
@@ -5702,6 +5717,7 @@ sub _reap_idle {
             _termination_term_step( $table, $rows, $producer );
             $producer->{terminating_at} = $now;
             if ( !$producer->{pid} && !$producer->{termination_targets} ) {
+                _refuse_cancelled_replacements( $state, $producer );
                 _close_producer_files($producer);
                 _forget_producer( $state, $producer );
             }

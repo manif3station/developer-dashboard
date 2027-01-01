@@ -23,7 +23,10 @@ confused with an absent or empty name.
   order, so only one replacement hook worker runs at a time. A failed
   replacement leaves the last running command and its subscribers intact. If
   cancellation stops a producer that owns queued replacements, each connected
-  queued client receives an explicit refusal before that producer is released.
+  queued client receives an explicit refusal before that producer is released,
+  including when TERM collects the worker immediately. A repeat of a pending
+  replacement joins it directly only when no later replacement is queued;
+  otherwise it stays at its arrival position.
   Queue replay only starts for the same client record while it remains
   registered and is not draining. Only adjacent live requests for the same
   identity coalesce, so intervening replacements retain their position.
@@ -39,6 +42,8 @@ confused with an absent or empty name.
   boundary. The request is limited to 8 MiB, stored in a private temp file
   rather than passed as one process argument, and read in bounded chunks. It
   uses mode 0600 on POSIX. The worker and producer cleanup paths remove it.
+  Oversized requests are refused after removing their temporary output and
+  result files.
   Invalid WebSocket frame text remains rejected by the frame decoder.
 - Unsubscribing a queued replacement also removes that client's held standing
   command subscription; when no subscribers remain, the standing producer's
