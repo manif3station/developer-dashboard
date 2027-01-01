@@ -541,7 +541,8 @@ SKIP: {
     my $fixture = tempdir( CLEANUP => 1 );
     my $configs = File::Spec->catdir( $fixture, 'configs' );
     make_path($configs);
-    my $paths = Developer::Dashboard::PathRegistry->new(home => $fixture);
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home => $fixture, cwd => $fixture );
     my $files = Developer::Dashboard::FileRegistry->new(paths => $paths);
     my $state_root = $paths->state_root;
     my $census_runtime = bless { files => $files, paths => $paths },
