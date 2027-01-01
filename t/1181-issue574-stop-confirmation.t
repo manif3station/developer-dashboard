@@ -693,6 +693,7 @@ SERVICE_FIXTURE
         my ( $generation, $service_pid, $helper_pid ) = @_;
         local $ENV{HOME} = $fixture;
         local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $configs;
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $state_root;
         my $out = File::Spec->catfile( $fixture, "$generation.stop.out" );
         my $err = File::Spec->catfile( $fixture, "$generation.stop.err" );
         my $stopper = Developer::Dashboard::GoRoutine::spawn(
@@ -725,6 +726,14 @@ SERVICE_FIXTURE
             close $out_fh;
         }
         my $result = eval { decode_json($json) };
+        my $web_status = ref($result) eq 'HASH' && ref($result->{web}) eq 'HASH'
+          ? $result->{web}{status} : undef;
+        if ( !defined $web_status || $web_status ne 'stopped' ) {
+            my $current_state = $census_runtime->web_state;
+            diag "Issue 574 d2 stop result: $json";
+            diag "Issue 574 fixture web state: "
+              . ( ref($current_state) eq 'HASH' ? encode_json($current_state) : 'unavailable' );
+        }
         if ( open my $err_fh, '<', $err ) {
             local $/;
             my $error = <$err_fh> // '';
