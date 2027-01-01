@@ -55,6 +55,7 @@ use utf8;
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
+use JSON::PP ();
 use Test::More;
 use URI::Escape qw(uri_escape);
 
