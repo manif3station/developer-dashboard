@@ -1425,13 +1425,12 @@ my $missing_route_server = Developer::Dashboard::Web::Server->new( app => $missi
         host => '127.0.0.1',
         port => 5997,
     );
-    my $windows_err = do {
-        local $@;
-        eval { $windows_server->serve_daemon($fake_daemon); 1 } ? '' : $@;
-    };
-    ok( $windows_err ne '', 'serve_daemon refuses a multi-worker count on Windows hosts' );
-    like( $windows_err, qr/worker/i, 'the Windows multi-worker refusal names the worker count' );
-    like( $windows_err, qr/windows/i, 'the Windows multi-worker refusal names the platform limit' );
+    ok( $windows_server->serve_daemon($fake_daemon), 'serve_daemon still runs on Windows hosts' );
+    is_deeply(
+        \@Local::FakeRunner::parse_options,
+        [ '--server', 'Standalone', '--host', '127.0.0.1', '--port', 5997, '--env', 'deployment', '--workers', '4' ],
+        'serve_daemon switches Windows hosts to the non-prefork Standalone Plack server and passes the configured worker count',
+    );
 }
 
 {

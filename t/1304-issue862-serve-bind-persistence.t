@@ -173,17 +173,35 @@ is( $init_rc, 0, 'premise: d2 init succeeds in the staged home' )
     ok( !_connectable( '127.0.0.1', $saved_port ), 'D1 premise: nothing listens on the saved port before serve workers' );
     ok( !_connectable( '127.0.0.1', 7890 ), 'D1 premise: nothing listens on the hardcoded 7890 before serve workers' );
 
-    my ( $out, $err, $rc ) = _run_cli( $home_cwd, 'serve', 'workers', '3' );
-    is( $rc, 0, 'D1: serve workers 3 exits 0' ) or diag "serve workers output: $out $err";
-    my $record = _wait_record( { workers => 3 }, 90 );
-    ok( $record && ( $record->{status} || '' ) eq 'running', 'D1 premise: the serve workers server reaches a running web record' )
-      or diag 'last web record: ' . json_encode( $record || {} );
-    is( $record->{workers}, 3, 'D1 control: the running record carries the requested worker count 3' );
-    is( $record->{host}, '127.0.0.1', 'D1: serve workers binds the saved host, not the hardcoded 0.0.0.0' );
-    is( $record->{port}, $saved_port, 'D1: serve workers binds the saved port, not the hardcoded 7890' );
-    ok( _connectable( '127.0.0.1', $saved_port ), 'D1: a listener answers on the saved host and port' );
-    ok( !_connectable( '127.0.0.1', 7890 ), 'D1: no listener is started on the hardcoded 7890' );
-    ok( _stop_and_wait_down($saved_port), 'D1 cleanup: d2 stop brings the serve workers server down' );
+    # Issue 862 narrowed contract (proof 1622 ruling): serve
+    # workers is an explicit count command - on Windows a count
+    # above 1 is refused promptly and by name, nothing started,
+    # nothing saved; everywhere else it starts the server on the
+    # saved settings.
+    if ( $^O eq 'MSWin32' ) {
+        my $started = time();
+        my ( $out, $err, $rc ) = _run_cli( $home_cwd, 'serve', 'workers', '3' );
+        my $elapsed = time() - $started;
+        ok( $rc != 0, 'D1: on Windows serve workers 3 is refused' ) or diag "serve workers output: $out $err";
+        like( "$out $err", qr/worker/i, 'D1: the Windows refusal names the worker count' );
+        like( "$out $err", qr/windows/i, 'D1: the Windows refusal names the platform limit' );
+        ok( $elapsed < 45, 'D1: the Windows refusal is prompt, not a restart-budget burn' );
+        is( _global_web()->{workers}, 2, 'D1: the refused count is not saved' );
+        ok( !_connectable( '127.0.0.1', $saved_port ), 'D1: no listener stands after the Windows refusal' );
+    }
+    else {
+        my ( $out, $err, $rc ) = _run_cli( $home_cwd, 'serve', 'workers', '3' );
+        is( $rc, 0, 'D1: serve workers 3 exits 0' ) or diag "serve workers output: $out $err";
+        my $record = _wait_record( { workers => 3 }, 90 );
+        ok( $record && ( $record->{status} || '' ) eq 'running', 'D1 premise: the serve workers server reaches a running web record' )
+          or diag 'last web record: ' . json_encode( $record || {} );
+        is( $record->{workers}, 3, 'D1 control: the running record carries the requested worker count 3' );
+        is( $record->{host}, '127.0.0.1', 'D1: serve workers binds the saved host, not the hardcoded 0.0.0.0' );
+        is( $record->{port}, $saved_port, 'D1: serve workers binds the saved port, not the hardcoded 7890' );
+        ok( _connectable( '127.0.0.1', $saved_port ), 'D1: a listener answers on the saved host and port' );
+        ok( !_connectable( '127.0.0.1', 7890 ), 'D1: no listener is started on the hardcoded 7890' );
+        ok( _stop_and_wait_down($saved_port), 'D1 cleanup: d2 stop brings the serve workers server down' );
+    }
 }
 
 # ---------------------------------------------------------------- D1b
@@ -194,15 +212,24 @@ is( $init_rc, 0, 'premise: d2 init succeeds in the staged home' )
     is( _global_web()->{ssl}, 1, 'D1-SSL premise: saved ssl is seeded on in the global config' );
     ok( !_connectable( '127.0.0.1', $saved_port ), 'D1-SSL premise: nothing listens on the saved port before serve workers' );
 
-    my ( $out, $err, $rc ) = _run_cli( $home_cwd, 'serve', 'workers', '2' );
-    is( $rc, 0, 'D1-SSL: serve workers 2 exits 0' ) or diag "serve workers output: $out $err";
-    my $record = _wait_record( { workers => 2 }, 90 );
-    ok( $record && ( $record->{status} || '' ) eq 'running', 'D1-SSL premise: the serve workers server reaches a running web record' )
-      or diag 'last web record: ' . json_encode( $record || {} );
-    is( $record->{ssl}, 1, 'D1-SSL: serve workers starts the server with the saved SSL setting on' );
-    is( $record->{host}, '127.0.0.1', 'D1-SSL: serve workers binds the saved host when SSL is saved on' );
-    is( $record->{port}, $saved_port, 'D1-SSL: serve workers binds the saved port when SSL is saved on' );
-    ok( _stop_and_wait_down($saved_port), 'D1-SSL cleanup: d2 stop brings the serve workers server down' );
+    if ( $^O eq 'MSWin32' ) {
+        my ( $out, $err, $rc ) = _run_cli( $home_cwd, 'serve', 'workers', '4' );
+        ok( $rc != 0, 'D1-SSL: on Windows serve workers 4 is refused' ) or diag "serve workers output: $out $err";
+        like( "$out $err", qr/windows/i, 'D1-SSL: the Windows refusal names the platform limit' );
+        is( _global_web()->{workers}, 2, 'D1-SSL: the refused count is not saved' );
+        ok( !_connectable( '127.0.0.1', $saved_port ), 'D1-SSL: no listener stands after the Windows refusal' );
+    }
+    else {
+        my ( $out, $err, $rc ) = _run_cli( $home_cwd, 'serve', 'workers', '2' );
+        is( $rc, 0, 'D1-SSL: serve workers 2 exits 0' ) or diag "serve workers output: $out $err";
+        my $record = _wait_record( { workers => 2 }, 90 );
+        ok( $record && ( $record->{status} || '' ) eq 'running', 'D1-SSL premise: the serve workers server reaches a running web record' )
+          or diag 'last web record: ' . json_encode( $record || {} );
+        is( $record->{ssl}, 1, 'D1-SSL: serve workers starts the server with the saved SSL setting on' );
+        is( $record->{host}, '127.0.0.1', 'D1-SSL: serve workers binds the saved host when SSL is saved on' );
+        is( $record->{port}, $saved_port, 'D1-SSL: serve workers binds the saved port when SSL is saved on' );
+        ok( _stop_and_wait_down($saved_port), 'D1-SSL cleanup: d2 stop brings the serve workers server down' );
+    }
 }
 
 # ---------------------------------------------------------------- D2
@@ -213,13 +240,24 @@ is( $init_rc, 0, 'premise: d2 init succeeds in the staged home' )
     _seed_global_web( host => '127.0.0.1', port => $saved_port, workers => 2, ssl => 0 );
     is( _global_web()->{workers}, 2, 'D2 premise: saved workers seeded as 2' );
 
+    # The --workers 4 flag is an explicit count: on Windows the
+    # serve is refused by name (narrowed contract); off Windows
+    # it starts and the flags steer the session. The not-saved-
+    # back assertions below hold on both legs.
     my ( $out, $err, $rc ) = _run_cli( $home_cwd, 'serve', '--host', '127.0.0.2', '--port', $oneoff_port, '--workers', '4' );
-    is( $rc, 0, 'D2: one-off serve exits 0' ) or diag "serve output: $out $err";
-    my $record = _wait_record( { host => '127.0.0.2', port => $oneoff_port, workers => 4 }, 90 );
-    ok( $record && ( $record->{port} || 0 ) == $oneoff_port && ( $record->{host} || '' ) eq '127.0.0.2',
-        'D2 premise: the one-off flags did take effect for this serve session' )
-      or diag 'last web record: ' . json_encode( $record || {} );
-    ok( _stop_and_wait_down($oneoff_port), 'D2 cleanup: d2 stop brings the one-off serve down' );
+    if ( $^O eq 'MSWin32' ) {
+        ok( $rc != 0, 'D2: on Windows a one-off serve with --workers 4 is refused' ) or diag "serve output: $out $err";
+        like( "$out $err", qr/windows/i, 'D2: the Windows refusal names the platform limit' );
+        ok( !_connectable( '127.0.0.2', $oneoff_port ), 'D2: no listener stands after the Windows refusal' );
+    }
+    else {
+        is( $rc, 0, 'D2: one-off serve exits 0' ) or diag "serve output: $out $err";
+        my $record = _wait_record( { host => '127.0.0.2', port => $oneoff_port, workers => 4 }, 90 );
+        ok( $record && ( $record->{port} || 0 ) == $oneoff_port && ( $record->{host} || '' ) eq '127.0.0.2',
+            'D2 premise: the one-off flags did take effect for this serve session' )
+          or diag 'last web record: ' . json_encode( $record || {} );
+        ok( _stop_and_wait_down($oneoff_port), 'D2 cleanup: d2 stop brings the one-off serve down' );
+    }
 
     my $saved = _global_web();
     is( $saved->{host}, '127.0.0.1', 'D2: the one-off --host is not saved back to the global settings' );
@@ -243,6 +281,8 @@ is( $init_rc, 0, 'premise: d2 init succeeds in the staged home' )
     ok( $record && ( $record->{port} || 0 ) == $oneoff_port && ( $record->{ssl} || 0 ) == 1,
         'D2b premise: the one-off --ssl flag did take effect for this serve session' )
       or diag 'last web record: ' . json_encode( $record || {} );
+    is( $record->{workers}, $^O eq 'MSWin32' ? 1 : 2,
+        'D2b: the running record reports the effective worker count for this platform' );
     ok( _stop_and_wait_down($oneoff_port), 'D2b cleanup: d2 stop brings the one-off serve down' );
 
     my $saved = _global_web();
@@ -271,6 +311,8 @@ is( $init_rc, 0, 'premise: d2 init succeeds in the staged home' )
     ok( $record && ( $record->{port} || 0 ) == $project_port && ( $record->{ssl} || 0 ) == 1,
         'D3 premise: the project layer did steer this serve session (project port bound, project SSL on)' )
       or diag 'last web record: ' . json_encode( $record || {} );
+    is( $record->{workers}, $^O eq 'MSWin32' ? 1 : 5,
+        'D3: the running record reports the effective worker count for this platform' );
     ok( _stop_and_wait_down($project_port), 'D3 cleanup: d2 stop brings the project serve down' );
 
     my $saved = _global_web();
@@ -283,17 +325,15 @@ is( $init_rc, 0, 'premise: d2 init succeeds in the staged home' )
 }
 
 # ---------------------------------------------------------------- D4
-# On Windows the configured workers must take real effect or be
-# refused loudly. The Windows runner is Plack's Standalone server,
-# which accepts a --workers option and silently ignores it (probed
-# against the installed Plack in the hostile read of Daniel's first
-# implementation head): passing the option alone would move the
-# silence one seat downstream. The contract, strengthened on the
-# Gitar finding upheld by Ryan: with the platform stubbed to
-# Windows, a worker count above 1 dies in _build_runner with a
-# message naming the count and the platform limit, before any
-# listener stands; a count of 1 is honourable on Standalone and
-# reaches the runner; off Windows the count reaches the runner.
+# The configured worker count must reach the server runner on
+# Windows too (the December defect: '--workers' pushed only when
+# !is_windows()). What the count may claim is governed by the
+# narrowed contract of the proof 1622 ruling, judged at the CLI
+# blocks above where explicitness exists: an explicit count in
+# the command above 1 is refused on Windows; a saved or project
+# count lets the serve proceed and the web record reports the
+# effective count for the platform. At this seat the runner
+# options simply carry the count on every platform.
 {
     package Issue862FakeDaemon;
     sub new { my ( $class, %args ) = @_; return bless \%args, $class }
@@ -332,10 +372,8 @@ sub _d4_options {
         ssl     => 0,
     );
     my ( $opt3, $err3 ) = _d4_options( $server3, $daemon, 1 );
-    ok( $err3 ne '', 'D4: on Windows a worker count above 1 is refused, not silently served' );
-    like( $err3, qr/worker/i, 'D4: the Windows refusal names the worker count' );
-    like( $err3, qr/3/, 'D4: the Windows refusal names the refused count 3' );
-    like( $err3, qr/windows/i, 'D4: the Windows refusal names the platform limit' );
+    is( $err3, '', 'D4: building the Windows runner does not die' );
+    is( $opt3->{'--workers'}, 3, 'D4: on Windows the configured worker count is passed to the server runner' );
 
     my $server1 = Developer::Dashboard::Web::Server->new(
         app     => sub { return [ 200, [], [] ] },
@@ -345,11 +383,11 @@ sub _d4_options {
         ssl     => 0,
     );
     my ( $opt1, $err1 ) = _d4_options( $server1, $daemon, 1 );
-    is( $err1, '', 'D4 control: on Windows a single worker is not refused' );
+    is( $err1, '', 'D4 control: building the Windows runner for one worker does not die' );
     is( $opt1->{'--workers'}, 1, 'D4 control: on Windows the single worker count reaches the runner' );
 
     my ( $opt_off, $err_off ) = _d4_options( $server3, $daemon, 0 );
-    is( $err_off, '', 'D4 control: off Windows a worker count above 1 is not refused' );
+    is( $err_off, '', 'D4 control: off Windows the runner build does not die' );
     is( $opt_off->{'--workers'}, 3, 'D4 control: off Windows the configured worker count is passed to the server runner' );
 }
 
@@ -417,11 +455,12 @@ D3 block serves inside a staged project whose config carries a
 wildcard host and its own port, workers, SSL, editor and indicator
 values, proves the project layer steered the session, and requires
 none of the six values in the global store afterwards. The D4 block
-stubs the platform to Windows and requires a worker count above 1
-to be refused in the runner build with a message naming the count
-and the platform limit - the Windows Standalone runner accepts a
-workers option and silently ignores it, so passing the option
-alone would not fix anything - while a single worker reaches the
-runner, with the off-Windows capture as its control.
+captures the options the web server hands its runner with the
+platform stubbed to Windows and requires the configured worker
+count among them, with the off-Windows capture as its control;
+what a count may claim on Windows is pinned at the CLI blocks -
+an explicit count in the command is refused there, and a serve
+that proceeds reports the platform's effective count in its web
+record.
 
 =cut
