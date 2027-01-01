@@ -2438,6 +2438,55 @@ like( $teardown_warning, qr/Unable to release result channel files: synthetic pr
     'producer result cleanup failure remains visible as a teardown warning' );
 is( $teardown_producer->{in_queue}, '', 'producer input queue is cleared after result cleanup failure' );
 
+my $retry_release_count = 0;
+my @retry_warnings;
+my $retry_producer = {
+    kind => 'cmd',
+    command => 'synthetic-cleanup-retry',
+    identity => 'cleanup-pending',
+    pid => 12345,
+    file => undef,
+    offset => 0,
+    partial => '',
+    subscribers => {},
+    in_queue => '',
+    exit_seen_at => Time::HiRes::time() - 10,
+    result_channel_files => [ { path => 'retry-result', temp_path => 'retry-temp' } ],
+};
+my $retry_state = {
+    producers => { 'cleanup-pending' => $retry_producer },
+    dying => [],
+    dirty => 0,
+};
+{
+    local *Developer::Dashboard::Runtime::Result::release_channel_files = sub {
+        $retry_release_count++;
+        die "synthetic retryable result cleanup failure\n" if $retry_release_count == 1;
+        return 1;
+    };
+    local *Developer::Dashboard::WebSocket::process_exited = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_poll_tail = sub { return () };
+    local *Developer::Dashboard::WebSocket::_broadcast = sub { return };
+    local *Developer::Dashboard::WebSocket::_capture_command_status = sub { return { exit_code => 0 } };
+    local *Developer::Dashboard::WebSocket::_collect_ended_producer = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_detach_all = sub { return };
+    local $SIG{__WARN__} = sub { push @retry_warnings, join '', @_ };
+    Developer::Dashboard::WebSocket::_tick_command( { idle_seconds => 1 }, $retry_state, $retry_producer );
+    ok( !exists $retry_state->{producers}{'cleanup-pending'},
+        'ended producer with pending file cleanup leaves its active identity slot' );
+    is( scalar @{ $retry_state->{dying} }, 1,
+        'ended producer remains retained while file cleanup is pending' );
+    ok( @{ $retry_producer->{result_channel_files} },
+        'failed release keeps producer-owned file records for retry' );
+    Developer::Dashboard::WebSocket::_tick_command( { idle_seconds => 1 }, $retry_state, $retry_producer );
+}
+is( $retry_release_count, 2, 'producer tick retries failed result-file cleanup' );
+is( scalar @{ $retry_state->{dying} }, 0,
+    'producer is forgotten after retry releases its result files' );
+diag( 'Cleanup retry warnings: ' . join( ' | ', @retry_warnings ) )
+  if @retry_warnings != 1;
+is( scalar @retry_warnings, 1, 'failed cleanup is reported once before successful retry' );
+
 {
     local %ENV = %ENV;
     local $Developer::Dashboard::Runtime::Result::CHANNEL_USE_NAMED_PATH = 1;
@@ -2573,6 +2622,8 @@ preflight must not remove the first command's file-backed result, and producer
 teardown must remove it after the command no longer needs it.
 Keep the injected unlink failure case separate so cleanup errors stay visible
 while a later result-channel update remains usable. Keep the producer teardown
-failure case pinning its explicit warning and queue cleanup.
+failure case pinning its explicit warning and queue cleanup. Keep the
+finalization failure case proving the ended identity is free while the producer
+record remains retained until a later result-file cleanup retry succeeds.
 
 =cut

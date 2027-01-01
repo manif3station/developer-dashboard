@@ -989,8 +989,10 @@ without wedging later channel updates. A running command producer takes
 ownership of its file-backed RESULT and LAST_RESULT channels, keeping their
 descriptors and named files alive through another command's preflight. Producer
 teardown closes and removes those files. A channel release failure remains
-visible as an explicit warning and does not prevent queued input cleanup.
-Invalid WebSocket text remains rejected by the frame decoder.
+visible as an explicit warning and does not prevent queued input cleanup. The
+ended producer leaves its active identity slot and stays retained until a later
+cleanup retry succeeds. Invalid WebSocket text remains rejected by the frame
+decoder.
 
 If you add C<--edit>, C<d2 which> skips the
 inspection output and re-enters C<d2 open-file> with the resolved

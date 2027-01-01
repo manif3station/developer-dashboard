@@ -52,7 +52,9 @@ confused with an absent or empty name.
   updates. A running command producer owns its file-backed RESULT and
   LAST_RESULT channels until teardown, so another command preflight cannot
   remove files the running command still needs. A channel release failure
-  remains visible as a warning and does not prevent queued input cleanup.
+  remains visible as a warning and does not prevent queued input cleanup. The
+  ended producer leaves its active identity slot and stays retained until a
+  later cleanup retry succeeds.
   Invalid WebSocket frame text remains rejected by the frame decoder.
 - Unsubscribing a queued replacement removes only that queued request. Any
   standing command subscription the client already holds remains attached and

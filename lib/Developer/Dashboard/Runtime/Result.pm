@@ -505,14 +505,14 @@ Developer::Dashboard::Runtime::Result - helper accessors for dashboard hook RESU
 
   my $all    = Developer::Dashboard::Runtime::Result::current();
   my $mode   = Developer::Dashboard::Runtime::Result::set_current($all);
-  my $files  = Developer::Dashboard::Runtime::Result::take_channel_files();
-  Developer::Dashboard::Runtime::Result::release_channel_files($files);
   my $stdout = Developer::Dashboard::Runtime::Result::stdout('00-first.pl');
   my $prev   = Developer::Dashboard::Runtime::Result::last_result();
   my $stop   = Developer::Dashboard::Runtime::Result::stop_requested($prev);
   my $last   = Developer::Dashboard::Runtime::Result::last_entry();
   Developer::Dashboard::Runtime::Result::clear_current();
   Developer::Dashboard::Runtime::Result::clear_last_result();
+  my $files  = Developer::Dashboard::Runtime::Result::take_channel_files();
+  Developer::Dashboard::Runtime::Result::release_channel_files($files);
 
 =head1 DESCRIPTION
 

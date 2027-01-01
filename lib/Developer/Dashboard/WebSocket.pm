@@ -5179,11 +5179,21 @@ sub _capture_command_status {
 # window. A producer whose output stays quiet completes after a
 # short confirmation window: drained once more, its subscribers
 # told the stream ended and detached, and the identity freed.
+# Failed producer-file cleanup is retried on a later tick after the ended
+# record leaves the active identity slot.
 # Input: configuration, serving state, producer record.
 # Output: nothing.
 my $EXIT_CONFIRM_SECONDS = 2;
 sub _tick_command {
     my ( $cfg, $state, $producer ) = @_;
+    if ( $producer->{files_cleanup_pending} ) {
+        if ( _close_producer_files($producer) ) {
+            delete $producer->{files_cleanup_pending};
+            _forget_producer( $state, $producer );
+            $state->{dirty} = 1;
+        }
+        return;
+    }
     return if $producer->{hook_cancelled} && $producer->{terminating_at};
     if ( $producer->{hook_pending} ) {
         my $outcome;
@@ -5343,7 +5353,11 @@ sub _tick_command {
     _collect_ended_producer($producer);
     $producer->{pid} = undef;
     _detach_all( $state, $producer );
-    _close_producer_files($producer);
+    if ( !_close_producer_files($producer) ) {
+        _displace_terminating( $state, $producer );
+        $producer->{files_cleanup_pending} = 1;
+        return;
+    }
     _forget_producer( $state, $producer );
     $state->{dirty} = 1;
     return;
@@ -6385,9 +6399,11 @@ sub _detach_all {
 # channel (the write and keeper handles and the FIFO itself, item 85).
 # Collector producers own no files (the log is the collector's).
 # Input: producer record.
-# Output: nothing.
+# Output: true when all owned files are released, false when producer-owned
+# result-file cleanup is still pending and has been reported.
 sub _close_producer_files {
     my ($producer) = @_;
+    my $result_files_released = 1;
     if ( $producer->{kind} eq 'cmd' && $producer->{file} ) {
         unlink $producer->{file};
         $producer->{file} = undef;
@@ -6428,10 +6444,15 @@ sub _close_producer_files {
             my $error = $@ || 'unknown cleanup error';
             $error =~ s/\s+\z//;
             warn "Unable to release result channel files: $error\n";
+            $result_files_released = 0;
+        }
+        else {
+            delete $producer->{files_cleanup_pending};
         }
     }
     $producer->{in_queue} = '';
-    return;
+    $producer->{files_cleanup_pending} = 1 if !$result_files_released;
+    return $result_files_released ? 1 : 0;
 }
 
 # _publish_registry($cfg, $state)

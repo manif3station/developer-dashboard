@@ -34,8 +34,9 @@ Unreleased
     errors without wedging later updates. A running command producer owns its
     file-backed RESULT and LAST_RESULT channels until teardown, so another
     command preflight cannot remove files the running command still needs.
-    Producer teardown reports a channel release failure as an explicit warning
-    and still clears queued input.
+    Producer teardown reports a channel release failure as an explicit warning,
+    clears queued input, leaves the ended producer out of the active identity
+    slot, and retries owned file cleanup on a later tick before forgetting it.
     Command-zero coverage verifies
     that a terminating exact-identity run queues behind its active replacement,
     both path encodings, request-file transport, inherited runtime isolation
