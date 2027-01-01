@@ -1148,6 +1148,7 @@ sub _replace_id_run {
     _warn_table_absent() if $absent;
     _termination_term_step( $table, $rows, $old );
     $old->{terminating_at} = time();
+    $old->{hook_cancelled} = 1 if $old->{hook_pending};
     if ( !$old->{pid} && !$old->{escape_warned}
         && !keys %{ $old->{termination_targets} || {} } )
     {
@@ -4203,7 +4204,15 @@ sub _new_command_producer {
     my $tmp  = File::Temp->new( UNLINK => 0, SUFFIX => '.wslog' );
     my $file = $tmp->filename;
     close $tmp or do { unlink $file; return ( undef, "Subscription refused: command '$parsed->{command}' output could not be prepared" ); };
-    my $hook_result_tmp = File::Temp->new( UNLINK => 0, SUFFIX => '.hook.json' );
+    my $hook_result_tmp = eval { File::Temp->new( UNLINK => 0, SUFFIX => '.hook.json' ) };
+    if ( !$hook_result_tmp ) {
+        my $allocation_error = $@ || 'unknown tempfile allocation failure';
+        if ( !unlink($file) && -e $file ) {
+            warn "Unable to remove command output tempfile after hook-result allocation failed: $!\n";
+        }
+        warn "Unable to prepare hook-result tempfile for '$parsed->{command}': $allocation_error";
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook result could not be prepared" );
+    }
     my $hook_result_file = $hook_result_tmp->filename;
     close $hook_result_tmp or do {
         unlink $file;
@@ -5214,7 +5223,8 @@ sub _tick_command {
         }
         return;
     }
-    return if $producer->{hook_cancelled} && $producer->{terminating_at};
+    return if $producer->{hook_cancelled} && $producer->{terminating_at}
+      && !$producer->{hook_pending};
     if ( $producer->{hook_pending} ) {
         my $outcome;
         if ( $producer->{hook_result_file} ) {

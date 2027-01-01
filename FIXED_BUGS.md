@@ -43,7 +43,11 @@
   termination and replacement now preserve that ownership until cleanup
   succeeds, and shutdown reports false cleanup results instead of publishing a
   clean stop. A failed result-handle close is reported once and is not retried
-  on the invalid handle while tempfile removal continues.
+  on the invalid handle while tempfile removal continues. If hook-result
+  tempfile allocation fails after the output tempfile was created, the
+  subscription receives an explicit refusal and the output tempfile is
+  removed. A replaced hook-pending producer is marked cancelled and drains its
+  completed hook result without starting its retired command.
 
 - Issue 595: Windows owner-only ACL requests encoded unflagged native path and
   account bytes as Latin-1, changing characters outside ASCII before

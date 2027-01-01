@@ -13,7 +13,9 @@ confused with an absent or empty name.
   starts the command only after hook completion, and passes the service
   environment through the worker process environment rather than its argument
   vector. Result-channel variables are reset for each command so stale inline
-  values cannot override a fresh file-backed result.
+  values cannot override a fresh file-backed result. If hook-result tempfile
+  allocation fails after the output tempfile was created, the subscription is
+  refused and the output tempfile is removed.
 - A pending subscription keeps its command identity while hooks run. When its
   last subscriber leaves and the idle period expires, the worker and its
   subprocesses are stopped and reaped before that identity can be reused.
@@ -57,7 +59,10 @@ confused with an absent or empty name.
   later cleanup retry through idle termination and replacement; shutdown
   reports a cleanup failure and keeps its producer ownership state. A result
   handle whose close fails is not closed a second time, while remaining
-  tempfile cleanup can still be retried.
+  tempfile cleanup can still be retried. A replaced producer whose hooks are
+  still pending is marked cancelled. Its completed worker result is drained
+  and its files are cleaned up without starting the retired command; the
+  successful replacement starts normally.
   Invalid WebSocket frame text remains rejected by the frame decoder.
 - Unsubscribing a queued replacement removes only that queued request. Any
   standing command subscription the client already holds remains attached and

@@ -481,6 +481,36 @@ ok( !$oversized_request_producer && $oversized_request_error =~ /exceeds the siz
     'oversized hook requests are refused before worker spawn' );
 is( scalar @oversized_request_files, 0,
     'oversized hook request refusal removes its temporary output and result files' );
+my ( $allocation_failure_producer, $allocation_failure_error, $allocation_failure_output_path, $allocation_failure_count );
+{
+    local $ENV{TMPDIR} = $state;
+    my $real_tempfile_new = \&File::Temp::new;
+    local *File::Temp::new = sub {
+        $allocation_failure_count++;
+        die "synthetic hook result tempfile allocation failure\n"
+          if $allocation_failure_count == 2;
+        my $tempfile = $real_tempfile_new->(@_);
+        $allocation_failure_output_path = $tempfile->filename;
+        return $tempfile;
+    };
+    my $allocation_failure_exception = '';
+    eval {
+        ( $allocation_failure_producer, $allocation_failure_error ) =
+          Developer::Dashboard::WebSocket::_new_command_producer(
+            { paths => $payload_paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+            $parsed_zero,
+            $payload_dispatch,
+          );
+        1;
+    } or $allocation_failure_exception = $@;
+    $allocation_failure_error ||= $allocation_failure_exception;
+}
+ok( !$allocation_failure_producer,
+    'hook-result tempfile allocation failure refuses the command before worker startup' );
+like( $allocation_failure_error // '', qr/hook result could not be prepared/,
+    'hook-result tempfile allocation failure returns an explicit subscription refusal' );
+ok( $allocation_failure_output_path && !-e $allocation_failure_output_path,
+    'hook-result tempfile allocation failure removes the already-created output logfile' );
 my ( $unicode_producer, $unicode_producer_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
     { paths => $payload_paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
     $parsed_zero,
@@ -845,6 +875,73 @@ ok( !keys %{ $pending_identity_state->{producers} },
     'the cancelled pending producer is removed after its hook result is drained' );
 ok( !defined $pending_identity_producer->{pid},
     'a cancelled pending hook result never starts its command' );
+
+my $retired_hook_result_file = File::Spec->catfile( $state, 'retired-hook-result.json' );
+open my $retired_hook_result_fh, '>:raw', $retired_hook_result_file
+  or die "Unable to create retired hook result fixture: $!";
+print {$retired_hook_result_fh} encode_json(
+    { ok => 1, hook_result => { hooks => {}, result_state => {} } } );
+close $retired_hook_result_fh or die "Unable to close retired hook result fixture: $!";
+my $replacement_hook_result_file = File::Spec->catfile( $state, 'replacement-hook-result.json' );
+open my $replacement_hook_result_fh, '>:raw', $replacement_hook_result_file
+  or die "Unable to create replacement hook result fixture: $!";
+print {$replacement_hook_result_fh} encode_json(
+    { ok => 1, hook_result => { hooks => {}, result_state => {} } } );
+close $replacement_hook_result_fh or die "Unable to close replacement hook result fixture: $!";
+my $retired_identity = $parsed_zero->{identity};
+my $retired_old_producer = {
+    kind => 'cmd', command => 'zero-skill.0?old', identity => $retired_identity,
+    hook_pending => 1, hook_result_file => $retired_hook_result_file,
+    file => File::Spec->catfile( $state, 'retired-command.wslog' ),
+    subscribers => {}, pending_attempts => {}, pid => 12345,
+    replacement_queue => [], offset => 0, partial => '', in_queue => '',
+};
+open my $retired_output_fh, '>', $retired_old_producer->{file}
+  or die "Unable to create retired command output fixture: $!";
+print {$retired_output_fh} "retired output\n";
+close $retired_output_fh or die "Unable to close retired command output fixture: $!";
+my $retired_new_producer = {
+    kind => 'cmd', command => 'zero-skill.0?replacement', identity => $retired_identity,
+    hook_pending => 1, hook_result_file => $replacement_hook_result_file,
+    file => File::Spec->catfile( $state, 'replacement-command.wslog' ),
+    subscribers => {}, pending_attempts => {}, replacement_for => $retired_old_producer,
+    replacement_queue => [], offset => 0, partial => '', in_queue => '',
+};
+my $retired_run_state = {
+    producers => { $retired_identity => $retired_old_producer }, dying => [], clients => {},
+};
+my @retired_run_starts;
+{
+    local *Developer::Dashboard::WebSocket::_termination_term_step = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_table_snapshot = sub { return ( [], {}, 0 ) };
+    local *Developer::Dashboard::WebSocket::process_exited = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_capture_command_status = sub { return { exit_code => 0 } };
+    local *Developer::Dashboard::WebSocket::_start_command_after_hooks = sub {
+        my ( $cfg, $producer ) = @_;
+        push @retired_run_starts, $producer->{command};
+        return ( 1, undef );
+    };
+    local *Developer::Dashboard::WebSocket::_close_producer_files = sub {
+        my ($producer) = @_;
+        unlink $producer->{file} if $producer->{file} && -e $producer->{file};
+        return 1;
+    };
+    Developer::Dashboard::WebSocket::_tick_command(
+        { idle_seconds => 1 }, $retired_run_state, $retired_new_producer );
+    Developer::Dashboard::WebSocket::_tick_command(
+        { idle_seconds => 1 }, $retired_run_state, $retired_old_producer );
+    Developer::Dashboard::WebSocket::_reap_idle( { idle_seconds => 1 }, $retired_run_state );
+}
+is_deeply( \@retired_run_starts, ['zero-skill.0?replacement'],
+    'a completed replacement starts while its retired hook-pending command never starts' );
+ok( $retired_old_producer->{hook_cancelled} && !$retired_old_producer->{hook_pending},
+    'a retired hook-pending run consumes its result only through the cancellation path' );
+ok( !-e $retired_hook_result_file,
+    'a retired completed hook result is removed during cancellation cleanup' );
+ok( !-e $retired_old_producer->{file},
+    'a retired command output file is released during cancellation cleanup' );
+ok( !exists $retired_run_state->{producers}{$retired_identity},
+    'the retired producer record is released after cancellation and termination settle' );
 
 my $cancel_hook_pid_file = File::Spec->catfile( $state, 'cancel-hook-child.pid' );
 my $cancel_hook_body = q{$SIG{TERM} = 'IGNORE';
@@ -2706,7 +2803,9 @@ lossless filesystem-path bytes, and bounded private-file worker requests.
 Its route-level replacement case also proves a repeated pending request stays
 behind an intervening queued replacement. Oversized request refusal must remove
 the already-created output and result files, and immediate TERM collection must
-refuse every connected queued client before releasing the producer.
+refuse every connected queued client before releasing the producer. Hook-result
+tempfile allocation failure must refuse the request and remove the output file;
+a completed hook result for a retired producer must not start its command.
 
 Run this ticket-specific test from the repository root with:
 

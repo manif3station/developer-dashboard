@@ -894,8 +894,11 @@ ended producer leaves its active identity slot and stays retained for a later
 cleanup retry through idle termination and replacement; shutdown reports a
 cleanup failure and keeps its producer ownership state. A result handle whose
 close fails is not closed a second time, while remaining tempfile cleanup can
-still be retried. Invalid WebSocket text remains rejected by the frame
-decoder.
+still be retried. If hook-result tempfile allocation fails after the output
+tempfile was created, the subscription receives an explicit refusal and the
+output tempfile is removed. A replacement marks a pending-hook producer
+cancelled; when its completed hook result is drained, the retired command
+cannot start. Invalid WebSocket text remains rejected by the frame decoder.
 
 If you add `--edit`, `d2 which` skips the
 inspection output and re-enters `d2 open-file` with the resolved
