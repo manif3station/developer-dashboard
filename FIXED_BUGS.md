@@ -13,7 +13,8 @@
   replacements are queued in arrival order, preserve the last running command
   on failure, and transfer subscribers only after the new command starts
   successfully. A repeat of a pending replacement remains behind intervening
-  queued replacements. Connected requests left in a cancelled replacement
+  queued replacements, including when its exact-identity run is terminating.
+  Connected requests left in a cancelled replacement
   queue receive an explicit refusal before the producer is released, including
   when TERM collects the worker immediately. Oversized worker request refusals
   clean up their temporary output and result files. Queue replay
@@ -29,7 +30,9 @@
   hexadecimal envelope and are reconstructed exactly. Invalid WebSocket text
   remains rejected by the frame decoder. The request is limited to 8 MiB, uses
   a private temp file with mode 0600 on POSIX and bounded worker reads, and is
-  removed by worker-result and producer cleanup.
+  removed by worker-result and producer cleanup. File-backed hook result
+  channels retain their owned tempfile path separately from the child-readable
+  descriptor path and unlink it after the channel handle closes.
 
 - Issue 595: Windows owner-only ACL requests encoded unflagged native path and
   account bytes as Latin-1, changing characters outside ASCII before

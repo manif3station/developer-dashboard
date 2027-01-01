@@ -1767,6 +1767,98 @@ is_deeply(
     'queued C,D,C keeps the later C behind intervening D in arrival order',
 );
 
+my ( $standing_repeat_parsed, $standing_repeat_error ) =
+  Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd:named:zero-skill.0?red');
+my ( $pending_middle_parsed, $pending_middle_error ) =
+  Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd:named:zero-skill.0?blue');
+my ( $queued_after_parsed, $queued_after_error ) =
+  Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd:named:zero-skill.0?green');
+die "Unable to parse standing-repeat fixture: $standing_repeat_error $pending_middle_error $queued_after_error"
+  if !$standing_repeat_parsed || !$pending_middle_parsed || !$queued_after_parsed;
+my $standing_repeat_run = {
+    kind => 'cmd', form => 'colon', name => $standing_repeat_parsed->{name},
+    command => $standing_repeat_parsed->{command}, identity => $standing_repeat_parsed->{identity},
+    args => $standing_repeat_parsed->{args}, subscribers => {}, terminating_at => time(),
+};
+my $pending_middle_client = {
+    fd => 940, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $queued_middle_client = {
+    fd => 941, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $standing_repeat_client = {
+    fd => 942, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $pending_middle = {
+    kind => 'cmd', form => 'colon', name => $pending_middle_parsed->{name},
+    command => $pending_middle_parsed->{command}, identity => $pending_middle_parsed->{identity},
+    args => $pending_middle_parsed->{args}, hook_pending => 1,
+    replacement_for => $standing_repeat_run,
+    replacement_queue => [
+        { parsed => $queued_after_parsed, raw => 'ws:cmd:named:zero-skill.0?green',
+          client => $queued_middle_client },
+    ],
+    subscribers => {},
+};
+my $standing_repeat_state = {
+    producers => {
+        $standing_repeat_run->{identity} => $standing_repeat_run,
+        $pending_middle->{identity} => $pending_middle,
+    },
+    dying => [],
+    clients => {
+        $pending_middle_client->{fd} => $pending_middle_client,
+        $queued_middle_client->{fd} => $queued_middle_client,
+        $standing_repeat_client->{fd} => $standing_repeat_client,
+    },
+};
+{
+    local *Developer::Dashboard::WebSocket::_no_editor_now = sub { return 0 };
+    Developer::Dashboard::WebSocket::_route_subscription(
+        { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1 },
+        $standing_repeat_state, $standing_repeat_client,
+        'ws:cmd:named:zero-skill.0?red', undef, undef, $dispatch,
+    );
+}
+is_deeply(
+    [ map { $_->{parsed}{args} } @{ $pending_middle->{replacement_queue} } ],
+    [ 'green', 'red' ],
+    'a terminating standing A queues after an already queued C while B is pending',
+);
+ok( !$standing_repeat_client->{subs}{ $standing_repeat_run->{identity} }
+      && !$standing_repeat_run->{subscribers}{ $standing_repeat_client->{fd} },
+    'a terminating standing A does not bypass the pending replacement queue',
+);
+
+my $direct_pending_client = {
+    fd => 943, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $direct_pending_producer = {
+    kind => 'cmd', form => 'colon', name => $pending_middle_parsed->{name},
+    command => $pending_middle_parsed->{command}, identity => $pending_middle_parsed->{identity},
+    args => $pending_middle_parsed->{args}, hook_pending => 1,
+    replacement_for => $standing_repeat_run, replacement_queue => [], subscribers => {},
+};
+my $direct_pending_state = {
+    producers => { $direct_pending_producer->{identity} => $direct_pending_producer },
+    dying => [], clients => { $direct_pending_client->{fd} => $direct_pending_client },
+};
+{
+    local *Developer::Dashboard::WebSocket::_no_editor_now = sub { return 0 };
+    Developer::Dashboard::WebSocket::_route_subscription(
+        { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1 },
+        $direct_pending_state, $direct_pending_client,
+        'ws:cmd:named:zero-skill.0?blue', undef, undef, $dispatch,
+    );
+}
+ok( $direct_pending_producer->{subscribers}{ $direct_pending_client->{fd} }
+      && $direct_pending_client->{subs}{ $direct_pending_producer->{identity} },
+    'a repeat of the active pending producer attaches directly when its queue is empty',
+);
+is( scalar @{ $direct_pending_producer->{replacement_queue} }, 0,
+    'a direct pending-producer join does not create a queued replacement entry',
+);
+
 my $forget_identity = 'issue766-forget-identity';
 my $forget_old = { identity => $forget_identity };
 my $forget_replacement = { identity => $forget_identity };
@@ -1855,32 +1947,39 @@ is(
 );
 
 my $channel_spec = $dispatch->command_spec( 'zero-skill', '0' );
-my $large_hook_channel_overlay = Developer::Dashboard::WebSocket::_command_env_overlay(
-    {
-        paths => $paths,
-        command_environment => {
-            RESULT => 'stale-host-result', RESULT_FILE => 'stale-host-result-file',
-            LAST_RESULT => 'stale-host-last-result', LAST_RESULT_FILE => 'stale-host-last-result-file',
+my $large_hook_channel_overlay;
+{
+    local $Developer::Dashboard::Runtime::Result::CHANNEL_USE_NAMED_PATH = 1;
+    $large_hook_channel_overlay = Developer::Dashboard::WebSocket::_command_env_overlay(
+        {
+            paths => $paths,
+            command_environment => {
+                RESULT => 'stale-host-result', RESULT_FILE => 'stale-host-result-file',
+                LAST_RESULT => 'stale-host-last-result', LAST_RESULT_FILE => 'stale-host-last-result-file',
+            },
         },
-    },
-    $dispatch,
-    'zero-skill',
-    $channel_spec,
-    {
-        hooks => {},
-        result_state => { 'large-hook.pl' => { stdout => ( 'x' x 70000 ), stderr => '', exit_code => 0 } },
-    },
-);
+        $dispatch,
+        'zero-skill',
+        $channel_spec,
+        {
+            hooks => {},
+            result_state => { 'large-hook.pl' => { stdout => ( 'x' x 70000 ), stderr => '', exit_code => 0 } },
+        },
+    );
+}
 is( $large_hook_channel_overlay->{RESULT}, '',
     'file-backed hook results clear the inherited inline RESULT channel' );
 ok( $large_hook_channel_overlay->{RESULT_FILE}
         && -f $large_hook_channel_overlay->{RESULT_FILE},
     'file-backed hook results replace the inherited RESULT_FILE channel' );
+my $large_hook_channel_path = $large_hook_channel_overlay->{RESULT_FILE};
 is( $large_hook_channel_overlay->{LAST_RESULT}, '',
     'hook result overlays clear the inherited inline LAST_RESULT channel' );
 is( $large_hook_channel_overlay->{LAST_RESULT_FILE}, '',
     'hook result overlays clear the inherited LAST_RESULT_FILE channel' );
 Developer::Dashboard::Runtime::Result::clear_current();
+ok( !-e $large_hook_channel_path,
+    'clearing a file-backed hook result removes its producer-owned tempfile' );
 
 my $preflight_hook_calls = 0;
 {
@@ -2343,5 +2442,9 @@ mode, size and cleanup checks aligned with the worker's launch and teardown.
 Keep routing assertions at the subscription entry point so duplicate pending
 requests cannot bypass intervening replacements, and retain the immediate
 cancellation case where TERM collects the worker in the first idle-reap pass.
+Keep the direct pending-producer join separate from a terminating identity
+that must queue behind a different active replacement.
+Keep the file-backed result test in named-path mode so it proves channel clear
+unlinks the owned tempfile, not only that a descriptor alias stops resolving.
 
 =cut

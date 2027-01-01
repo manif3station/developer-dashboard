@@ -3319,12 +3319,12 @@ sub _route_subscription {
             ( defined $declaration_id ? ( declaration_id => $declaration_id ) : () ) };
         return;
     }
-    if ( !$producer
-        && $parsed->{kind} eq 'cmd'
+    if ( $parsed->{kind} eq 'cmd'
         && ( $parsed->{form} // '' ) eq 'colon' )
     {
         my ($pending_replacement) = grep {
             $_->{kind} eq 'cmd'
+              && ( !defined($producer) || $_ != $producer )
               && $_->{hook_pending}
               && $_->{replacement_for}
               && !$_->{terminating_at}

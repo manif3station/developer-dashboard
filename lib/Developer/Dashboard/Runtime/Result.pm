@@ -32,6 +32,7 @@ our $CHANNEL_USE_NAMED_PATH = $^O eq 'darwin' || $^O eq 'MSWin32';
 
 my %CHANNEL_FILE_HANDLE;
 my %CHANNEL_FILE_PATH;
+my %CHANNEL_FILE_TEMP_PATH;
 
 # current()
 # Decodes the current RESULT environment variable into a hash reference.
@@ -259,7 +260,7 @@ sub _max_inline_bytes {
 # Opens one inherited file descriptor that child hook/command exec() calls can
 # read through RESULT_FILE without inflating the process environment.
 # Input: none.
-# Output: filehandle and portable readable channel path string.
+# Output: filehandle, portable readable channel path string, and owned tempfile path.
 sub _open_channel_file {
     my ( $fh, $path ) = tempfile( 'dashboard-result-XXXXXX', TMPDIR => 1, UNLINK => 1 );
     binmode $fh, ':raw';
@@ -296,7 +297,7 @@ sub _open_channel_file {
     my $fd_path = $CHANNEL_USE_NAMED_PATH
       ? $path
       : ( -e "$DEV_FD_DIR/$fd" ? "$DEV_FD_DIR/$fd" : "/proc/self/fd/$fd" );
-    return ( $fh, $fd_path );
+    return ( $fh, $fd_path, $path );
 }
 
 # _channel_json($env_name, $file_env_name)
@@ -331,7 +332,7 @@ sub _set_channel {
         return 'inline';
     }
 
-    my ( $fh, $path ) = _open_channel_file();
+    my ( $fh, $path, $temp_path ) = _open_channel_file();
     print {$fh} $json or die "Unable to write $env_name file $path: $!";
     truncate( $fh, tell($fh) ) or die "Unable to truncate $env_name file $path: $!";
     seek( $fh, 0, SEEK_SET ) or die "Unable to rewind $env_name file $path: $!";
@@ -339,6 +340,7 @@ sub _set_channel {
     _clear_channel_file($file_env_name);
     $CHANNEL_FILE_HANDLE{$file_env_name} = $fh;
     $CHANNEL_FILE_PATH{$file_env_name}   = $path;
+    $CHANNEL_FILE_TEMP_PATH{$file_env_name} = $temp_path;
     delete $ENV{$env_name};
     $ENV{$file_env_name} = $path;
     return 'file';
@@ -357,7 +359,7 @@ sub _clear_channel {
 }
 
 # _clear_channel_file($file_env_name)
-# Releases one inherited file-backed payload handle.
+# Closes and unlinks one owned file-backed payload tempfile.
 # Input: file-backed env var name.
 # Output: none.
 sub _clear_channel_file {
@@ -365,8 +367,15 @@ sub _clear_channel_file {
     return if !$CHANNEL_FILE_HANDLE{$file_env_name};
     close $CHANNEL_FILE_HANDLE{$file_env_name}
       or die "Unable to close result file handle for $CHANNEL_FILE_PATH{$file_env_name}: $!";
+    my $temp_path = $CHANNEL_FILE_TEMP_PATH{$file_env_name}
+      || $CHANNEL_FILE_PATH{$file_env_name};
+    if ( defined $temp_path && -e $temp_path ) {
+        unlink $temp_path
+          or die "Unable to remove result tempfile $temp_path: $!";
+    }
     delete $CHANNEL_FILE_HANDLE{$file_env_name};
     delete $CHANNEL_FILE_PATH{$file_env_name};
+    delete $CHANNEL_FILE_TEMP_PATH{$file_env_name};
 }
 
 # _command_name()

@@ -26,7 +26,9 @@ confused with an absent or empty name.
   queued client receives an explicit refusal before that producer is released,
   including when TERM collects the worker immediately. A repeat of a pending
   replacement joins it directly only when no later replacement is queued;
-  otherwise it stays at its arrival position.
+  otherwise it stays at its arrival position. A terminating exact-identity run
+  also queues behind the active replacement instead of starting a competing
+  producer.
   Queue replay only starts for the same client record while it remains
   registered and is not draining. Only adjacent live requests for the same
   identity coalesce, so intervening replacements retain their position.
@@ -43,7 +45,9 @@ confused with an absent or empty name.
   rather than passed as one process argument, and read in bounded chunks. It
   uses mode 0600 on POSIX. The worker and producer cleanup paths remove it.
   Oversized requests are refused after removing their temporary output and
-  result files.
+  result files. File-backed hook result channels retain their owned tempfile
+  path separately from the child-readable descriptor path; clearing a channel
+  closes and unlinks that tempfile.
   Invalid WebSocket frame text remains rejected by the frame decoder.
 - Unsubscribing a queued replacement removes only that queued request. Any
   standing command subscription the client already holds remains attached and

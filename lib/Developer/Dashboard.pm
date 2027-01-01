@@ -957,7 +957,9 @@ subscription explicitly. Same-command replacements are queued in arrival
 order, so only one replacement hook worker runs at a time; subscribers move
 from the existing command only after the replacement has started successfully.
 A repeat of a pending replacement joins it directly only when no later
-replacement is queued; otherwise the repeat stays at its arrival position.
+replacement is queued; otherwise the repeat stays at its arrival position. A
+terminating exact-identity run also queues behind the active replacement
+instead of starting a competing producer.
 A failed replacement leaves the last running command and its subscribers
 intact. If cancellation stops a producer that owns queued replacements, each
 connected queued client receives an explicit refusal before that producer is
@@ -979,8 +981,10 @@ envelope, so the worker can reconstruct the exact filesystem bytes before hook
 lookup. The request is limited to 8 MiB and stored in a private temp file
 rather than passed as one process argument. It uses mode 0600 on POSIX; bounded
 worker reads and both cleanup paths remove it. Oversized requests are refused
-after removing their temporary output and result files. Invalid WebSocket text
-remains rejected by the frame decoder.
+after removing their temporary output and result files. File-backed hook result
+channels retain the owned tempfile path separately from the child-readable
+descriptor path; clearing a channel closes and unlinks that tempfile. Invalid
+WebSocket text remains rejected by the frame decoder.
 
 If you add C<--edit>, C<d2 which> skips the
 inspection output and re-enters C<d2 open-file> with the resolved

@@ -28,8 +28,11 @@ Unreleased
     hexadecimal envelope for non-UTF-8 filesystem bytes. The 8 MiB-limited
     request uses a private temp file with mode 0600 on POSIX, bounded worker
     reads, and worker and producer cleanup. Invalid WebSocket text remains
-    rejected. Command-zero coverage verifies both path encodings, request-file
-    transport, inherited runtime isolation and traversal refusal.
+    rejected. File-backed hook result channels retain their owned tempfile
+    path and unlink the file after closing it. Command-zero coverage verifies
+    that a terminating exact-identity run queues behind its active replacement,
+    both path encodings, request-file transport, inherited runtime isolation
+    and traversal refusal.
 
   - A failed Windows owner-only ACL update now permits runtime startup to
     continue only after a fresh ACL read verifies the path is already
