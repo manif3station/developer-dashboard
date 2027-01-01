@@ -20,9 +20,11 @@ BEGIN {
     );
 }
 
-if ( (!defined $ENV{HOME} || $ENV{HOME} eq '') && defined $ENV{USERPROFILE} && $ENV{USERPROFILE} ne '' ) {
-    $ENV{HOME} = $ENV{USERPROFILE};
-}
+# Resolve HOME, USERPROFILE, or HOMEDRIVE/HOMEPATH once before any hook,
+# result-key or runtime-layer code reads the environment directly.
+require Developer::Dashboard::PathRegistry;
+my $intake_home = Developer::Dashboard::PathRegistry::_resolved_home_from_env();
+$ENV{HOME} = $intake_home if defined $intake_home && $intake_home ne '';
 
 my $dashboard_lib = File::Spec->catdir( $Bin, '..', 'lib' );
 require Developer::Dashboard::PathIdentity;
@@ -449,6 +451,9 @@ sub _run_main_gate_hooks {
 sub _command_hook_roots {
     my ($cmd) = @_;
     return () if !defined $cmd || $cmd eq '';
+    require Developer::Dashboard::PathRegistry;
+    my @segments = Developer::Dashboard::PathRegistry::validated_path_segments($cmd);
+    return () if @segments != 1 || $segments[0] ne $cmd;
     my @roots;
     for my $root ( _cli_runtime_layers() ) {
         my $plain_root = File::Spec->catdir( $root, $cmd );
@@ -470,6 +475,9 @@ sub _command_hook_roots {
 sub _custom_command_path {
     my ($cmd) = @_;
     return '' if !defined $cmd || $cmd eq '';
+    require Developer::Dashboard::PathRegistry;
+    my @segments = Developer::Dashboard::PathRegistry::validated_path_segments($cmd);
+    return '' if @segments != 1 || $segments[0] ne $cmd;
     require Developer::Dashboard::Platform;
     for my $root ( _cli_runtime_roots() ) {
         my $path = File::Spec->catfile( $root, $cmd );

@@ -1155,6 +1155,7 @@ sub Call {
         substr( $_[2], 40, 4 ) = pack( 'V', $ENV{PIN628_LINKS} // 2 );
         return 1;
     }
+    return 1252 if $self->{fn} eq 'GetACP';
     return 0xFFFFFFFF if $mode eq 'callfail';
     if ( $mode eq 'longfail' ) {
         require Encode;

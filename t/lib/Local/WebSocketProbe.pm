@@ -5,10 +5,12 @@ use warnings;
 
 use File::Spec;
 use File::Temp qw(tempdir);
+use Capture::Tiny qw(capture);
 use IO::Select;
 use IO::Socket::INET;
 use MIME::Base64 qw(encode_base64);
 use FindBin qw($Bin);
+use Time::HiRes ();
 
 use Developer::Dashboard::Config;
 use Developer::Dashboard::PathRegistry;
@@ -115,24 +117,29 @@ sub free_port {
 }
 
 # ws_handshake($port, %opts)
-# Performs the RFC 6455 upgrade request against 127.0.0.1:$port.
+# Performs the RFC 6455 upgrade request against the selected host and port.
 # Options: key (the Sec-WebSocket-Key to send; a fixed one is generated
 # otherwise), cookie (a Cookie header value), host (connect host,
 # default 127.0.0.1), host_header (the Host header value to send;
 # defaults to the connect authority), origin (an Origin header value),
-# referer (a Referer header value).
-# Output: (socket, status line, headers hash reference, key used). The
+# referer (a Referer header value), and local_addr (an optional local source
+# address to bind before connecting).
+# Output: (socket, status line, headers hash reference, key used, response
+# bytes). The bytes contain a complete raw response head when its delimiter was
+# read, or the partial response bytes collected before a timeout or close. The
 # socket is undef when the connection itself fails.
 sub ws_handshake {
     my ( $port, %opts ) = @_;
     my $host = $opts{host} || '127.0.0.1';
-    my $sock = IO::Socket::INET->new(
+    my %socket_options = (
         PeerAddr => $host,
         PeerPort => $port,
         Proto    => 'tcp',
         Timeout  => 5,
     );
-    return ( undef, undef, {}, undef ) if !$sock;
+    $socket_options{LocalAddr} = $opts{local_addr} if defined $opts{local_addr};
+    my $sock = IO::Socket::INET->new(%socket_options);
+    return ( undef, undef, {}, undef, undef ) if !$sock;
     my $key = $opts{key} || encode_base64( join( '', map { chr( int( rand(256) ) ) } 1 .. 16 ), '' );
     my @lines = (
         'GET / HTTP/1.1',
@@ -148,8 +155,10 @@ sub ws_handshake {
     my $request = join( "\r\n", @lines ) . "\r\n\r\n";
     print {$sock} $request;
     my $raw = _read_until( $sock, "\r\n\r\n", 5 );
-    return ( $sock, undef, {}, $key ) if !defined $raw;
+    return ( $sock, undef, {}, $key, $raw )
+      if !defined $raw || index( $raw, "\r\n\r\n" ) < 0;
     my ( $head, undef ) = split /\r\n\r\n/, $raw, 2;
+    return ( $sock, undef, {}, $key, $raw ) if !defined $head || $head eq q{};
     my @head_lines = split /\r\n/, $head;
     my $status = shift @head_lines;
     my %headers;
@@ -157,7 +166,53 @@ sub ws_handshake {
         my ( $name, $value ) = split /:\s*/, $line, 2;
         $headers{ lc $name } = $value if defined $name && defined $value;
     }
-    return ( $sock, $status, \%headers, $key );
+    return ( $sock, $status, \%headers, $key, $head );
+}
+
+# _parse_listener_owner_output($stdout)
+# Parses PID output from the platform listener inspector. Blank lines are
+# ignored; every other line must contain one positive decimal PID.
+# Input: captured stdout text from lsof or Get-NetTCPConnection.
+# Output: numerically sorted unique listener PID array reference.
+sub _parse_listener_owner_output {
+    my ($stdout) = @_;
+    die "listener owner output is undefined\n" if !defined $stdout;
+    my %owners;
+    my $line_number = 0;
+    for my $line ( split /\n/, $stdout, -1 ) {
+        $line_number++;
+        $line =~ s/\r\z//;
+        next if $line =~ /\A[ \t]*\z/;
+        die "listener owner output contains invalid PID on line $line_number\n"
+          if $line !~ /\A[ \t]*([1-9][0-9]*)[ \t]*\z/;
+        $owners{$1} = 1;
+    }
+    return [ sort { $a <=> $b } keys %owners ];
+}
+
+# listener_owners($port)
+# Input: one positive TCP port selected by a ticket-owned fixture.
+# Output: sorted listener PID list, empty when the port has no listener.
+sub listener_owners {
+    my ($port) = @_;
+    die "listener_owners requires a positive decimal TCP port\n"
+      if !defined $port || $port !~ /\A[1-9][0-9]*\z/;
+    my ( $stdout, $stderr, $exit );
+    if ( $^O eq 'MSWin32' ) {
+        my $command = "try { Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop | ForEach-Object { \$_.OwningProcess } } catch { if (\$_.CategoryInfo.Category -eq 'ObjectNotFound' -and (\$_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound_*,Get-NetTCPConnection' -or \$_.FullyQualifiedErrorId -eq 'CmdletizationQuery_NotFound,Get-NetTCPConnection')) { exit 0 }; [Console]::Error.WriteLine(\$_); exit 1 }";
+        ( $stdout, $stderr, $exit ) = capture {
+            system( 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', $command );
+        };
+        die "cannot inspect listener port $port (exit $exit): $stderr\n" if $exit != 0;
+    }
+    else {
+        ( $stdout, $stderr, $exit ) = capture {
+            system( 'lsof', '-nP', '-t', "-iTCP:$port", '-sTCP:LISTEN' );
+        };
+        die "cannot inspect listener port $port (exit $exit): $stderr\n"
+          if $exit != 0 && ( $exit != 256 || length $stderr );
+    }
+    return _parse_listener_owner_output($stdout);
 }
 
 # _read_until($sock, $marker, $timeout)
@@ -303,28 +358,28 @@ sub ws_send_close {
 sub ws_recv_frame {
     my ( $sock, $timeout ) = @_;
     my $sel = IO::Select->new($sock);
-    my $end = time() + $timeout;
+    my $end = Time::HiRes::time() + $timeout;
     while (1) {
-        my $remain = $end - time();
+        my $remain = $end - Time::HiRes::time();
         return if $remain <= 0;
         return if !$sel->can_read($remain);
-        my $head = _read_exact( $sock, 2, $remain );
+        my $head = _read_exact_until( $sock, 2, $end );
         return if !defined $head;
         my ( $b1, $b2 ) = unpack( 'CC', $head );
         my $opcode = $b1 & 0x0F;
         my $len    = $b2 & 0x7F;
         if ( $len == 126 ) {
-            my $ext = _read_exact( $sock, 2, $remain );
+            my $ext = _read_exact_until( $sock, 2, $end );
             return if !defined $ext;
             $len = unpack( 'n', $ext );
         }
         elsif ( $len == 127 ) {
-            my $ext = _read_exact( $sock, 8, $remain );
+            my $ext = _read_exact_until( $sock, 8, $end );
             return if !defined $ext;
             my ( $hi, $lo ) = unpack( 'NN', $ext );
             $len = $lo;
         }
-        my $payload = $len ? _read_exact( $sock, $len, $remain ) : '';
+        my $payload = $len ? _read_exact_until( $sock, $len, $end ) : '';
         return if !defined $payload;
         if ( $opcode == 9 ) {    # ping: reply pong, keep waiting
             # Issue 549: a client frame must be masked, and a pong
@@ -332,7 +387,7 @@ sub ws_recv_frame {
             # here was a protocol error the strict server drops
             # the client for, so any collect long enough to meet
             # a liveness ping died on the fixture, not the product.
-            my $left = $end - time();
+            my $left = $end - Time::HiRes::time();
             return if $left <= 0;
             ws_send_frame( $sock, opcode => 10, payload => $payload, timeout => $left );
             next;
@@ -345,11 +400,19 @@ sub ws_recv_frame {
 # Reads exactly count bytes or returns undef.
 sub _read_exact {
     my ( $sock, $count, $timeout ) = @_;
+    return _read_exact_until( $sock, $count, Time::HiRes::time() + $timeout );
+}
+
+# _read_exact_until($sock, $count, $deadline)
+# Reads exactly count bytes before the shared absolute deadline.
+# Input: socket, byte count, and a Time::HiRes deadline.
+# Output: the bytes read, or undef when closed or late.
+sub _read_exact_until {
+    my ( $sock, $count, $end ) = @_;
     my $buffer = '';
     my $sel    = IO::Select->new($sock);
-    my $end    = time() + $timeout;
     while ( length($buffer) < $count ) {
-        my $remain = $end - time();
+        my $remain = $end - Time::HiRes::time();
         return undef if $remain <= 0;
         return undef if !$sel->can_read($remain);
         my $chunk = '';
@@ -390,8 +453,10 @@ The item 80 WebSocket pins (t/1043 to t/1047) all need the same two things: a
 fixture dashboard home built the product's own way, and a small RFC 6455
 client that can handshake, send masked text frames and read server frames
 under deadlines so no pin can hang. This module is those two things, kept in
-one place so the five files assert behaviour instead of re-implementing the
-wire protocol five times.
+one place so the files assert behaviour instead of re-implementing the wire
+protocol. Issue 595 lifecycle pins also use its bounded handshake client and
+listener-owner query to distinguish a stopped companion from an unrelated
+process that reuses an ephemeral port.
 
 =head1 WHY IT EXISTS
 
@@ -413,13 +478,16 @@ existing helpers those suites already use.
   local $ENV{HOME} = $home;
   my ($paths, $config) = Local::WebSocketProbe::paths_and_config($home);
   Local::WebSocketProbe::set_web_config($config, { websocket_port => 0 });
-  my ($sock, $status, $headers, $key) = Local::WebSocketProbe::ws_handshake($port);
+  my ($sock, $status, $headers, $key, $response_head) = Local::WebSocketProbe::ws_handshake(
+      $port, host => $server_ip, local_addr => $session_source_ip,
+  );
+  my $owners = Local::WebSocketProbe::listener_owners($port);
   Local::WebSocketProbe::ws_send_text($sock, 'ws:collector:demo');
   my @lines = Local::WebSocketProbe::ws_collect_text($sock, 3);
 
 =head1 WHAT USES IT
 
-The item 80 TDD pins: t/1043-websocket-handshake-frames.t,
+The WebSocket TDD pins: t/1043-websocket-handshake-frames.t,
 t/1044-websocket-config-security.t, t/1045-websocket-collector-stream.t,
 t/1046-websocket-command-sharing-idle.t and
 t/1047-websocket-following-webcontrol.t, and the Hugo scan loop pins
@@ -427,7 +495,19 @@ t/1048-websocket-handshake-trust.t, t/1049-websocket-resource-bounds.t
 and t/1050-websocket-frame-strictness.t, which use the raw frame and
 header shapes (ws_send_frame, ws_write_all, ws_socket_closed and the
 handshake header options) to exercise the parser's strictness, the
-resource bounds and the handshake trust checks.
+resource bounds and the handshake trust checks. Issue 595 lifecycle pins
+t/1242-issue595-websocket-launcher.t and
+t/1249-issue595-websocket-restart.t use C<listener_owners> to prove that the
+exact companion PID which owned a listener before shutdown no longer owns it
+after shutdown. The helper fails visibly if its operating-system inspection
+command fails. On Windows, only the provider's C<ObjectNotFound> category
+with one of two known C<Get-NetTCPConnection> no-match identifiers means the
+queried port has no listener; access and other provider errors remain
+failures. C<t/1252-issue595-public-session-revocation.t> uses the
+optional C<local_addr> handshake setting to bind its valid-session probe to the
+same source address recorded in the session. The handshake probe returns the
+response bytes as its fifth value: a complete raw response head after its
+delimiter arrives, or the partial bytes collected before timeout or close.
 
 =head1 EXAMPLES
 

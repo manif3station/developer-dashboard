@@ -9,7 +9,7 @@ use Capture::Tiny qw(capture);
 use Developer::Dashboard::PathIdentity qw(current_working_directory);
 use File::Spec;
 use File::Temp qw(tempfile);
-use POSIX qw(close setsid strftime);
+use POSIX qw(setsid strftime);
 use Template;
 use Time::HiRes qw(sleep time);
 
@@ -47,11 +47,18 @@ use Developer::Dashboard::ProcessSupervision qw(
     _close_inherited_fds
     _dashboard_core_helper_path
     _taskkill_command
+    _bounded_system
+    _stop_deadline_spent
+    _charged_sleep
+    _lock_file_until_stop_deadline
+    _refuse_unknown_stop_scan
+    _rethrow_unknown_stop_scan
 );
 
 our $SIGNAL_RUNNER;
 our $SIGNAL_LOOP_NAME;
 our $SIGNAL_LOOP_WORKERS;
+our %LOOP_PUBLICATION_LOCK_DEPTH;
 
 # Default Linux procfs root. A test may use a private directory to exercise
 # process enumeration on macOS and Windows without touching real processes.
@@ -499,6 +506,19 @@ sub _run_job {
 # Output: existing or newly spawned collector child-process PID integer.
 sub start_loop {
     my ( $self, $job ) = @_;
+    die 'Collector job must be a hash' if ref($job) ne 'HASH';
+    my $name = $job->{name} || die 'Collector job missing name';
+    return $self->_with_loop_publication_lock( $name, sub {
+        return $self->_start_loop_locked($job);
+    } );
+}
+
+# _start_loop_locked($job)
+# Starts or adopts one collector loop while its per-name publication lock is held.
+# Input: collector job hash reference.
+# Output: existing or newly spawned collector child-process PID integer.
+sub _start_loop_locked {
+    my ( $self, $job ) = @_;
     my $interval = $self->_effective_interval_seconds($job);
     my $configured_interval = defined $job->{interval} && $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $job->{interval} > 0 && $job->{interval} - $job->{interval} == 0 ? $job->{interval} + 0 : 30;
     my $name = $job->{name} || die 'Collector job missing name';
@@ -543,8 +563,8 @@ sub start_loop {
 
 # _adopt_existing_loop_if_running(%args)
 # Checks whether a collector loop is already running for this name and, if
-# so, adopts it - rewriting its recorded state (and repairing a missing
-# pidfile) rather than letting start_loop spawn a duplicate process. Runs before
+# so, adopts it - rewriting its recorded state (and repairing a missing or
+# stale pidfile) rather than letting start_loop spawn a duplicate process. Runs before
 # any child-process launch, so it carries none of start_loop's process-start timing risk.
 # Input: pidfile path, collector name, process title, effective interval,
 # and schedule mode.
@@ -561,11 +581,11 @@ sub _adopt_existing_loop_if_running {
     # cleanup, a /tmp sweep - every start launched another loop that nothing could
     # see, stop or count, and each one went on spawning work every interval.
     #
-    # So if the record is missing, ask the process table before spawning, then
-    # consult the parent's state record if process-title matching has not caught
-    # a newly started child process yet. An existing loop is adopted and its record
-    # rewritten, which is both the correct outcome and the repair of the missing
-    # file.
+    # So if the record is missing, empty, or names no proven managed loop, ask
+    # the process table before spawning, then consult the parent's state record
+    # if process-title matching has not caught a newly started child yet. An
+    # existing loop is adopted and its record rewritten, which also repairs a
+    # stale pidfile.
     my $existing = -f $pidfile ? do { my $recorded = slurp_file($pidfile); chomp $recorded; $recorded } : undef;
     if (!$existing) {
         $existing = $self->_find_running_loop($name);
@@ -588,6 +608,25 @@ sub _adopt_existing_loop_if_running {
         }
     }
 
+    # A positive pidfile value may be stale. Before removing either record,
+    # retry process-table and committed-state discovery so a proven successor
+    # can be adopted rather than duplicated.
+    if ( $existing
+        && !$self->_is_managed_loop( $existing, $name )
+        && !$self->_state_confirms_managed_loop( $name, $existing ) )
+    {
+        my $successor = $self->_find_running_loop($name);
+        if ( !$successor ) {
+            my $state = eval { $self->loop_state($name) };
+            my $state_pid = ref $state eq 'HASH' ? $state->{pid} : undef;
+            $successor = $state_pid
+              if defined $state_pid
+              && "$state_pid" =~ /\A[1-9][0-9]*\z/
+              && $self->_state_confirms_managed_loop( $name, $state_pid );
+        }
+        $existing = $successor if $successor;
+    }
+
     # Truthy rather than merely defined, and that is the guarantee the line above
     # already gives: an empty or zero pidfile leaves $existing false, and that case
     # is replaced by process-table and state discovery, each of which returns a
@@ -606,6 +645,16 @@ sub _adopt_existing_loop_if_running {
         # create a DUPLICATE loop when it races the fresh loop before that loop
         # has set its process title.
         if ( $self->_is_managed_loop( $pid, $name ) || $self->_state_confirms_managed_loop( $name, $pid ) ) {
+            my %identity = $self->_loop_identity_fields($pid);
+            my $token = $identity{startticks} // $identity{starttime};
+            if ( !defined $token || $token eq '' ) {
+                warn "Collector loop $pid for '$name' has no readable start token; no record will be published, proceeding without a record\n";
+                return $pid;
+            }
+            if ( !$self->_is_managed_loop( $pid, $name )
+                && !$self->_state_confirms_managed_loop( $name, $pid ) ) {
+                return undef;
+            }
             $self->_write_loop_state(
                 $name,
                 {
@@ -616,10 +665,11 @@ sub _adopt_existing_loop_if_running {
                     schedule     => $schedule_mode,
                     status       => 'running',
                     heartbeat_at => _now_iso8601( tz => "local" ),
+                    %identity,
                 }
             );
 
-            # Repair the missing record, AFTER the state and never before:
+            # Repair a missing or stale record, AFTER the state and never before:
             # running_loops keys on the pidfile and identifies the pid from the
             # recorded state, so a pidfile existing without one is exactly the
             # window DD-488 closed. Adopting a loop found in the process table and
@@ -627,22 +677,26 @@ sub _adopt_existing_loop_if_running {
             # collector invisible to stop and to status, which both key off that
             # file - one missing record causing two more symptoms.
             #
-            # CORE::close, not the plain close: this file imports POSIX::close,
-            # which shadows the built-in with the raw close(2) - it closes the
-            # descriptor WITHOUT flushing the stdio buffer, so the pid written
-            # above stayed buffered and the pidfile on disk was empty until
-            # this handle went out of scope (the same hazard left loop.json
-            # empty and killed t/07 test 577). The close stays unchecked, as
-            # before: a failed close must not kill start_loop outright.
-            if ( !-f $pidfile ) {
-                open my $fh, '>', $pidfile or die "Unable to write $pidfile: $!";
-                print {$fh} $pid;
-                CORE::close $fh;
-                $self->{paths}->secure_file_permissions($pidfile);
+            # Route this repair through FileRegistry so buffered write and
+            # close failures are reported and the prior pidfile remains intact.
+            my $pidfile_matches = -f $pidfile && eval {
+                my $recorded = slurp_file($pidfile);
+                chomp $recorded;
+                defined $recorded && $recorded =~ /\A\d+\z/ && $recorded == $pid;
+            };
+            if ( !$pidfile_matches ) {
+                $self->{files}->write( $pidfile, $pid );
             }
             return $pid;
         }
-        $self->_cleanup_loop_files($name);
+        my $cleanup_state = eval { $self->loop_state($name) };
+        if ($@) {
+            my $error = $@ || 'unknown loop-state read error';
+            chomp $error;
+            warn "d2: cannot read collector '$name' loop state during stale-start cleanup; preserving its files: $error\n";
+            return undef;
+        }
+        $self->_cleanup_loop_files( $name, $cleanup_state );
     }
 
     return undef;
@@ -659,6 +713,54 @@ sub _start_windows_loop_process {
     my ( $self, %args ) = @_;
     my $job                 = $args{job}                 || die 'Missing collector job';
     my $name                = $args{name}                || die 'Missing collector name';
+    return $self->_with_loop_publication_lock( $name, sub {
+        my ( $marker_fh, $marker_path ) = tempfile(
+            'loop-publication-XXXXXXXX',
+            DIR    => $self->{paths}->collector_dir($name),
+            UNLINK => 0,
+        );
+        close $marker_fh or do {
+            my $error = "$!";
+            unlink $marker_path if -e $marker_path;
+            die "Unable to close collector publication marker $marker_path: $error\n";
+        };
+        my $pid;
+        my $ok = eval {
+            $pid = $self->_start_windows_loop_process_locked(
+                %args, publication_marker => $marker_path );
+            1;
+        };
+        my $error = $@;
+        if ( !$ok ) {
+            my $remove_error;
+            if ( -e $marker_path && !unlink $marker_path ) {
+                $remove_error = "$!";
+            }
+            chomp $error;
+            die "Unable to start collector '$name': $error"
+              . ( defined $remove_error
+                  ? "; unable to remove publication marker $marker_path: $remove_error"
+                  : '' ) . "\n";
+        }
+        my $decision = -f $marker_path ? slurp_file($marker_path) : undef;
+        if ( !defined $decision || $decision ne "tokenless\n" ) {
+            if ( -e $marker_path && !unlink $marker_path ) {
+                warn "Unable to remove collector publication marker $marker_path: $!\n";
+            }
+        }
+        return $pid;
+    } );
+}
+
+# _start_windows_loop_process_locked(%args)
+# Starts a detached loop while the per-collector publication lock is held.
+# Input: collector job, name, title, intervals, schedule mode and marker path.
+# Output: detached loop pid integer.
+sub _start_windows_loop_process_locked {
+    my ( $self, %args ) = @_;
+    my $job                 = $args{job}                 || die 'Missing collector job';
+    my $name                = $args{name}                || die 'Missing collector name';
+    my $publication_marker  = $args{publication_marker} || die 'Missing collector publication marker';
     my $title               = $args{title};
     $title = $self->_process_title($name) if !$title;
     my $interval            = defined $args{interval} ? $args{interval} : 30;
@@ -712,13 +814,43 @@ sub _start_windows_loop_process {
         local $ENV{DEVELOPER_DASHBOARD_LOOP_NAME}    = $name;
         local $ENV{DEVELOPER_DASHBOARD_LOOP_RUNTIME} = $runtime_key;
         local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $self->{paths}->state_root;
-        $pid = $self->_spawn_windows_background_command( @command, { env => { DEVELOPER_DASHBOARD_LOOP_NAME => $name, DEVELOPER_DASHBOARD_LOOP_RUNTIME => $runtime_key, DEVELOPER_DASHBOARD_RUNTIME_ROOT => $self->{paths}->state_root } } );
+        local $ENV{DEVELOPER_DASHBOARD_LOOP_WAIT_FOR_PUBLICATION} = 1;
+        local $ENV{DEVELOPER_DASHBOARD_LOOP_PUBLICATION_MARKER} = $publication_marker;
+        $pid = $self->_spawn_windows_background_command( @command, { env => { DEVELOPER_DASHBOARD_LOOP_NAME => $name, DEVELOPER_DASHBOARD_LOOP_RUNTIME => $runtime_key, DEVELOPER_DASHBOARD_RUNTIME_ROOT => $self->{paths}->state_root, DEVELOPER_DASHBOARD_LOOP_WAIT_FOR_PUBLICATION => 1, DEVELOPER_DASHBOARD_LOOP_PUBLICATION_MARKER => $publication_marker } } );
     }
     die "Unable to launch collector '$name' on Windows\n" if !$pid;
 
-    $self->_write_loop_state(
-        $name,
-        {
+    my %identity = $self->_loop_identity_fields($pid);
+    my $token = $identity{startticks} // $identity{starttime};
+    if ( !defined $token || $token eq '' ) {
+        warn "Collector loop $pid for '$name' has no readable start token; no record will be published, proceeding without a record\n";
+        $self->{files}->write( $publication_marker, "tokenless\n" );
+        return $pid;
+    }
+    my %verified_identity = $self->_loop_identity_fields($pid);
+    my $verified_token = $verified_identity{startticks} // $verified_identity{starttime};
+    if ( !defined $verified_token || $verified_token eq '' ) {
+        warn "Collector loop $pid for '$name' lost its readable start token; no record will be published, proceeding without a record\n";
+        $self->{files}->write( $publication_marker, "tokenless\n" );
+        return $pid;
+    }
+    my $generation_matches = _tokens_exact(
+        { ticks => $identity{startticks}, started => $identity{starttime} },
+        { ticks => $verified_identity{startticks}, started => $verified_identity{starttime} },
+    );
+    die "Collector loop $pid identity changed before publication; refusing to claim a replacement generation\n"
+      if !$generation_matches;
+    for my $key (qw(runtime home kind)) {
+        next if !defined $identity{$key} && !defined $verified_identity{$key};
+        die "Collector loop $pid identity changed before publication; refusing to claim a replacement generation\n"
+          if !defined $identity{$key} || !defined $verified_identity{$key}
+          || "$identity{$key}" ne "$verified_identity{$key}";
+    }
+
+    my $state_written = eval {
+        $self->_write_loop_state(
+            $name,
+            {
             pid          => $pid,
             name         => $name,
             process_name => $title,
@@ -736,15 +868,52 @@ sub _start_windows_loop_process {
             # token never rides the merge into this one.
             startticks => undef,
             starttime  => undef,
-            $self->_loop_identity_fields($pid),
-        }
-    );
-    open my $fh, '>', $pidfile or die "Unable to write $pidfile: $!";
-    print {$fh} $pid;
-    # CORE::close: plain close is POSIX::close in this file (raw, no flush).
-    CORE::close $fh;
-    $self->{paths}->secure_file_permissions($pidfile);
+                %identity,
+            }
+        );
+        1;
+    };
+    if ( !$state_written ) {
+        my $publish_error = $@ || 'unknown collector loop state publication failure';
+        chomp $publish_error;
+        my $cleanup = $self->_terminate_spawned_loop_process( $pid, \%identity );
+        die "Unable to publish collector loop state for spawned process $pid: $publish_error"
+          . ( $cleanup
+              ? '; spawned process teardown completed'
+              : '; spawned process teardown could not be proven complete' ) . "\n";
+    }
+    $self->{files}->write( $pidfile, $pid );
     return $pid;
+}
+
+# _terminate_spawned_loop_process($pid, $identity)
+# Ends a newly spawned loop only while its captured start token still names
+# the live holder. It is used when the state record cannot be published, so a
+# loop is never left alive without a record. A changed or unreadable token
+# refuses every signal.
+# Input: spawned pid integer and its captured identity hash reference.
+# Output: true when the exact spawned generation exited; false otherwise.
+sub _terminate_spawned_loop_process {
+    my ( $self, $pid, $identity ) = @_;
+    return 0 if ref($identity) ne 'HASH';
+    my %token;
+    $token{ticks} = $identity->{startticks} if defined $identity->{startticks};
+    $token{started} = $identity->{starttime} if defined $identity->{starttime};
+    return 0 if !%token;
+    my $proof = { kind => 'collector-spawn', pid => $pid, token => \%token };
+    return 0 if !$self->_signal_proven( 'TERM', $pid, $proof );
+    my $deadline = time() + 1;
+    while ( time() < $deadline ) {
+        return 1 if $self->_reap_child_process($pid);
+        sleep 0.05;
+    }
+    $self->_signal_proven( 'KILL', $pid, $proof );
+    $deadline = time() + 1;
+    while ( time() < $deadline ) {
+        return 1 if $self->_reap_child_process($pid);
+        sleep 0.05;
+    }
+    return $self->_reap_child_process($pid) ? 1 : 0;
 }
 
 # _run_loop_child(%args)
@@ -771,6 +940,11 @@ sub _run_loop_child {
     my $schedule_mode = $args{schedule_mode} || 'interval';
     my $daemonize     = exists $args{daemonize} ? $args{daemonize} : 1;
     my $single_tick   = $args{single_tick} ? 1 : 0;
+
+    my $wait_for_publication = delete $ENV{DEVELOPER_DASHBOARD_LOOP_WAIT_FOR_PUBLICATION};
+    my $publication_marker = delete $ENV{DEVELOPER_DASHBOARD_LOOP_PUBLICATION_MARKER};
+    $self->_await_loop_publication( $name, $publication_marker )
+      if defined $wait_for_publication && $wait_for_publication eq '1';
 
     $self->_scrub_coverage_environment;
 
@@ -1314,7 +1488,7 @@ sub _signal_proven {
     return 0 if !$self->_census_row_still_live_holder( $pid, $proof );
     if ( $signal eq 'TASKKILL' ) {
         my @taskkill = ( _taskkill_command(), '/PID', $pid, '/F' );
-        my ( $out, $err, $status ) = capture { system @taskkill };
+        my ( $out, $err, $status ) = capture { _bounded_system @taskkill };
         return 1 if defined $status && $status == 0;
 
         # A proven target that ended between the live-holder
@@ -1470,6 +1644,11 @@ sub _signal_proof_holds {
         return 0
           if !$self->_is_managed_loop( $pid, $proof->{name} )
           && !$self->_state_confirms_managed_loop( $proof->{name}, $pid );
+        return _tokens_exact( $proof->{token},
+            $self->_loop_start_token($pid) ) ? 1 : 0;
+    }
+    if ( $kind eq 'collector-spawn' ) {
+        return 0 if ( $proof->{pid} // 0 ) != $pid;
         return _tokens_exact( $proof->{token},
             $self->_loop_start_token($pid) ) ? 1 : 0;
     }
@@ -1646,6 +1825,12 @@ sub _taskkill_verified_worker {
         require Developer::Dashboard::RuntimeManager;
         Developer::Dashboard::RuntimeManager->_windows_process_tree_rows;
     };
+
+    # Issue 618: the eval must not swallow the unknown
+    # refusal itself. Swallowed, a tree nobody listed read
+    # as no listing and the root was taskkilled clean over
+    # it; the refusal travels and nobody is signalled.
+    _rethrow_unknown_stop_scan($@);
     my @targets;
     if ($rows) {
         my ($root) = grep { $_->{pid} == $pid } @{$rows};
@@ -1849,7 +2034,7 @@ sub _terminate_loop_workers {
     for my $pid ( keys %{$active_workers} ) {
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
 
         # A command child that ignores SIGTERM can still be
@@ -1906,7 +2091,7 @@ sub _terminate_loop_workers {
         # waits and reaps; it exits at once when the child is gone.
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         $self->_reap_child_process($pid);
 
@@ -1927,7 +2112,7 @@ sub _terminate_loop_workers {
         for ( 1 .. 20 ) {
             last if !grep { $self->_pid_is_running($_) }
               keys %{ $tree_proven{$pid} || {} };
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         @group_survivors =
           grep { !/\A\d+\z/ || kill 0, $_ } @group_survivors;
@@ -2125,7 +2310,7 @@ sub _kill_proven_group_members {
         last
           if !grep { $self->_pid_is_running( $_->{pid} ) }
           @{ $census->{proven} }, @{ $census->{refused} };
-        sleep 0.1;
+        _charged_sleep 0.1;
     }
     my %survivor = map { $_ => 1 }
       grep { $self->_pid_is_running($_) }
@@ -2211,7 +2396,7 @@ sub _process_group_census_rows {
     }
     my ( $table, undef, $exit_code ) = capture {
         local $ENV{TZ} = 'UTC';
-        system 'ps', '-eo', 'pid=,ppid=,pgid=,stat=,lstart=';
+        _bounded_system 'ps', '-eo', 'pid=,ppid=,pgid=,stat=,lstart=';
         return $? >> 8;
     };
     return undef if ( defined $exit_code && $exit_code != 0 ) || !$table;
@@ -2302,10 +2487,17 @@ sub _worker_process_identity {
         q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; $t = ''; if ($null -ne $_.CreationDate) { $t = $_.CreationDate.ToUniversalTime().Ticks.ToString() }; [Console]::Out.WriteLine($cmd + [char]9 + $t) }},
         $pid,
     );
-    my ( $line, undef, $exit_code ) = capture {
-        system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
+    my ( $line, $stderr, $exit_code ) = capture {
+        _bounded_system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
         return $? >> 8;
     };
+    # Issue 618: unknown refuses at the per-pid identity
+    # scan too. No answer read as a negative answer deleted
+    # a live recorded worker as a bystander under a clean
+    # verdict, and left a live loop tokenless. Inside a
+    # stop a 124 dies by name, record and active set kept;
+    # outside one the query degrades as it always did.
+    _refuse_unknown_stop_scan( $exit_code, 'collector process identity', $stderr );
     return ( undef, undef ) if defined $exit_code && $exit_code != 0;
     return ( undef, undef ) if !defined $line;
     $line =~ s/\s+$//;
@@ -2462,11 +2654,15 @@ sub _process_creation_epoch_posix {
             return $btime + $start_ticks / $hz;
         }
     }
-    my ( $lstart, undef, $exit_code ) = capture {
+    my ( $lstart, $stderr, $exit_code ) = capture {
         local $ENV{TZ} = 'UTC';
-        system 'ps', '-o', 'lstart=', '-p', $pid;
+        _bounded_system 'ps', '-o', 'lstart=', '-p', $pid;
         return $? >> 8;
     };
+    # Issue 618: a creation time the bound ended is
+    # unknown, never the failed creation bound that reads
+    # a live recorded worker as a bystander.
+    _refuse_unknown_stop_scan( $exit_code, 'collector process creation time', $stderr, undef, $lstart, 1, $pid );
     return if defined $exit_code && $exit_code != 0;
     return if !defined $lstart;
     $lstart =~ s/\s+/ /g;
@@ -2632,12 +2828,15 @@ sub _check_loop_lifetime_owner {
     $self->_shutdown_loop( $name, 'lifetime-owner-gone', $active_workers );
 }
 
-# stop_loop($name)
+# stop_loop($name, $options)
 # Stops a managed collector loop by collector name.
-# Input: collector name string.
+# Input: collector name string and optional hash with record_user_stop boolean.
 # Output: stopped pid integer or undef when missing.
 sub stop_loop {
-    my ( $self, $name ) = @_;
+    my ( $self, $name, $options ) = @_;
+    my $record_user_stop = ref($options) eq 'HASH'
+      && exists $options->{record_user_stop}
+      ? ( $options->{record_user_stop} ? 1 : 0 ) : 1;
     my $pidfile = $self->_pidfile($name);
 
     # A missing pidfile does not mean nothing is running. Returning here - which
@@ -2710,7 +2909,44 @@ sub stop_loop {
         # and a truly absent collector - no pid, no workers,
         # no files - still returns undef through it.
     }
+    if ( defined $pid ) {
+        # A pidfile can name a predecessor after its numeric PID has been
+        # reused by an unrelated process. The committed loop state is the
+        # generation authority: select its distinct, proven live PID even
+        # while the stale number still answers kill(0), and never signal or
+        # clean the successor's records through the reused predecessor PID.
+        my $state = eval { $self->loop_state($name) };
+        my $state_pid = ref($state) eq 'HASH' ? $state->{pid} : undef;
+        if ( defined $state_pid && "$state_pid" =~ /\A[1-9][0-9]*\z/
+            && $state_pid != $pid
+            && !$self->_reap_child_process($state_pid)
+            && $self->_same_pid_namespace($state_pid)
+            && $self->_state_confirms_managed_loop( $name, $state_pid ) )
+        {
+            $pid = $state_pid;
+        }
+    }
+    my $state_file = $self->_statefile($name);
+    my $cleanup_snapshot;
+    if ( -f $state_file ) {
+        my $snapshot_read = eval {
+            $cleanup_snapshot = $self->loop_state($name);
+            1;
+        };
+        if ( !$snapshot_read ) {
+            my $error = $@ || 'unknown loop-state read error';
+            chomp $error;
+            die "Collector '$name' cleanup snapshot cannot be read; no stop action was taken and records were retained: $error\n";
+        }
+    }
+    else {
+        $cleanup_snapshot = { state_absent => 1, pidfile_pid => $recorded_pid };
+    }
     my @state_worker_pids = $self->_state_active_worker_pids($name);
+    # Reconcile stale running status after every confirmed cleanup. User
+    # stops write stopped_at; internal stops only clear running counters.
+    my $mark_stopped = 1;
+    my $workers_stopped = 1;
     my $already_reaped = $pid ? $self->_reap_child_process($pid) : 0;
     my $same_namespace = $pid ? $self->_same_pid_namespace($pid) : 0;
     if (
@@ -2751,7 +2987,7 @@ sub stop_loop {
         my $grace = 20 + 20 * scalar(@state_worker_pids);
         for ( 1 .. $grace ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         # On Windows the loop's SIGTERM handler can never run (Perl kill TERM
         # terminates the process without delivering the signal), so the record
@@ -2797,13 +3033,13 @@ sub stop_loop {
           if $self->_pid_is_running($pid) && !$withheld;
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         # Backstop after the loop is gone: sweep any worker the loop did not
         # reap (the KILL escalation path skips its handler). Fix A keeps the
         # persisted set complete, and the sweep kills each worker's process
         # group so command subtrees are reaped too.
-        my $workers_stopped = $self->_terminate_loop_workers(
+        $workers_stopped = $self->_terminate_loop_workers(
             { map { $_ => 1 } $self->_state_active_worker_pids($name) },
             { name => $name, loop_pid => $pid, recorded_at => $self->_state_recorded_at($name) },
         );
@@ -2822,7 +3058,7 @@ sub stop_loop {
         # namespace, or unrecognized): still sweep any workers recorded in state
         # so a crashed loop does not leave orphaned worker subtrees behind.
         if (@state_worker_pids) {
-            my $workers_stopped = $self->_terminate_loop_workers(
+            $workers_stopped = $self->_terminate_loop_workers(
                 { map { $_ => 1 } @state_worker_pids },
                 { name => $name, loop_pid => $pid, recorded_at => $self->_state_recorded_at($name) },
             );
@@ -2830,12 +3066,19 @@ sub stop_loop {
               if !$workers_stopped;
         }
     }
-    $self->{collectors}->mark_stopped($name);
     if ( $pid && !$same_namespace ) {
-        $self->_cleanup_loop_files($name);
+        my $cleaned = $self->_cleanup_loop_files(
+            $name, $cleanup_snapshot, $workers_stopped,
+            $mark_stopped, $record_user_stop );
+        die "Collector '$name' state-file cleanup was not confirmed; record retained\n"
+          if !$cleaned;
         return $pid;
     }
-    $self->_cleanup_loop_files($name);
+    my $cleaned = $self->_cleanup_loop_files(
+        $name, $cleanup_snapshot, $workers_stopped,
+        $mark_stopped, $record_user_stop );
+    die "Collector '$name' state-file cleanup was not confirmed; record retained\n"
+      if !$cleaned;
 
     # Nobody found returns what the pidfile recorded (a zero
     # or torn entry, or undef where no pidfile stood): the
@@ -2844,7 +3087,8 @@ sub stop_loop {
 }
 
 # running_loops()
-# Lists managed collector loops that are still running.
+# Lists managed collector loops that are still running, using committed loop
+# state when its pidfile is missing, unreadable, or stale.
 # Input: none.
 # Output: sorted list of loop hash references.
 sub running_loops {
@@ -2853,7 +3097,17 @@ sub running_loops {
     opendir my $dh, $root or return;
 
     my @running;
+    my @entries;
     while ( my $entry = readdir $dh ) {
+        push @entries, $entry;
+    }
+    closedir $dh;
+
+    my %running_names;
+    my %stale_pidfile_names;
+    my %reaped_pidfile_pids;
+    my %cleaned_names;
+    for my $entry (@entries) {
         next if $entry eq '.' || $entry eq '..';
         next if $entry !~ /^(.*)\.pid$/;
         my $name = $1;
@@ -2861,22 +3115,99 @@ sub running_loops {
         next if !$pid;
         chomp $pid;
         if ( $pid && $self->_reap_child_process($pid) ) {
-            $self->_cleanup_loop_files($name);
+            # A stale pidfile may name a reaped predecessor while the
+            # committed loop state already names its live successor. Defer
+            # cleanup until state-only discovery has had its chance.
+            $stale_pidfile_names{$name} = 1;
+            $reaped_pidfile_pids{$name}{$pid} = 1;
             next;
         }
         my $same_namespace = $pid ? $self->_same_pid_namespace($pid) : 0;
         if ( $pid && $same_namespace && ( $self->_is_managed_loop( $pid, $name ) || $self->_state_confirms_managed_loop( $name, $pid ) ) ) {
             push @running, { name => $name, pid => $pid, state => scalar $self->loop_state($name) };
+            $running_names{$name} = 1;
             next;
         }
         next if $pid && !$same_namespace;
-        $self->_cleanup_loop_files($name);
+        $stale_pidfile_names{$name} = 1;
     }
-    closedir $dh;
+
+    for my $name (@entries) {
+        next if $name eq '.' || $name eq '..' || $running_names{$name};
+        my $directory = File::Spec->catdir( $root, $name );
+        next if -l $directory || !-d $directory;
+        my $state_file = File::Spec->catfile( $directory, 'loop.json' );
+        next if -l $state_file || !-f $state_file;
+        my $state = eval { $self->loop_state($name) };
+        next if ref $state ne 'HASH';
+        my $pid = $state->{pid};
+        next if !defined $pid || $pid !~ /\A\d+\z/ || $pid <= 0;
+        if ( $reaped_pidfile_pids{$name}{$pid} ) {
+            if ( $self->_same_pid_namespace($pid)
+                && $self->_state_confirms_managed_loop( $name, $pid ) )
+            {
+                push @running, { name => $name, pid => $pid, state => $state };
+                $running_names{$name} = 1;
+            }
+            else {
+                next if ref( $state->{active_worker_pids} ) eq 'ARRAY'
+                  && @{ $state->{active_worker_pids} };
+                $self->_cleanup_loop_files( $name, $state );
+                $cleaned_names{$name} = 1;
+            }
+            next;
+        }
+        if ( $self->_reap_child_process($pid) ) {
+            next if ref( $state->{active_worker_pids} ) eq 'ARRAY'
+              && @{ $state->{active_worker_pids} };
+            $self->_cleanup_loop_files( $name, $state );
+            $cleaned_names{$name} = 1;
+            next;
+        }
+        next if !$self->_same_pid_namespace($pid);
+        next if !$self->_state_confirms_managed_loop( $name, $pid );
+        push @running, { name => $name, pid => $pid, state => $state };
+        $running_names{$name} = 1;
+    }
+
+    # Stale same-namespace pidfiles are cleaned only after the committed-state
+    # pass. If a valid successor state was found it already marks the name as
+    # running; if state is unreadable or unprovable, preserve it for diagnosis.
+    for my $name ( keys %stale_pidfile_names ) {
+        next if $running_names{$name};
+        next if $cleaned_names{$name};
+        my $state_file = File::Spec->catfile(
+            File::Spec->catdir( $root, $name ), 'loop.json' );
+        next if -e $state_file || -l $state_file;
+        my ($stale_pid) = keys %{ $reaped_pidfile_pids{$name} || {} };
+        $self->_cleanup_loop_files( $name, { state_absent => 1, pidfile_pid => $stale_pid } );
+    }
 
     my @sorted = @running;
     @sorted = sort _sort_loop_names @sorted;
     return @sorted;
+}
+
+# _await_loop_publication($name, $marker)
+# Wait for the starter's publication decision before this child may run a tick.
+# Input: collector name and unique publication marker path. Output: true when
+# a committed record proves this process or the starter explicitly allowed
+# the deliberate tokenless path.
+sub _await_loop_publication {
+    my ( $self, $name, $marker ) = @_;
+    my $published = $self->_with_loop_publication_lock( $name, sub {
+        return 1 if $self->_state_confirms_managed_loop( $name, $$ );
+        return 0 if !defined $marker || $marker eq '' || !-f $marker;
+        my $decision = slurp_file($marker);
+        return 0 if !defined $decision || $decision ne "tokenless\n";
+        if ( !unlink $marker ) {
+            warn "Unable to remove consumed collector publication marker $marker: $!\n";
+        }
+        return 1;
+    } );
+    die "Collector loop '$name' publication was not confirmed for process $$; refusing to run a tick\n"
+      if !$published;
+    return 1;
 }
 
 # _state_active_worker_pids($name)
@@ -3211,10 +3542,11 @@ sub _find_running_loop {
         # never equal $title (a non-empty string), so skipping it here costs
         # nothing correct and removes the pathological cost entirely. Only a
         # genuinely UNREADABLE cmdline (undef - the process vanished between
-        # readdir and this read) still falls through to the ps fallback below,
-        # which is the race _read_process_title's own fallback exists for.
+        # readdir and this read) cannot identify a live process either. Skip it
+        # here instead of calling _read_process_title: that fallback starts ps,
+        # which can spend seconds searching PATH for a PID that no longer exists.
         my $cmdline = $self->_read_proc_file("$PROCFS_ROOT/$pid/cmdline");
-        next if defined $cmdline && $cmdline eq '';
+        next if !defined $cmdline || $cmdline eq '';
 
         my $running = $self->_read_process_title($pid);
         next if !defined $running || $running eq '';
@@ -3420,10 +3752,14 @@ sub _read_process_title {
             q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; [Console]::Out.WriteLine($cmd) }},
             $pid,
         );
-        my ( $title, undef, $exit_code ) = capture {
-            system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
+        my ( $title, $stderr, $exit_code ) = capture {
+            _bounded_system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
             return $? >> 8;
         };
+        # Issue 618: unknown refuses. A hung title scan made
+        # a live loop unrecognized, so its stop marked it
+        # stopped and destroyed its record over it.
+        _refuse_unknown_stop_scan( $exit_code, 'collector process title', $stderr );
         return if defined $exit_code && $exit_code != 0;
         return if !defined $title;
         $title =~ s/\s+$//;
@@ -3431,10 +3767,11 @@ sub _read_process_title {
         return $title;
     }
 
-    my ( $title, undef, $exit_code ) = capture {
-        system 'ps', '-o', 'args=', '-p', $pid;
+    my ( $title, $stderr, $exit_code ) = capture {
+        _bounded_system 'ps', '-o', 'args=', '-p', $pid;
         return $? >> 8;
     };
+    _refuse_unknown_stop_scan( $exit_code, 'collector process title', $stderr, undef, $title, 1, $pid );
     return if defined $exit_code && $exit_code != 0;
     $title =~ s/\s+$// if defined $title;
     return $title;
@@ -3472,7 +3809,7 @@ sub _read_process_state {
     }
 
     my ( $state, undef, $exit_code ) = capture {
-        system 'ps', '-o', 'stat=', '-p', $pid;
+        _bounded_system 'ps', '-o', 'stat=', '-p', $pid;
         return $? >> 8;
     };
     return if defined $exit_code && $exit_code != 0;
@@ -3537,6 +3874,15 @@ sub _write_loop_state {
         name => $name,
     );
 
+    # A malformed or empty token is not identity proof. Drop
+    # each malformed field before self-knowledge is applied;
+    # a live stranger without a valid token must not be
+    # published as this runtime's process.
+    delete $state{startticks}
+      if defined $state{startticks} && $state{startticks} !~ /\A[1-9]\d*\z/;
+    delete $state{starttime}
+      if defined $state{starttime} && $state{starttime} !~ /\A[1-9]\d*\z/;
+
     # Issue 479: a token belongs to one generation. A write
     # naming a different pid than the record held, carrying
     # no token of its own, drops the old generation's token
@@ -3555,6 +3901,17 @@ sub _write_loop_state {
     {
         %state = ( %state, $self->_loop_identity_fields($$) );
     }
+    # Issue 617: a live pid is published only with its
+    # token. Self was stamped above from self-knowledge;
+    # another live pid with none is dropped, never minted
+    # proven own from a stranger's token, and a failed self
+    # read drops the pid too - never tokenless.
+    if ( defined $state{pid} && $state{pid} =~ /^\d+$/ && $state{pid} > 0
+        && !defined $state{startticks} && !defined $state{starttime}
+        && kill( 0, $state{pid} ) )
+    {
+        delete $state{pid};
+    }
     if (   defined $started_at_fallback
         && !defined $existing->{started_at}
         && defined $state{started_at} )
@@ -3563,13 +3920,16 @@ sub _write_loop_state {
     }
     my $tmp = $self->_pending_loop_state_file($file);
     open my $fh, '>', $tmp or die "Unable to write $tmp: $!";
-    print {$fh} json_encode_stored( \%state );
-    # CORE::close, not the plain close: this file imports POSIX::close, which
-    # shadows the built-in with the raw close(2) - it closes the descriptor
-    # WITHOUT flushing the stdio buffer, so the state JSON stayed buffered and
-    # the staging file on disk was empty (and held open) when _replace_state_file
-    # read it, leaving loop.json empty and killing t/07 test 577.
-    CORE::close $fh;
+    my $write_error;
+    print {$fh} json_encode_stored( \%state )
+      or $write_error = "Unable to write $tmp: $!";
+    my $closed = CORE::close $fh;
+    $write_error ||= "Unable to close $tmp: $!" if !$closed;
+    if ( defined $write_error ) {
+        unlink $tmp or warn "Unable to remove incomplete loop-state staging file $tmp: $!\n"
+          if -e $tmp || -l $tmp;
+        die "$write_error\n";
+    }
     if ( is_windows() ) {
         sleep 0.05;
     }
@@ -3610,7 +3970,7 @@ sub _replace_path_via_powershell {
           . ' -Force',
     );
     my ( $stdout, $stderr, $exit_code ) = capture {
-        system $powershell, '-NoLogo', '-NoProfile', '-Command', join '; ', @script;
+        _bounded_system $powershell, '-NoLogo', '-NoProfile', '-Command', join '; ', @script;
         return $? >> 8;
     };
     return ( 1, '' ) if $exit_code == 0;
@@ -3703,15 +4063,118 @@ sub _spawn_windows_background_command {
 
 
 
-# _cleanup_loop_files($name)
-# Removes persisted loop pid and state files for a collector.
-# Input: collector name string.
-# Output: true value.
+# _cleanup_loop_files($name, $expected, $workers_stopped, $mark_stopped, $record_user_stop)
+# Removes persisted loop files only while the publication lock protects the
+# expected generation and no active worker records remain.
+# Input: collector name string and expected state hash or state-absent snapshot.
+#        booleans for worker completion, status recording, and user-stop state.
+# Output: true when cleanup ran, false when current files must be retained.
 sub _cleanup_loop_files {
-    my ( $self, $name ) = @_;
-    unlink $self->_pidfile($name) if -f $self->_pidfile($name);
-    unlink $self->_statefile($name) if -f $self->_statefile($name);
-    return 1;
+    my ( $self, $name, $expected, $workers_stopped, $mark_stopped,
+        $record_user_stop ) = @_;
+    return $self->_with_loop_publication_lock( $name, sub {
+        my $state_file = $self->_statefile($name);
+        my $pidfile = $self->_pidfile($name);
+        my $current;
+        if ( -e $state_file || -l $state_file ) {
+            return 0 if -l $state_file;
+            $current = eval { $self->loop_state($name) };
+            return 0 if ref($current) ne 'HASH';
+            return 0 if ref($expected) ne 'HASH' || $expected->{state_absent};
+            for my $key (qw(pid runtime home kind)) {
+                next if !defined $expected->{$key} && !defined $current->{$key};
+                return 0 if !defined $expected->{$key} || !defined $current->{$key}
+                  || "$expected->{$key}" ne "$current->{$key}";
+            }
+            return 0 if !_tokens_exact(
+                { ticks => $expected->{startticks}, started => $expected->{starttime} },
+                { ticks => $current->{startticks}, started => $current->{starttime} },
+            );
+            my $workers = $current->{active_worker_pids};
+            return 0 if !$workers_stopped && ref($workers) eq 'ARRAY' && @{$workers};
+        }
+        elsif ( ref($expected) eq 'HASH' && !$expected->{state_absent} ) {
+            return 0 if -e $pidfile || -l $pidfile;
+            # The loop may have handled TERM and removed both files itself.
+            # With no pidfile there is no replacement generation to adopt;
+            # continue so the caller can reconcile status under this lock.
+        }
+        if ( ref($expected) eq 'HASH' && $expected->{state_absent}
+            && defined $expected->{pidfile_pid} && -f $pidfile )
+        {
+            my $recorded = eval { slurp_file($pidfile) };
+            chomp $recorded if defined $recorded;
+            return 0 if !defined $recorded || $recorded ne "$expected->{pidfile_pid}";
+        }
+        if ($mark_stopped) {
+            my $recorded = eval {
+                if ($record_user_stop) {
+                    $self->{collectors}->record_stopped($name);
+                }
+                else {
+                    $self->{collectors}->clear_running($name);
+                }
+                1;
+            };
+            if ( !$recorded ) {
+                my $error = $@ || 'unknown status error';
+                chomp $error;
+                warn "Unable to record collector '$name' stopped status: $error\n";
+                return 0;
+            }
+        }
+        my $cleanup_ok = 1;
+        for my $file ( $state_file, $pidfile ) {
+            next if !-e $file && !-l $file;
+            my ( $removed, $error );
+            {
+                local $! = 0;
+                $removed = $self->_unlink_path($file);
+                $error = "$!" if !$removed;
+            }
+            next if $removed && !-e $file && !-l $file;
+            $error = 'path remains after removal attempt'
+              if !defined $error || $error eq '';
+            warn "Unable to remove collector state file $file: $error\n";
+            $cleanup_ok = 0;
+            last;
+        }
+        return $cleanup_ok ? 1 : 0;
+    } );
+}
+
+# _with_loop_publication_lock($name, $callback)
+# Serialises loop start or adoption and stale cleanup for one collector name.
+# Input: collector name string and callback code reference.
+# Output: callback result in the caller's context; dies on lock errors.
+sub _with_loop_publication_lock {
+    my ( $self, $name, $callback ) = @_;
+    die 'Collector lock name is required' if !defined $name || $name eq '';
+    die 'Collector lock callback is required' if ref($callback) ne 'CODE';
+    if ( $LOOP_PUBLICATION_LOCK_DEPTH{$name} ) {
+        return $callback->();
+    }
+    my $lockfile = File::Spec->catfile(
+        $self->{paths}->collectors_root, ".${name}.publication.lock" );
+    open my $lock, '>>', $lockfile or die "Unable to open collector publication lock $lockfile: $!";
+    if ( !_lock_file_until_stop_deadline( $lock, $lockfile, 'collector publication' ) ) {
+        close $lock or die "Unable to close expired collector publication lock $lockfile: $!";
+        return 0;
+    }
+    local $LOOP_PUBLICATION_LOCK_DEPTH{$name} = 1;
+    my $wantarray = wantarray;
+    my ( @result, $result );
+    if ($wantarray) {
+        @result = $callback->();
+    }
+    elsif ( defined $wantarray ) {
+        $result = $callback->();
+    }
+    else {
+        $callback->();
+    }
+    close $lock or die "Unable to close collector publication lock $lockfile: $!";
+    return $wantarray ? @result : $result;
 }
 
 
@@ -3911,7 +4374,14 @@ sub _shutdown_loop {
             stopped_at   => _now_iso8601( tz => "local" ),
         }
     );
-    $self->_cleanup_loop_files($name);
+    my $final_state = eval { $self->loop_state($name) };
+    if ( $@ || ref $final_state ne 'HASH' ) {
+        my $error = $@ || 'final loop state is absent or not a hash';
+        chomp $error;
+        warn "d2: collector '$name' shutdown state cannot be read; preserving loop files: $error\n";
+        exit 0;
+    }
+    $self->_cleanup_loop_files( $name, $final_state, $workers_stopped );
     exit 0;
 }
 

@@ -1,0 +1,160 @@
+name: Issue 547 native WSS proof
+
+on:
+  pull_request:
+    branches:
+      - revolution
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+    paths:
+      - '.github/workflows/issue-547-native-wss.yml'
+      - 'README.md'
+      - 'cpanfile'
+      - 'dist.ini'
+      - 'lib/Developer/Dashboard.pm'
+      - 'lib/Developer/Dashboard/Collector.pm'
+      - 'lib/Developer/Dashboard/CollectorRunner.pm'
+      - 'lib/Developer/Dashboard/FileRegistry.pm'
+      - 'lib/Developer/Dashboard/GoRoutine.pm'
+      - 'lib/Developer/Dashboard/Guide/WebSocket.pod'
+      - 'lib/Developer/Dashboard/Guide/Runtime.pod'
+      - 'lib/Developer/Dashboard/PathRegistry.pm'
+      - 'lib/Developer/Dashboard/PerlEnv.pm'
+      - 'lib/Developer/Dashboard/Platform.pm'
+      - 'lib/Developer/Dashboard/ProcessSupervision.pm'
+      - 'lib/Developer/Dashboard/RuntimeManager.pm'
+      - 'lib/Developer/Dashboard/Web/App.pm'
+      - 'lib/Developer/Dashboard/Web/Server.pm'
+      - 'lib/Developer/Dashboard/WebSocket.pm'
+      - 'share/public/js/websocket.js'
+      - 't/1052-websocket-client-drop-paths.t'
+      - 't/1069-websocket-js-liveness.t'
+      - 't/1174-issue547-wss-bridge.t'
+      - 't/1179-issue547-steward-owner-watch.t'
+      - 't/lib/Local/TempSteward.pm'
+      - 't/lib/Local/WebSocketProbe.pm'
+      - 't/lib/Local/ws-backoff-driver.js'
+      - 't/lib/Local/ws-dom-driver.js'
+      - 't/lib/Local/ws-bridge-driver.js'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-547-native-wss-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-wss-proof:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux AMD64
+            runner: ubuntu-24.04
+          - name: Linux ARM64
+            runner: ubuntu-24.04-arm
+          - name: macOS ARM64
+            runner: macos-26
+          - name: Windows AMD64
+            runner: windows-2025
+
+    steps:
+      - name: Check out the ticket revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up threaded Perl 5.40
+        if: runner.os != 'Windows'
+        uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
+        with:
+          perl-version: '5.40'
+          multi-thread: true
+
+      - name: Install declared dependencies
+        if: runner.os != 'Windows'
+        run: cpanm --installdeps --notest .
+
+      - name: Configure Strawberry Expat for XML::Parser
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perl = (Get-Command perl).Source
+          $strawberry = Split-Path (Split-Path (Split-Path $perl -Parent) -Parent) -Parent
+          $include = Join-Path $strawberry 'c\include'
+          $library = Join-Path $strawberry 'c\lib'
+          $binary = Join-Path $strawberry 'c\bin'
+          if (-not (Test-Path (Join-Path $include 'expat.h'))) {
+            throw "Strawberry Expat header is missing: $include"
+          }
+          if (-not (Get-ChildItem -Path $library -Filter '*expat*' -ErrorAction SilentlyContinue)) {
+            throw "Strawberry Expat library is missing: $library"
+          }
+          "EXPATINCPATH=$include" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "EXPATLIBPATH=$library" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $binary | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install declared dependencies on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cpanm --verbose --installdeps --notest .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Report native Perl platform
+        run: perl -V
+
+      - name: Set up Node for the bridge page proof
+        if: runner.os != 'Windows'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.22.2'
+
+      - name: Build XS and native targets
+        if: runner.os != 'Windows'
+        run: |
+          perl Makefile.PL
+          make -j 10
+
+      - name: Build XS and native targets on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $strawberryTools = Join-Path $strawberryRoot 'c\bin'
+          $env:PATH = "$strawberryTools;$env:PATH"
+          $gcc = (Get-Command gcc).Source
+          Write-Host "Native compiler: $gcc"
+          if (!$gcc.StartsWith($strawberryTools, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Unexpected Windows compiler selected: $gcc"
+          }
+          perl Makefile.PL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gmake -j 10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage jsdom and require Node on Unix
+        if: runner.os != 'Windows'
+        run: |
+          node --version
+          npm --version
+          jsdom_root="$RUNNER_TEMP/issue547-jsdom"
+          npm install --prefix "$jsdom_root" --no-save --no-package-lock jsdom@26.1.0
+          test -f "$jsdom_root/node_modules/jsdom/package.json"
+          printf 'DD_REQUIRE_ITHREADS=1\nDD_REQUIRE_NODE=1\nDD_JSDOM_NODE_MODULES=%s/node_modules\n' "$jsdom_root" >> "$GITHUB_ENV"
+
+      - name: Skip Issue 547 runtime tests on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Write-Host '::notice::Windows runtime tests are skipped per user direction; the Windows XS and native build above remains required.'
+
+      - name: Run Issue 547 WSS bridge proof on Unix
+        if: runner.os != 'Windows'
+        run: prove -j 10 -blv t/1174-issue547-wss-bridge.t t/1179-issue547-steward-owner-watch.t

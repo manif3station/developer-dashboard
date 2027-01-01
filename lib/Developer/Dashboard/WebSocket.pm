@@ -2,16 +2,23 @@ package Developer::Dashboard::WebSocket;
 
 use strict;
 use warnings;
+{
+    package IO::Socket::SSL;
+    our $SSL_ERROR;
+}
 our $VERSION = '6.59';
 
 use Digest::SHA qw(sha1);
 use Encode ();
 use Errno ();
+use File::Basename qw(dirname);
 use Fcntl qw(O_NONBLOCK O_RDWR O_WRONLY);
 use File::Spec;
+use File::Temp qw(tempfile);
 use IO::Select;
 use IO::Socket::INET;
 use MIME::Base64 qw(encode_base64);
+use JSON::XS qw(encode_json decode_json);
 use Scalar::Util qw(refaddr);
 use Time::HiRes ();
 
@@ -20,6 +27,8 @@ use Developer::Dashboard::EnvLoader;
 use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn process_exited terminate_process wait_process write_stdin close_stdin);
 use Developer::Dashboard::JSON qw(json_encode json_encode_with_options);
 use Developer::Dashboard::Platform qw(is_windows);
+use Developer::Dashboard::WebSocket::Companion::Environment qw(runtime_environment_keys);
+use Developer::Dashboard::Web::Source qw(source_authority authority_parts effective_authority_port valid_port);
 use POSIX ();
 
 # The per-producer input queue bound for the send verb (item 85):
@@ -30,13 +39,11 @@ use constant INPUT_QUEUE_MAX => 65536;
 
 # Item 80: a WebSocket server built from the ground up. Transport is
 # Perl core sockets only (IO::Socket::INET), with the RFC 6455
-# handshake and framing implemented in this module. Concurrency is the
-# GoRoutine family only: the serving loop runs on one engine routine
-# started by go(), command producers are started with spawn(), fan-out
-# state crosses between the serving routine and the caller's
-# interpreter over named channels, shutdown is a context cancellation
-# drained by a waitgroup, and no other process or thread machinery is
-# touched anywhere in the module.
+# handshake and framing implemented in this module. The web process
+# owns a separate companion process for the listener and its lifecycle;
+# that child runs the serving loop and its command producers through the
+# GoRoutine engine. Channels and waitgroups coordinate routines inside
+# the child, while the parent and child use a private control pipe.
 
 use constant WS_GUID   => '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 use constant RECENT_LINES     => 50;
@@ -44,9 +51,40 @@ use constant MAX_FRAME_PAYLOAD => 4_194_304;
 use constant MAX_HANDSHAKE_BYTES => 16_384;
 use constant MAX_CLIENTS => 64;
 use constant SELECT_SET_BOUND => 60;
+# Issue 547: connections still in a handshake - the TLS phase
+# and the websocket upgrade together - are capped apart from
+# the open clients, at the same 64: each costs a slice of the
+# serving loop for up to the handshake window, so an unbounded
+# run of them is work no open client asked for. A connection
+# past the cap is closed at accept, counted and logged, and
+# the client's own backed-off retry is its road back.
+use constant MAX_HANDSHAKE_CLIENTS => 64;
 use constant MAX_OUT_BUFFER    => 1_048_576;
+# Issue 547, Q review: every certificate death carries this
+# sentinel as its first bytes, so the one caller that must tell
+# a certificate death from any other start failure
+# (RuntimeManager's companion) discriminates on the sentinel
+# alone, never on user-visible wording an OS message could
+# share or a wording change could demote. A string, not a
+# blessed error, on purpose: the serving setup's death crosses
+# a channel from the cloned interpreter as a string, and the
+# sentinel must survive that road. The caller strips it before
+# anything is shown; the message behind it still names the
+# certificate.
+use constant CERTIFICATE_DEATH => 'DD-WS-CERTIFICATE-DEATH: ';
 
 my $NEXT_SERVER_ID = 0;
+my $NEXT_PRODUCER_RUN_ID = 0;
+my $NEXT_HOOK_JOB_ID = 0;
+my $WEBSOCKET_PROCESS_NONCE = join '-', $$, sprintf( '%.9f', Time::HiRes::time() );
+
+# _monotonic_now()
+# Reads the monotonic clock used for WebSocket elapsed-time bounds.
+# Input: none.
+# Output: seconds from an unspecified monotonic epoch.
+sub _monotonic_now {
+    return Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() );
+}
 
 # new(%args)
 # Builds a WebSocket server object. The server does not listen until
@@ -61,11 +99,21 @@ my $NEXT_SERVER_ID = 0;
 #        when omitted, the same production window) and optional
 #        setup_seconds (how long start() waits for the serving
 #        routine's first setup outcome before reporting the start
-#        as failed; 5 when omitted) and optional
+#        as failed; 30 when omitted) and optional
 #        liveness_seconds (issue 549: how long an open connection
 #        may receive nothing before it is dropped and its slot
 #        and producers reclaimed; 45 when omitted, the production
-#        bound, with the ping and heartbeat beat at a third).
+#        bound, with both ping and heartbeat at
+#        min(liveness_seconds / 3, 15 seconds)).
+#        serving_port (the public HTTP or HTTPS port used to judge
+#        browser source authorities; when absent, the runtime
+#        environment and then configured web port are consulted).
+#        and, for issue 547, optional
+#        ssl (terminate TLS on the websocket port instead of
+#        serving plain) with optional ssl_cert_file and
+#        ssl_key_file naming another certificate pair; absent,
+#        the dashboard pair (Web::Server's self-signed pair)
+#        stands.
 # Output: server object.
 sub new {
     my ( $class, %args ) = @_;
@@ -76,7 +124,7 @@ sub new {
     my $handshake = defined $args{handshake_seconds} ? $args{handshake_seconds} : 30;
     die "handshake_seconds must be a non-negative number\n"
       if $handshake !~ /\A\d+(?:\.\d+)?\z/;
-    my $setup = defined $args{setup_seconds} ? $args{setup_seconds} : 5;
+    my $setup = defined $args{setup_seconds} ? $args{setup_seconds} : 30;
     die "setup_seconds must be a non-negative number\n"
       if $setup !~ /\A\d+(?:\.\d+)?\z/;
     my $liveness = defined $args{liveness_seconds} ? $args{liveness_seconds} : 45;
@@ -90,6 +138,11 @@ sub new {
         handshake_seconds => $handshake + 0,
         setup_seconds => $setup + 0,
         liveness_seconds => $liveness + 0,
+        serving_port => $args{serving_port},
+        serving_port_explicit => exists $args{serving_port} ? 1 : 0,
+        ssl          => $args{ssl} ? 1 : 0,
+        ssl_cert_file => $args{ssl_cert_file},
+        ssl_key_file  => $args{ssl_key_file},
         running      => 0,
         listener     => undef,
         port         => undef,
@@ -103,6 +156,209 @@ sub new {
     }, $class;
     channel( slot => $self->{chan_registry}, 64 );
     return $self;
+}
+
+# _ssl_pair_or_die($host, $hosts, $validity_days)
+# Issue 547: resolves and proves the certificate pair an ssl
+# construction will serve, before anything binds. The explicit
+# pair when the constructor named one, the dashboard pair
+# otherwise. The certificate must parse, stand inside its
+# validity window now (an expired certificate is a named
+# death here, never a bridge browsers refuse in silence), and
+# the pair must load together as one server context, so a
+# mismatched or unusable key fails the same way. Certificate
+# validity failures name the certificate; other generation
+# failures keep their original error. Because this runs before
+# the bind, nothing ever serves plain behind it.
+# Input: bind host, optional configured host names and certificate lifetime
+#        in days.
+# Output: (certificate file, key file, certificate digest); dies
+#         with a certificate sentinel for invalid pairs or the
+#         original generation error.
+sub _ssl_pair_or_die {
+    my ( $self, $host, $hosts, $validity_days ) = @_;
+    require IO::Socket::SSL;
+    require IO::Socket::SSL::Utils;
+    my ( $cert_file, $key_file ) =
+      ( $self->{ssl_cert_file}, $self->{ssl_key_file} );
+    die CERTIFICATE_DEATH
+      . "websocket certificate override is incomplete: ssl_cert_file and ssl_key_file must be given together, neither half is borrowed from the dashboard pair\n"
+      if defined $cert_file xor defined $key_file;
+    if ( !defined $cert_file ) {
+        require Developer::Dashboard::Web::Server;
+
+        # Background start must prepare the same dashboard pair
+        # as the foreground server. Legacy pairs inside their
+        # validity window are regenerated; expired or not-yet-
+        # valid pairs still die at the generation guard.
+        my $prepared = eval {
+            Developer::Dashboard::Web::Server::generate_self_signed_cert(
+                host          => $host,
+                hosts         => ref($hosts) eq 'ARRAY' ? $hosts : [],
+                validity_days => $validity_days,
+            );
+            1;
+        };
+        my $prepare_error = $@;
+        if ( !$prepared ) {
+            if (
+                $prepare_error =~ /\ADashboard SSL certificate [^\n]+ (?:has expired|is not yet valid); refusing to regenerate an existing pair in silence\b/
+              )
+            {
+                die CERTIFICATE_DEATH . 'websocket certificate pair is unusable: '
+                  . $prepare_error;
+            }
+            die(
+                length $prepare_error
+                  ? $prepare_error
+                  : 'The dashboard certificate pair could not be prepared'
+            );
+        }
+
+        # A missing dashboard pair is a certificate death like
+        # any other (CodeRabbit, PR 557): the lookup throws
+        # before this module can name it, and an unmarked throw
+        # read as an ordinary companion warning - the serve
+        # stood with no bridge and no retry if the file came
+        # back. Marked here, it stops the ssl serve by name.
+        my @dash = eval {
+            Developer::Dashboard::Web::Server::get_ssl_cert_paths();
+        };
+        die CERTIFICATE_DEATH . 'websocket certificate pair is unusable: '
+          . ( $@ || 'the dashboard pair does not stand' ) . "\n"
+          if @dash != 2;
+        ( $cert_file, $key_file ) = @dash;
+    }
+    my ( undef, $digest ) = _prove_ssl_pair( $cert_file, $key_file );
+    return ( $cert_file, $key_file, $digest );
+}
+
+# _prove_ssl_pair($cert_file, $key_file, $expected_digest)
+# The one proof, run at start() and again in the serving
+# setup that builds the context actually served (CodeRabbit,
+# PR 557): filenames alone carry no proof across that gap, so
+# a pair rotated, replaced or left expired between the start
+# and the setup - or between a serving failure and the
+# supervisor's recovery - was adopted on loadability alone.
+# Setup re-proves the validity window and the pair loading
+# together, and requires the certificate's digest to be the
+# one start() proved: the new pair is a restart's, as the
+# Guide says, never a silent adoption mid-serve.
+# Input: certificate file, key file, and the digest start()
+#        proved, when one stands.
+# Output: (server context, certificate digest); dies with
+#         the certificate sentinel on any unusable pair.
+sub _prove_ssl_pair {
+    my ( $cert_file, $key_file, $expected_digest ) = @_;
+    require IO::Socket::SSL;
+    require IO::Socket::SSL::Utils;
+
+    # Explicit, never transitive (Amazon Q, PR 557): the
+    # X509_free calls below are this module's own, and
+    # IO::Socket::SSL::Utils loading Net::SSLeay behind us is
+    # its implementation detail, not a promise. Required here,
+    # on the TLS road only, so a plain websocket serve still
+    # loads no SSL at all.
+    require Net::SSLeay;
+    require Digest::SHA;
+    # One snapshot per proof (CodeRabbit, PR 557): the file is
+    # read once, and that reading is what is hashed, parsed,
+    # judged for its window and loaded into the context.
+    # Reopening the path at context creation let a pair
+    # replaced between the hashing and the loading serve
+    # under the proved digest - a valid certificate B on the
+    # same key, never judged. The key still loads by path,
+    # and that window is closed by OpenSSL itself: a key that
+    # does not match the snapshot certificate fails the load
+    # (key values mismatch, probed), so only the proved
+    # pair's own key can stand in the context.
+    my $snapshot = eval {
+        open my $fh, '<', $cert_file or die "$!\n";
+        binmode $fh;
+        local $/;
+        my $content = <$fh>;
+        close $fh;
+        $content;
+    };
+    die CERTIFICATE_DEATH . "websocket certificate $cert_file is unusable: "
+      . ( $@ || 'it does not read' ) . "\n"
+      if !defined $snapshot || $snapshot eq '';
+    my $digest = Digest::SHA::sha256_hex($snapshot);
+    die CERTIFICATE_DEATH
+      . "websocket certificate $cert_file is not the pair this start proved; "
+      . "a rotated pair is a restart's\n"
+      if defined $expected_digest && $digest ne $expected_digest;
+
+    # The whole snapshot chain, leaf first, as the chain file
+    # road loaded it: an explicit pair may carry intermediates,
+    # and proving the leaf alone must not strip them.
+    my @blocks =
+      $snapshot =~ /(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)/gs;
+    my @certs;
+    my $parse_error;
+    for my $block (@blocks) {
+        my $parsed = eval { IO::Socket::SSL::Utils::PEM_string2cert($block) };
+        if ( !$parsed ) { $parse_error = $@; last; }
+        push @certs, $parsed;
+    }
+    if ( !@certs || defined $parse_error ) {
+        Net::SSLeay::X509_free($_) for @certs;
+        die CERTIFICATE_DEATH . "websocket certificate $cert_file is unusable: "
+          . ( $parse_error || 'it does not parse as a certificate' ) . "\n";
+    }
+    # CERT_asHash can truly die on a readable certificate (an
+    # unknown subjectAltName type is its own die). That death
+    # becomes a named certificate death here, with every
+    # reading freed - never a bare throw skipping the cleanup,
+    # and never silence, which would let an expired pair with
+    # a strange name slip the window guard whole.
+    my $standing = eval { IO::Socket::SSL::Utils::CERT_asHash( $certs[0] ) };
+    if ( !$standing ) {
+        my $reason = $@ || 'its standing does not read';
+        Net::SSLeay::X509_free($_) for @certs;
+        die CERTIFICATE_DEATH
+          . "websocket certificate $cert_file is unusable: $reason\n";
+    }
+    my $now      = time();
+    my $window_death =
+        defined $standing->{not_after} && $standing->{not_after} <= $now
+      ? "websocket certificate $cert_file has expired\n"
+      : defined $standing->{not_before} && $standing->{not_before} > $now
+      ? "websocket certificate $cert_file is not yet valid\n"
+      : undef;
+    if ( defined $window_death ) {
+        Net::SSLeay::X509_free($_) for @certs;
+        die CERTIFICATE_DEATH . $window_death;
+    }
+    my $context = eval {
+        IO::Socket::SSL::SSL_Context->new(
+            SSL_server   => 1,
+            SSL_cert     => \@certs,
+            SSL_key_file => $key_file,
+        );
+    };
+    if ( !$context ) {
+        my $reason =
+          $@ || IO::Socket::SSL::errstr() || 'the pair does not load';
+
+        # Our leaf reading is still ours on a failed load: a
+        # context that took it holds its own reference, and a
+        # raw X509 pointer destroys nothing when the Perl
+        # scalar goes, so leaving it leaks per failed proof.
+        # The chain is not freed here - a part-built context
+        # may already own it outright.
+        Net::SSLeay::X509_free( $certs[0] );
+        die CERTIFICATE_DEATH
+          . "websocket certificate $cert_file and its key are unusable together: "
+          . $reason . "\n";
+    }
+
+    # The context holds its own reference to the leaf and owns
+    # the chain outright (CTX_add_extra_chain_cert does not
+    # duplicate), so the leaf's reading is freed and the chain
+    # is the context's to release.
+    Net::SSLeay::X509_free( $certs[0] );
+    return ( $context, $digest );
 }
 
 # start()
@@ -120,184 +376,215 @@ sub new {
 # Output: true value.
 sub start {
     my ($self) = @_;
-    return 1 if $self->{running};
+    die $self->{stop_error} if defined $self->{stop_error};
+    if ( $self->{running} ) {
+        # The serving loop lives in a separate companion process, so its
+        # retirement cannot be observed through a GoRoutine channel in the
+        # parent. A live companion means the current start still owns the
+        # listener. An exited companion must pass stop()'s exit-status check
+        # before a replacement generation may start.
+        my $companion = $self->{companion};
+        my $pid = $companion ? $companion->pid : undef;
+        die "WebSocket server is marked running without a companion process\n"
+          if !defined $pid;
+        return 1 if !process_exited($pid);
+        $self->stop();
+    }
+    # A start attempt never carries a previous port: if the
+    # pre-bind proof dies, port() is undef, as documented.
+    $self->{port} = undef;
     my $config   = Developer::Dashboard::Config->for_paths( $self->{paths} );
     my $settings = $config->web_settings;
     my $host     = $settings->{host};
     my $port     = $settings->{websocket_port};
-    my $listener = IO::Socket::INET->new(
-        LocalAddr => $host,
-        LocalPort => $port,
-        Listen    => 32,
-        Proto     => 'tcp',
-        ReuseAddr => 1,
-    ) or die "Unable to bind the websocket listener on $host:$port: $!\n";
-    $self->{listener} = $listener;
+    my $serving_port = _resolve_serving_port( $self, $settings );
+    my @certificate_hosts = @{ $settings->{ssl_subject_alt_names} || [] };
+    my $requested_web_host = $ENV{DEVELOPER_DASHBOARD_WEB_HOST};
+    push @certificate_hosts, $requested_web_host
+      if defined $requested_web_host
+      && length $requested_web_host
+      && !grep { $_ eq $requested_web_host } @certificate_hosts;
+    # Issue 547: the pair is proven before the bind, so an
+    # unusable certificate is a failed start with no port held
+    # and nothing serving plain under an ssl construction.
+    my ( $ssl_cert_file, $ssl_key_file, $ssl_cert_digest ) =
+      $self->{ssl}
+      ? $self->_ssl_pair_or_die( $host, \@certificate_hosts,
+            $settings->{ssl_validity_days} )
+      : ( undef, undef, undef );
     $self->{host}     = $host;
-    $self->{port}     = $listener->sockport;
-    my $wg_added = 0;
-    my $launched = 0;
+    $self->{port}     = undef;
     my $started  = eval {
         $self->{producer_map} = {};
         $self->_drain_registry;
-        # A cancelled context keeps its cancelled state under its name
-        # in the engine, so each start generation gets a fresh run
-        # context name; a restarted server must not inherit the
-        # previous generation's cancellation. The setup outcome
-        # channel is per generation for the same reason.
+        # Each companion launch receives a fresh generation and registry
+        # path. The child owns its GoRoutine setup channel; readiness and
+        # setup errors cross the process boundary through the private pipe.
         $self->{generation}++;
         $self->{ctx_run} = "ws:$self->{id}:run:g$self->{generation}";
         my $chan_setup = "ws:$self->{id}:setup:g$self->{generation}";
-        channel( slot => $chan_setup, 1 );
-
-        # Issue 479: the teardown's verdict channel, per
-        # generation as the setup one is. The serving routine
-        # is the only witness to whether its producers
-        # stopped, and the waitgroup says only that the
-        # routine ended - a routine whose loop threw, or whose
-        # KILL left a family standing, ended exactly the same
-        # way, and stop() returned success over both.
         $self->{chan_stop} = "ws:$self->{id}:stop:g$self->{generation}";
         $self->{stop_error} = undef;
-        channel( slot => $self->{chan_stop}, 64 );
-        context( background  => $self->{ctx_root} );
-        context( with_cancel => $self->{ctx_run}, parent => $self->{ctx_root} );
-        waitgroup( add => $self->{wg}, 1 );
-        $wg_added = 1;
+        my $paths = $self->{paths};
+        my ( $registry_fh, $registry_file ) = tempfile(
+            'dd-ws-registry-XXXXXXXX',
+            DIR    => $paths->temp_root,
+            UNLINK => 0,
+        );
+        $self->{registry_file} = $registry_file;
+        close $registry_fh or die "cannot close WebSocket registry placeholder: $!\n";
+        unlink $registry_file or die "cannot prepare WebSocket registry path: $!\n";
         my $cfg = {
-            paths        => $self->{paths},
+            paths        => {
+                home            => $paths->home,
+                app_name        => $paths->app_name,
+                cwd             => $paths->{cwd},
+                workspace_roots => [ $paths->workspace_roots ],
+                project_roots   => [ $paths->project_roots ],
+                named_paths     => $paths->named_paths,
+            },
             host         => $host,
+            port         => $port,
+            serving_port => $serving_port,
             wide_open    => $host eq '0.0.0.0' ? 1 : 0,
             windows      => is_windows() ? 1 : 0,
             idle_seconds => $self->{idle_seconds},
             handshake_seconds => $self->{handshake_seconds},
             liveness_seconds => $self->{liveness_seconds},
-            listener_fd  => fileno($listener),
-            chan_registry => $self->{chan_registry},
-            chan_setup    => $chan_setup,
-            chan_stop     => $self->{chan_stop},
-            ctx_run       => $self->{ctx_run},
-            wg            => $self->{wg},
+            ready_dir     => $paths->temp_root,
+            registry_file => $registry_file,
+            ssl          => $self->{ssl},
+            ssl_cert_file => $ssl_cert_file,
+            ssl_key_file  => $ssl_key_file,
+            ssl_cert_digest => $ssl_cert_digest,
+            runtime_environment => _encode_environment_pairs( \%ENV, [ runtime_environment_keys() ] ),
+            command_environment => _encode_environment_pairs( \%ENV ),
         };
+        require Developer::Dashboard::WebSocket::Companion;
+        $self->{companion} = Developer::Dashboard::WebSocket::Companion->new;
         $self->{running} = 1;
-        go sub { _serve($cfg) };
-        $launched = 1;
-        $self->_await_setup($cfg);
+        $self->{companion}->start($cfg);
+        $self->{port} = $self->{companion}->wait_ready( $self->{setup_seconds} );
         1;
     };
     if ( !$started ) {
         my $error = $@ || 'unknown error';
-        # The cleanup half of the lifecycle rule. A launched routine
-        # is told through its generation context to leave without
-        # serving (a routine still inside a blocked setup meets the
-        # cancellation at its first slice check and marks the
-        # waitgroup done itself; one that never returns holds that
-        # count, the known limit). A waitgroup count added for a
-        # routine that never launched is balanced here.
-        if ($launched) {
-            eval { context( cancel => $self->{ctx_run} ) };
+        # Startup cleanup must stop the exact companion that was launched.
+        # If child teardown cannot be confirmed, retain its ownership and
+        # registry state so a later stop can retry instead of reporting a
+        # clean failed start over a live listener.
+        my $cleanup_error;
+        if ( $self->{companion} ) {
+            eval { $self->{companion}->stop; 1 } or $cleanup_error = $@ || 'unknown companion cleanup error';
         }
-        elsif ($wg_added) {
-            waitgroup( done => $self->{wg} );
+        if ( !defined $cleanup_error
+            && defined $self->{registry_file} && -e $self->{registry_file} ) {
+            unlink $self->{registry_file}
+              or $cleanup_error ||= "cannot remove WebSocket registry file: $!\n";
         }
-        $self->{running} = 0;
-        if ( $self->{listener} ) {
-            # The shutdown matters, not just the close: the
-            # serving routine's interpreter was cloned at go time
-            # and holds a duplicate of this descriptor, so closing
-            # this handle alone leaves the socket bound and
-            # accepting for as long as that routine lives - the
-            # exact state this cleanup exists to prevent.
-            # shutdown acts on the socket itself, for every
-            # descriptor that refers to it.
-            eval { shutdown( $self->{listener}, 2 ) };
-            close $self->{listener};
-            $self->{listener} = undef;
+        if ( defined $cleanup_error && $cleanup_error ne '' ) {
+            $self->{stop_error} = "WebSocket startup cleanup also failed: $cleanup_error";
+            $error .= $self->{stop_error};
         }
-        $self->{port}         = undef;
-        $self->{producer_map} = {};
+        else {
+            $self->{running} = 0;
+            $self->{port} = undef;
+            $self->{producer_map} = {};
+            delete $self->{registry_file};
+            delete $self->{stop_error};
+        }
         die $error;
     }
     return 1;
 }
 
 # _await_setup($cfg)
-# Waits for the serving routine's first setup outcome on the
-# generation's outcome channel, in a bounded poll. Returns when
-# the outcome is ok; dies carrying the setup error when it is a
-# failure, and dies naming the bound when no outcome arrives
-# within setup_seconds (a setup that blocks must not leave
-# start() waiting on it forever).
+# Waits for the companion's readiness record within setup_seconds. Returns
+# after the child reports its bound listener; dies with the child's setup
+# error or the timeout when readiness is not published.
 # Input: configuration hash reference from start().
 # Output: true value.
 sub _await_setup {
     my ( $self, $cfg ) = @_;
-    my $deadline = Time::HiRes::time() + $self->{setup_seconds};
-    while (1) {
-        my $outcome;
-        my $which = choose(
-            { receive => $cfg->{chan_setup}, into => \$outcome },
-            { default => 1 },
-        );
-        if ( $which >= 0 ) {
-            return 1 if ref $outcome eq 'ARRAY' && $outcome->[0] eq 'ok';
-            my $error = ref $outcome eq 'ARRAY' && defined $outcome->[1]
-              ? $outcome->[1]
-              : 'unknown error';
-            $error .= "\n" if $error !~ /\n\z/;
-            die $error;
-        }
-        die "websocket serving setup did not complete within $self->{setup_seconds} seconds\n"
-          if Time::HiRes::time() >= $deadline;
-        Time::HiRes::sleep(0.005);
-    }
+    die "WebSocket companion is not available for setup wait\n"
+      if !$self->{companion};
+    $self->{port} = $self->{companion}->wait_ready( $self->{setup_seconds} );
+    return 1;
 }
 
 # stop()
-# Cancels the serving routine's context, waits for the routine to
-# finish through the waitgroup, and closes the listener, so the
-# websocket port refuses connections once stop() returns.
-# Issue 479: the waitgroup proves the routine ended, never that
-# its producers did, so the teardown's failures ride their own
-# channel (see _report_stop_failure) and are judged here: a
-# family standing through its KILL, a teardown or serving
-# loop that threw - each
-# dies loudly, the producer record retained and the failure kept
-# on the object, so a second stop() repeats the verdict instead
-# of reading not-running as stopped. The listener closes either
-# way: the port is not what the survivors need kept.
-# Input: none.
+# Stops the owned companion and confirms that its listener process has
+# exited, so the websocket port refuses connections once stop() returns.
+# The child reports an explicit teardown failure and nonzero process
+# status when its serving loop or producers did not stop cleanly. Those
+# results are surfaced here; running, companion and registry state stay
+# available for retry until child exit and registry cleanup are confirmed.
+# Input: optional absolute shared stop deadline in seconds since the epoch.
 # Output: true value, or dies naming what was not proven stopped.
 sub stop {
-    my ($self) = @_;
+    my ( $self, $shared_deadline ) = @_;
     die $self->{stop_error} if !$self->{running} && $self->{stop_error};
     return 1 if !$self->{running};
-    context( cancel => $self->{ctx_run} );
-    waitgroup( wait => $self->{wg} );
-    $self->{running} = 0;
-    my @failures;
-    while ( $self->{chan_stop} ) {
-        my $failure;
-        my $which = choose(
-            { receive => $self->{chan_stop}, into => \$failure },
-            { default => 1 },
-        );
-        last if $which < 0;
-        push @failures, $failure if defined $failure && $failure ne '';
+    if ( !$self->{companion_stopped} ) {
+        my $stopped = eval { $self->{companion}->stop($shared_deadline) };
+        my $stop_error = $@;
+        if ( !$stopped ) {
+            $self->{stop_error} = $stop_error || "WebSocket companion did not stop cleanly\n";
+            die $self->{stop_error};
+        }
+        $self->{companion_stopped} = 1;
     }
-    if ( $self->{listener} ) {
-        push @failures, "the websocket listener did not close: $!"
-          if !close $self->{listener};
-        $self->{listener} = undef;
-    }
-    if (@failures) {
-        $self->{stop_error} =
-          "websocket server did not stop cleanly; record retained: "
-          . join( '; ', @failures ) . "\n";
+    my $registry_clean = eval {
+        $self->_drain_registry if defined $self->{registry_file} && -e $self->{registry_file};
+        if ( defined $self->{registry_file} && -e $self->{registry_file} ) {
+            unlink $self->{registry_file}
+              or die "cannot remove WebSocket registry file: $!\n";
+        }
+        1;
+    };
+    if ( !$registry_clean ) {
+        $self->{stop_error} = $@ || "WebSocket registry cleanup failed\n";
         die $self->{stop_error};
     }
+    $self->{running} = 0;
+    $self->{listener} = undef;
+    delete $self->{registry_file};
     $self->{producer_map} = {};
+    delete $self->{companion_stopped};
+    delete $self->{stop_error};
     return 1;
+}
+
+# _encode_environment_pairs($environment, $keys)
+# Encodes environment names and values as base64 byte pairs for the private
+# companion startup frame. Input: environment hash reference and optional
+# allowlist array reference. Output: array reference of encoded key/value pairs.
+sub _encode_environment_pairs {
+    my ( $environment, $keys ) = @_;
+    die "companion environment source must be a hash reference\n"
+      if ref $environment ne 'HASH';
+    die "companion environment allowlist must be an array reference\n"
+      if defined $keys && ref $keys ne 'ARRAY';
+    my @names = defined $keys ? @{$keys} : sort keys %{$environment};
+    for my $name (@names) {
+        die "companion environment keys must be non-empty scalars without '=' or NUL\n"
+          if !defined $name || ref $name || $name eq '' || $name =~ /[=\0]/;
+    }
+    my %seen;
+    @names = grep {
+        !$seen{$_}++ && exists $environment->{$_} && defined $environment->{$_}
+    } @names;
+    my @pairs;
+    for my $name (@names) {
+        my $value = $environment->{$name};
+        die "companion environment values must be defined scalars without NUL\n"
+          if !defined $value || ref $value || $value =~ /\0/;
+        my ( $key_bytes, $value_bytes ) = ( $name, $value );
+        utf8::encode($key_bytes) if utf8::is_utf8($key_bytes);
+        utf8::encode($value_bytes) if utf8::is_utf8($value_bytes);
+        push @pairs, [ encode_base64( $key_bytes, q{} ), encode_base64( $value_bytes, q{} ) ];
+    }
+    return \@pairs;
 }
 
 # _report_stop_failure($cfg, $failure)
@@ -312,8 +599,9 @@ sub stop {
 # Output: nothing.
 sub _report_stop_failure {
     my ( $cfg, $failure ) = @_;
-    return if !$cfg->{chan_stop};
     chomp $failure;
+    $cfg->{stop_failure} ||= $failure;
+    return if !$cfg->{chan_stop};
     choose( { send => [ $cfg->{chan_stop}, $failure ] }, { default => 1 } );
     return;
 }
@@ -324,6 +612,23 @@ sub _report_stop_failure {
 sub port {
     my ($self) = @_;
     return $self->{port};
+}
+
+# _run_companion($cfg)
+# Runs the WebSocket supervisor in its dedicated companion process.
+# Input: decoded startup configuration with reconstructed PathRegistry and
+# private control/readiness paths. Output: nothing; the routine returns only
+# after EOF-driven listener and producer teardown.
+sub _run_companion {
+    my ($cfg) = @_;
+    die "WebSocket companion configuration must be a hash reference\n"
+      if ref $cfg ne 'HASH';
+    die "WebSocket companion paths must be a PathRegistry object\n"
+      if !ref $cfg->{paths} || !$cfg->{paths}->isa('Developer::Dashboard::PathRegistry');
+    die "WebSocket companion readiness file is required\n"
+      if !defined $cfg->{ready_file} || ref $cfg->{ready_file};
+    _serve($cfg);
+    return;
 }
 
 # producer_count($identity?)
@@ -367,6 +672,23 @@ sub producer_count {
 # Output: nothing.
 sub _drain_registry {
     my ($self) = @_;
+    if ( $self->{running} && defined $self->{registry_file} && -e $self->{registry_file} ) {
+        my $fh = _open_registry_for_read( $self->{registry_file} );
+        if ( !$fh ) {
+            return if $!{ENOENT};
+            die "cannot read WebSocket producer registry: $!\n";
+        }
+        my %current;
+        while ( my $line = <$fh> ) {
+            die "WebSocket producer registry contains an invalid identity record\n"
+              if $line !~ /\A(?:[0-9a-f]{2})+\n\z/;
+            my $bytes = pack 'H*', substr( $line, 0, -1 );
+            $current{ Encode::decode( 'UTF-8', $bytes, Encode::FB_DEFAULT() ) } = 1;
+        }
+        close $fh or die "cannot close WebSocket producer registry: $!\n";
+        $self->{producer_map} = \%current;
+        return;
+    }
     while (1) {
         my $snapshot;
         my $which = choose(
@@ -389,6 +711,15 @@ sub _drain_registry {
         }
     }
     return;
+}
+
+# _open_registry_for_read($path)
+# Opens one producer registry snapshot as raw bytes. Input: registry file path.
+# Output: open file handle, or undef with the operating-system error in $!.
+sub _open_registry_for_read {
+    my ($path) = @_;
+    open my $fh, '<:raw', $path or return;
+    return $fh;
 }
 
 # _subscription_form($producer)
@@ -542,11 +873,16 @@ sub _handle_send {
         return;
     }
     my $producer = $resolved;
+    if ( _no_editor_now($cfg) ) {
+        _send_refusal( $state, $client, $form,
+            "Send refused: dashboard is running in read-only no-editor mode" );
+        return;
+    }
     if ( $producer->{kind} ne 'cmd' || $producer->{internal_status} ) {
         _send_refusal( $state, $client, $form, "Send refused: '$form' takes no input" );
         return;
     }
-    if ( !$producer->{pid} || $producer->{terminating_at} ) {
+    if ( ( !$producer->{pid} && !$producer->{hook_pending} ) || $producer->{terminating_at} ) {
         _send_refusal( $state, $client, $form,
             "Send refused: the command for '$form' has ended" );
         return;
@@ -666,9 +1002,21 @@ sub _parse_subscription {
         my ( $name, $rest ) = split /:/, $1, 2;
         return ( undef, 'Subscription refused: malformed subscription (an attach needs a name and a command)' )
           if !defined $rest;
-        my ( $command, $args ) = split /\?/, $rest, 2;
-        return ( undef, 'Subscription refused: an attach takes no arguments - it names the id and claims none' )
-          if defined $args;
+        my ( $command, $metadata ) = split /\?/, $rest, 2;
+        my $attempt_id;
+        if ( defined $metadata ) {
+            return ( undef, 'Subscription refused: an attach takes no arguments - it names the id and claims none' )
+              if $metadata !~ /\Aattach_attempt_id=([0-9]{1,20})\z/;
+            $attempt_id = $1;
+        }
+        else {
+            # Keep the original suffix form for raw clients. A bridge
+            # attaching a command whose name contains a hash uses the
+            # metadata form above so a terminal #digits stays literal.
+            $attempt_id = $1 if $command =~ s/#([0-9]{1,20})\z//;
+            return ( undef, 'Subscription refused: malformed subscription (invalid attach attempt id)' )
+              if index( $command, '#' ) >= 0;
+        }
         return ( undef, 'Subscription refused: malformed subscription (an attach needs a command)' )
           if $command eq '';
         return (
@@ -678,6 +1026,7 @@ sub _parse_subscription {
                 name     => $name,
                 command  => $command,
                 args     => undef,
+                ( defined $attempt_id ? ( attempt_id => $attempt_id ) : () ),
                 identity => _cmd_identity( $name, $command, undef ),
             },
             undef
@@ -754,15 +1103,20 @@ sub _cmd_identity {
 # Output: the standing producer record, or undef.
 sub _id_run_for {
     my ( $state, $parsed ) = @_;
+    my $pending_fallback;
     for my $candidate ( values %{ $state->{producers} } ) {
         next if $candidate->{kind} ne 'cmd' || $candidate->{internal_status};
         next if ( $candidate->{form} // '' ) ne 'colon';
         next if $candidate->{terminating_at};
         next if $candidate->{name} ne $parsed->{name};
         next if $candidate->{command} ne $parsed->{command};
+        if ( $candidate->{hook_pending} ) {
+            $pending_fallback ||= $candidate;
+            next;
+        }
         return $candidate;
     }
-    return undef;
+    return $pending_fallback;
 }
 
 # _replace_id_run($state, $old, $new)
@@ -778,7 +1132,9 @@ sub _id_run_for {
 # record freeing as they fall due), never at the idle grace. The
 # new run is already
 # created and registered when this runs, so a creation failure
-# leaves the old run standing untouched.
+# leaves the old run standing untouched. Retiring a hook-pending old run marks
+# it cancelled so a completed hook result is drained without starting its
+# command, and its identity stays reserved until its termination targets end.
 # Input: serving state, the old and new producer records.
 # Output: nothing.
 sub _replace_id_run {
@@ -794,12 +1150,11 @@ sub _replace_id_run {
     _warn_table_absent() if $absent;
     _termination_term_step( $table, $rows, $old );
     $old->{terminating_at} = time();
+    $old->{hook_cancelled} = 1 if $old->{hook_pending};
     if ( !$old->{pid} && !$old->{escape_warned}
         && !keys %{ $old->{termination_targets} || {} } )
     {
-        _close_producer_files($old);
-        delete $state->{producers}{ $old->{identity} };
-        $state->{dirty} = 1;
+        _finish_ended_producer( $state, $old );
     }
     return;
 }
@@ -814,6 +1169,28 @@ sub _replace_id_run {
 sub _all_producers {
     my ($state) = @_;
     return ( values %{ $state->{producers} }, @{ $state->{dying} || [] } );
+}
+
+# _cancelled_named_command_run($state, $parsed)
+# Finds a cancelled colon-form command whose hook descendants are still
+# terminating for the parsed named command.
+# Input: serving state and parsed command subscription.
+# Output: the matching cancelled producer, or undef when no reservation applies.
+sub _cancelled_named_command_run {
+    my ( $state, $parsed ) = @_;
+    return undef if ref $parsed ne 'HASH'
+      || $parsed->{kind} ne 'cmd'
+      || ( $parsed->{form} // '' ) ne 'colon';
+    for my $candidate ( _all_producers($state) ) {
+        next if $candidate->{kind} ne 'cmd'
+          || !$candidate->{hook_cancelled}
+          || !$candidate->{terminating_at}
+          || ( $candidate->{form} // '' ) ne 'colon'
+          || $candidate->{name} ne $parsed->{name}
+          || $candidate->{command} ne $parsed->{command};
+        return $candidate;
+    }
+    return undef;
 }
 
 # _displace_terminating($state, $producer)
@@ -838,6 +1215,24 @@ sub _displace_terminating {
       if !grep { $_ == $producer } @{ $state->{dying} || [] };
     $state->{dirty} = 1;
     return;
+}
+
+# _finish_ended_producer($state, $producer)
+# Releases an ended producer or retains it for a later result-file cleanup
+# retry while freeing its identity for a replacement producer.
+# Input: serving state and ended producer record.
+# Output: true when the producer was forgotten, false while cleanup is pending.
+sub _finish_ended_producer {
+    my ( $state, $producer ) = @_;
+    if ( !_close_producer_files($producer) ) {
+        _displace_terminating( $state, $producer );
+        $producer->{files_cleanup_pending} = 1;
+        $state->{dirty} = 1;
+        return 0;
+    }
+    _forget_producer( $state, $producer );
+    $state->{dirty} = 1;
+    return 1;
 }
 
 # _forget_producer($state, $producer)
@@ -932,7 +1327,9 @@ sub _serve {
             my $err = $@ || 'unknown error';
             chomp $err;
             if ($first) {
-                channel( send => $cfg->{chan_setup}, [ 'failed', $err ] );
+                Developer::Dashboard::WebSocket::Companion::publish_ready(
+                    $cfg->{ready_file}, { ok => 0, error => $err } )
+                  if $cfg->{ready_file};
                 last;
             }
             $setup_failures++;
@@ -954,27 +1351,37 @@ sub _serve {
             last;
         }
         if ($first) {
-            channel( send => $cfg->{chan_setup}, ['ok'] );
+            Developer::Dashboard::WebSocket::Companion::publish_ready(
+                $cfg->{ready_file}, { ok => 1, port => $state->{listener}->sockport } )
+              if $cfg->{ready_file};
             $first = 0;
         }
         my $finished = eval { _serve_loop( $cfg, $state ); 1 };
         if ( !$finished ) {
             my $err = $@ || 'unknown error';
-            warn "websocket serving loop failed: $err";
-
-            # Issue 479: a loop that threw never proved its
-            # teardown - the throw may be the teardown itself,
-            # or may have skipped it whole, producers and all.
-            # The retry below serves a fresh state; it does not
-            # stop the old one's families, so the failure
-            # stands for stop() to die over.
-            _report_stop_failure( $cfg,
-                "the serving loop failed and its producers were "
-                  . "not proven stopped: $err" );
+            chomp $err;
+            warn "websocket serving loop failed: $err\n";
+            my $teardown = eval { _teardown_serving_state( $cfg, $state ) };
+            if (!$teardown) {
+                my $cleanup_error = $@ || 'unknown serving-state cleanup error';
+                chomp $cleanup_error;
+                $teardown = ["the serving loop failed and cleanup threw: $cleanup_error"];
+            }
+            if ( @{$teardown} ) {
+                _report_stop_failure( $cfg, $_ ) for @{$teardown};
+                die "websocket companion teardown failed: $cfg->{stop_failure}\n"
+                  if defined $cfg->{stop_failure} && $cfg->{stop_failure} ne '';
+            }
+            warn "websocket serving loop recovered after confirmed producer and listener cleanup\n";
         }
+        die "websocket companion teardown failed: $cfg->{stop_failure}\n"
+          if defined $cfg->{stop_failure} && $cfg->{stop_failure} ne '';
+        last if $cfg->{control_pipe} && Developer::Dashboard::GoRoutine::stdin_eof();
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         Time::HiRes::sleep(0.25);
     }
+    channel( send => $cfg->{chan_retired}, ['retired'] )
+      if $cfg->{chan_retired};
     waitgroup( done => $cfg->{wg} );
     return;
 }
@@ -1001,7 +1408,7 @@ sub _guard {
 
 # _serve_setup($cfg)
 # The serving routine's setup phase: builds the collaborators the
-# loop serves with and adopts the listener duplicate. Everything
+# loop serves with and binds its own listener. Everything
 # here runs before a single connection is served, and a failure
 # here is a setup failure - the supervisor and start() treat it
 # apart from a serving failure (see _serve and start()).
@@ -1084,11 +1491,49 @@ sub _serve_setup {
     # that as this generation's exit (see _serve).
     return undef
       if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
-    my $listener    = IO::Socket::INET->new_from_fd( $cfg->{listener_fd}, 'r+' )
-      or die "Unable to adopt the websocket listener: $!\n";
+    my $listener;
+    if ( defined $cfg->{listener_fd} ) {
+        $listener = IO::Socket::INET->new_from_fd( $cfg->{listener_fd}, 'r+' )
+          or die "Unable to adopt the websocket listener: $!\n";
+    }
+    else {
+        $listener = IO::Socket::INET->new(
+            LocalAddr => $cfg->{host},
+            LocalPort => $cfg->{port},
+            Listen    => 32,
+            Proto     => 'tcp',
+            ReuseAddr => 1,
+        ) or die "Unable to bind the websocket listener on $cfg->{host}:$cfg->{port}: $!\n";
+    }
+    $cfg->{port} = $listener->sockport;
     $listener->blocking(0);
 
+    # Issue 547: the one TLS context every accept reuses, built
+    # here, inside the serving routine's own interpreter, from
+    # the pair start() proved before the bind. Never in start():
+    # a Net::SSLeay context is a raw pointer, and no raw pointer
+    # crosses the clone into this routine. Never per accept
+    # either: the pair is proven at start and again here, and
+    # no accept reads it from disk, so a pair deleted or
+    # rotated after the start changes
+    # nothing for the connections this listener serves - the
+    # new pair is a restart's, proven at that start as this one
+    # was. A pair that will not load here (deleted between the
+    # proof and this setup is the shape) is a setup failure
+    # naming the certificate, never a listener that closes
+    # every client in silence.
+    my $ssl_context;
+    if ( $cfg->{ssl} ) {
+        ( $ssl_context ) = _prove_ssl_pair(
+            $cfg->{ssl_cert_file}, $cfg->{ssl_key_file}, $cfg->{ssl_cert_digest} );
+    }
+
     return {
+        ssl_context => $ssl_context,
+        tls_failures => 0,        # failed TLS upgrades and handshakes, counted
+        handshake_refusals => 0,  # connections past the handshake cap, counted
+        serving_port => $cfg->{serving_port},
+        listener_port => $listener->sockport,
         listener  => $listener,
         clients   => {},    # fd => client record
         producers => {},    # identity => producer record
@@ -1128,6 +1573,7 @@ sub _serve_loop {
     my $listener   = $state->{listener};
 
     while (1) {
+        last if $cfg->{control_pipe} && Developer::Dashboard::GoRoutine::stdin_eof();
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         last if -e $state->{force_exit};
 
@@ -1146,7 +1592,10 @@ sub _serve_loop {
             my $client = $state->{clients}{$fd} or next;
             _guard( 'flush', sub { _flush_client( $state, $client ) } );
         }
+        _guard( 'tls handshake', sub { _advance_tls_clients( $cfg, $state ) } );
+        _guard( 'tls pending', sub { _read_tls_pending( $cfg, $state, $collectors, $sessions, $dispatcher ) } );
         _guard( 'flush pending', sub { _flush_pending($state) } );
+        _guard( 'session sweep', sub { _sweep_session_bound( $cfg, $state ) } );
         _guard( 'producer tick', sub { _tick_producers( $cfg, $state, $collectors ) } );
         _guard( 'idle reap',     sub { _reap_idle( $cfg, $state ) } );
         _guard( 'handshake reap', sub { _reap_handshakes( $cfg, $state ) } );
@@ -1186,25 +1635,93 @@ sub _serve_loop {
         chomp $error;
         @failures = ("the producer teardown threw: $error");
     }
-    _report_stop_failure( $cfg, $_ ) for @failures;
     for my $producer ( _all_producers($state) ) {
-        _close_producer_files($producer);
+        if ( !_close_producer_files($producer) ) {
+            push @failures, 'producer result channel file cleanup remains pending';
+        }
     }
+    _report_stop_failure( $cfg, $_ ) for @failures;
     for my $client ( values %{ $state->{clients} } ) {
-        close $client->{sock};
+        _close_client_socket( $client->{sock} );
     }
+    $state->{clients}     = {};
+    $state->{ssl_context} = undef;
     close $listener;
 
     # Issue 479: an empty registry is a stopped claim. Where
     # the teardown refused, threw or left anyone standing, the
     # record stands as it was and nothing publishes it away;
     # stop() dies over the channel's verdict beside it.
-    if ( !@failures ) {
+    if ( !@failures && !$cfg->{stop_failure} ) {
         $state->{producers} = {};
         $state->{dying}     = [];
         _publish_registry( $cfg, $state );
     }
     return;
+}
+
+# _teardown_serving_state($cfg, $state)
+# Retries generation cleanup after an unexpected serving-loop exception.
+# Inputs are the serving configuration and one generation's state. Output is
+# an array reference of visible failures; an empty array confirms cleanup.
+sub _teardown_serving_state {
+    my ( $cfg, $state ) = @_;
+    die "WebSocket serving teardown configuration must be a hash reference\n"
+      if ref $cfg ne 'HASH';
+    die "WebSocket serving teardown state must be a hash reference\n"
+      if ref $state ne 'HASH';
+    my @commands = grep {
+        $_->{kind} eq 'cmd'
+          && ( $_->{pid}
+            || keys %{ $_->{census} || {} }
+            || keys %{ $_->{termination_targets} || {} } )
+    } _all_producers($state);
+    my @failures;
+    my $terminated = eval {
+        @failures = _terminate_with_escalation(@commands);
+        1;
+    };
+    if ( !$terminated ) {
+        my $error = $@ || 'unknown error';
+        chomp $error;
+        @failures = ("the producer teardown threw: $error");
+    }
+    for my $producer ( _all_producers($state) ) {
+        my $released;
+        my $closed = eval { $released = _close_producer_files($producer); 1 };
+        if ( !$closed || !$released ) {
+            my $error = $@ || 'unknown producer file cleanup error';
+            $error = 'result channel file cleanup remains pending' if $closed && !$released;
+            chomp $error;
+            push @failures, "the producer files could not be closed: $error";
+        }
+    }
+    for my $client ( values %{ $state->{clients} || {} } ) {
+        my $closed = eval { _close_client_socket( $client->{sock} ); 1 };
+        if (!$closed) {
+            my $error = $@ || 'unknown client cleanup error';
+            chomp $error;
+            push @failures, "a WebSocket client could not be closed: $error";
+        }
+    }
+    $state->{clients}     = {};
+    $state->{ssl_context} = undef;
+    if ( $state->{listener} ) {
+        close $state->{listener}
+          or push @failures, "the WebSocket listener could not be closed: $!";
+        $state->{listener} = undef;
+    }
+    if ( !@failures && !$cfg->{stop_failure} ) {
+        $state->{producers} = {};
+        $state->{dying}     = [];
+        my $published = eval { _publish_registry( $cfg, $state ); 1 };
+        if (!$published) {
+            my $error = $@ || 'unknown registry publication error';
+            chomp $error;
+            push @failures, "the empty producer registry could not be published: $error";
+        }
+    }
+    return \@failures;
 }
 
 # _select_sets($state, $clients, $with_listener)
@@ -1305,39 +1822,87 @@ sub _select_ready {
 # in the handshake state.
 # Input: configuration and serving state.
 # Output: nothing.
+# _note_counted($state, $key, $what)
+# Issue 547: counts one refused or failed connection event in
+# the serving state and logs it with its running count - the
+# first, and every 64th after it, so a run of plain clients
+# against the TLS listener, or of connections past the
+# handshake cap, is on the record without the log carrying a
+# line per connection. Nothing here closes in silence.
+# Input: serving state, the counter's key and what happened.
+# Output: nothing.
+sub _note_counted {
+    my ( $state, $key, $what ) = @_;
+    my $count = ++$state->{$key};
+    warn "websocket serving: $what (count $count)\n"
+      if $count == 1 || $count % 64 == 0;
+    return;
+}
+
 sub _accept_clients {
     my ( $cfg, $state ) = @_;
-    # The handshake phase is bounded by MAX_CLIENTS like the
-    # open phase (issue 549 security scan): a socket that never
-    # speaks stands until the reap, so an uncapped accept is an
-    # uncapped descriptor table. Counted before the loop and
-    # carried through it, so a bulk backlog cannot jump the
-    # cap in one call; connections past it are accepted and
-    # closed, never left pending to spin the listener.
-    my $handshaking = grep { ( $_->{phase} // '' ) eq 'handshake' }
-      values %{ $state->{clients} };
+    # The existing plain-WebSocket cap remains MAX_CLIENTS.
+    # TLS also counts its in-progress TLS phase against
+    # MAX_HANDSHAKE_CLIENTS, apart from open clients. Count
+    # before the loop and carry it through the backlog so a
+    # bulk accept cannot jump either cap in one call.
+    my $handshaking = grep {
+        ( $_->{phase} // '' ) eq 'handshake'
+          || ( $cfg->{ssl} && ( $_->{phase} // '' ) eq 'tls' )
+    } values %{ $state->{clients} };
+    my $handshake_limit = $cfg->{ssl} ? MAX_HANDSHAKE_CLIENTS : MAX_CLIENTS;
     while ( my $sock = $state->{listener}->accept ) {
-        if ( $handshaking >= MAX_CLIENTS ) {
+        if ( $handshaking >= $handshake_limit ) {
             close $sock;
+            _note_counted( $state, 'handshake_refusals',
+                'a connection was refused at accept: the handshake cap of '
+                  . $handshake_limit . ' stands full' )
+              if $cfg->{ssl};
             next;
         }
         $handshaking++;
         $sock->blocking(0);
         my $peer = $sock->peerhost;
         my $fd   = fileno $sock;
+        my $phase = 'handshake';
+        if ( $cfg->{ssl} ) {
+            # Issue 547: the accepted socket is upgraded in
+            # place, handshake not started - the loop drives
+            # it a slice at a time (see _advance_tls_clients),
+            # so a plain client held open, or one that stalls
+            # mid-ClientHello, wedges no other connection.
+            require IO::Socket::SSL;
+            # The setup's one context, reused: no certificate
+            # or key is read from disk here.
+            my $upgraded = IO::Socket::SSL->start_SSL(
+                $sock,
+                SSL_server         => 1,
+                SSL_reuse_ctx      => $state->{ssl_context},
+                SSL_startHandshake => 0,
+            );
+            if ( !$upgraded ) {
+                close $sock;
+                _note_counted( $state, 'tls_failures',
+                    'a TLS upgrade failed at accept and the connection was closed: '
+                      . ( IO::Socket::SSL::errstr() || 'no reason given' ) );
+                next;
+            }
+            $phase = 'tls';
+        }
         $state->{clients}{$fd} = {
             sock        => $sock,
             fd          => $fd,
-            phase       => 'handshake',
-            accepted_at => time(),
+            phase       => $phase,
+            accepted_at => _monotonic_now(),
             in          => '',
             out         => '',
             cookie      => undef,
             peer        => $peer,
             # The one peer decision for this connection, taken at
             # accept time from the kernel-supplied address through
-            # Auth's IP semantics: the command-subscription gate
-            # consults it, and send inherits its standing from the
+            # Auth's IP semantics, never the bind host: the
+            # subscription gate consults it for every kind, and
+            # send inherits its standing from the
             # subscription the decision admitted. An address that
             # could not be obtained is not loopback (fail closed).
             peer_is_loopback => $state->{auth}->ip_is_loopback($peer) ? 1 : 0,
@@ -1345,13 +1910,81 @@ sub _accept_clients {
             frag_data   => '',
             subs        => {},
             ended_subs  => {},
-            last_sent_at => time(),
+            last_sent_at => _monotonic_now(),
             # Issue 549: the last-received clock, stamped at
             # accept and on every frame, pong included.
-            last_received_at => Time::HiRes::time(),
+            last_received_at => _monotonic_now(),
             last_ping_at     => undef,
             liveness_seq     => 0,
         };
+    }
+    return;
+}
+
+# _advance_tls_clients($cfg, $state)
+# Issue 547: drives every connection still in its TLS
+# handshake one non-blocking step. A handshake that completes
+# joins the ordinary websocket handshake phase on the same
+# socket; one that wants more bytes in either direction stands
+# for the next slice, bounded by the same handshake reap as a
+# stalled upgrade; one that fails - a plain client against
+# the TLS listener is the staged case - is dropped on the
+# usual path without taking the loop, or any other client,
+# down with it.
+# Input: configuration and serving state.
+# Output: nothing.
+sub _advance_tls_clients {
+    my ( $cfg, $state ) = @_;
+    return if !$cfg->{ssl};
+    my @clients = grep { $_->{phase} eq 'tls' } values %{ $state->{clients} };
+    for my $client (@clients) {
+        my $done = $client->{sock}->accept_SSL;
+        if ($done) {
+            $client->{phase} = 'handshake';
+            next;
+        }
+        my $want = $IO::Socket::SSL::SSL_ERROR;
+        my $wants_read  = defined $want && $want == IO::Socket::SSL::SSL_WANT_READ();
+        my $wants_write = defined $want && $want == IO::Socket::SSL::SSL_WANT_WRITE();
+        next if $wants_read || $wants_write;
+        _note_counted( $state, 'tls_failures',
+            'a TLS handshake failed and the connection was dropped: '
+              . ( defined $want && $want ne '' ? $want : 'no reason given' ) );
+        _drop_client( $cfg, $state, $client );
+    }
+    return;
+}
+
+# _read_tls_pending($cfg, $state, $collectors, $sessions, $dispatcher)
+# Issue 547: decrypted bytes can stand in a TLS socket's own
+# buffer while its descriptor reads quiet, so select alone
+# would leave a whole frame waiting for traffic that may
+# never come. Every established TLS client holding pending
+# bytes is read once a slice on the ordinary read path.
+# The filter is every phase past 'tls', deliberately, not
+# 'open' alone (Q review asked): in an ssl server a
+# 'handshake' client has completed its TLS handshake on the
+# same upgraded socket - _advance_tls_clients moves it there
+# - and its websocket upgrade request can stand whole in the
+# TLS record buffer, sent in the same flight, while the
+# descriptor reads quiet. Draining only 'open' clients would
+# leave that upgrade waiting for traffic that may never come,
+# until the handshake reap drops a client that did
+# everything right. There is no plain socket in an ssl
+# server's client table to mask: every accept is upgraded
+# before it is recorded, or dropped.
+# Input: configuration, serving state and the worker-side
+#        helpers the read path carries.
+# Output: nothing.
+sub _read_tls_pending {
+    my ( $cfg, $state, $collectors, $sessions, $dispatcher ) = @_;
+    return if !$cfg->{ssl};
+    my @clients = grep { $_->{phase} ne 'tls' } values %{ $state->{clients} };
+    for my $client (@clients) {
+        next if !$state->{clients}{ $client->{fd} };
+        my $sock = $client->{sock};
+        next if !( $sock->can('pending') && $sock->pending );
+        _read_client( $cfg, $state, $sock, $collectors, $sessions, $dispatcher );
     }
     return;
 }
@@ -1368,9 +2001,22 @@ sub _read_client {
     my $fd     = fileno $sock;
     return if !defined $fd;
     my $client = $state->{clients}{$fd} or return;
+    # A connection still in its TLS handshake is the TLS
+    # step's to drive; its bytes are not websocket bytes yet.
+    return if $client->{phase} eq 'tls';
     my $chunk  = '';
     my $n      = sysread( $sock, $chunk, 16_384 );
-    if ( !defined $n || $n == 0 ) {
+    if ( !defined $n ) {
+        # A would-block read is transient, never a death: a
+        # TLS socket can read quiet at the record layer while
+        # its descriptor stood readable, and dropping it
+        # there would kill live connections at random.
+        my $errno = $! + 0;
+        return if $errno == Errno::EAGAIN() || $errno == Errno::EWOULDBLOCK();
+        _drop_client( $cfg, $state, $client );
+        return;
+    }
+    if ( $n == 0 ) {
         _drop_client( $cfg, $state, $client );
         return;
     }
@@ -1397,16 +2043,14 @@ sub _read_client {
 # _answer_handshake($cfg, $state, $client)
 # Answers one complete upgrade request: a 101 with the RFC 6455
 # accept value when the request is a websocket upgrade carrying a
-# key, and a plain 400 otherwise. Before the upgrade, the web
-# layer's own trust checks run on every bind, because a WebSocket
-# is not same-origin-bound: the Host must be a trusted local alias
-# through Auth's semantics, and a cross-site Origin (or Referer,
-# its legacy fallback) is refused - both with a named 403 refusal,
-# never a silent drop. Requests carrying neither Origin nor Referer
-# are non-browser clients and pass the source check, mirroring the
-# web layer. The session cookie is remembered for the subscription
-# gate. A client that takes the open count past MAX_CLIENTS is
-# dropped on the usual drop path after its 101 is flushed.
+# key, and a plain 400 otherwise. Before the upgrade, Host must be a
+# trusted local alias and any explicit Host port must name this
+# companion's listener. Origin or Referer must name a trusted local
+# alias at the public HTTP or HTTPS serving port. Duplicate authority
+# headers and malformed explicit ports are refused. Requests carrying
+# neither Origin nor Referer are non-browser clients. The session
+# cookie is remembered for the subscription gate. A full client cap
+# is refused before the 101 response.
 # Input: configuration, serving state and the client record (its
 #        in-buffer holds the request head; any bytes past the head
 #        stay buffered as frame bytes).
@@ -1416,10 +2060,16 @@ sub _answer_handshake {
     my $end = index( $client->{in}, "\r\n\r\n" );
     my $head = substr( $client->{in}, 0, $end );
     $client->{in} = substr( $client->{in}, $end + 4 );
-    my %headers;
+    my ( %headers, %header_count );
     for my $line ( split /\r\n/, $head ) {
-        my ( $name, $value ) = split /:\s*/, $line, 2;
-        $headers{ lc $name } = $value if defined $name && defined $value;
+        my $colon = index( $line, ':' );
+        next if $colon < 1;
+        my $name = substr( $line, 0, $colon );
+        my $value = substr( $line, $colon + 1 );
+        $value =~ s/\A[ \t]+//;
+        my $key_name = lc $name;
+        $header_count{$key_name}++;
+        $headers{$key_name} = $value;
     }
     $client->{cookie}  = $headers{cookie};
     $client->{referer} = $headers{referer};
@@ -1429,25 +2079,63 @@ sub _answer_handshake {
         $client->{out} .= "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
         _flush_client( $state, $client );
         my $fd = $client->{fd};
-        close $client->{sock};
+        _close_client_socket( $client->{sock} );
         delete $state->{clients}{$fd} if defined $fd;
         return;
     }
+    for my $authority_header (qw(host origin referer)) {
+        if ( ( $header_count{$authority_header} || 0 ) > 1 ) {
+            _refuse_handshake( $state, $client, "duplicate $authority_header header" );
+            return;
+        }
+    }
     my $host = $headers{host};
-    if ( defined $host && $host ne ''
-        && !$state->{auth}->host_is_local_alias(
+    if ( defined $host && $host ne '' ) {
+        $host =~ s/\A[ \t]+|[ \t]+\z//g;
+        my $host_parts = authority_parts($host);
+        if ( !$host_parts ) {
+            _refuse_handshake( $state, $client, 'malformed Host authority' );
+            return;
+        }
+        if ( !$host_parts->{valid} ) {
+            _refuse_handshake( $state, $client, 'malformed Host port' );
+            return;
+        }
+        if ( !$state->{auth}->host_is_local_alias(
             host                 => $host,
             extra_loopback_hosts => $state->{sans},
-        ) )
-    {
-        _refuse_handshake( $state, $client, 'untrusted Host' );
-        return;
+        ) ) {
+            _refuse_handshake( $state, $client, 'untrusted Host' );
+            return;
+        }
+        if ( $host_parts->{has_port}
+            && ( !defined $state->{listener_port}
+                || $host_parts->{port} != $state->{listener_port} ) )
+        {
+            _refuse_handshake( $state, $client, 'Host port does not match WebSocket listener' );
+            return;
+        }
     }
     my ( $source, $source_kind ) = _browser_source( \%headers );
-    if ( $source ne ''
-        && !_source_is_same_site( $state, $source, $host ) )
-    {
+    if ( $source ne '' && !defined $state->{serving_port} ) {
+        _refuse_handshake( $state, $client, 'serving port is unavailable for browser source' );
+        return;
+    }
+    if ( $source ne '' && !_source_is_same_site( $state, $source ) ) {
         _refuse_handshake( $state, $client, "cross-site $source_kind" );
+        return;
+    }
+    my $open = grep { $_->{phase} eq 'open' } values %{ $state->{clients} };
+    if ( $open >= MAX_CLIENTS ) {
+        _note_counted( $state, 'handshake_refusals',
+            'a connection was refused at handshake: the open-client cap of '
+              . MAX_CLIENTS . ' stands full' );
+        $client->{out} .=
+            "HTTP/1.1 503 Service Unavailable\r\n"
+          . "Content-Length: 0\r\n"
+          . "Connection: close\r\n\r\n";
+        _flush_client( $state, $client );
+        _drop_client( $state->{cfg} || {}, $state, $client );
         return;
     }
     my $accept = encode_base64( sha1( $key . WS_GUID ), '' );
@@ -1457,17 +2145,15 @@ sub _answer_handshake {
       . "Connection: Upgrade\r\n"
       . "Sec-WebSocket-Accept: $accept\r\n\r\n";
     $client->{phase} = 'open';
-    $client->{last_received_at} = Time::HiRes::time();
+    $client->{last_received_at} = _monotonic_now();
     _flush_client( $state, $client );
-    my $open = grep { $_->{phase} eq 'open' } values %{ $state->{clients} };
-    _drop_client( $cfg, $state, $client ) if $open > MAX_CLIENTS;
     return;
 }
 
 # _refuse_handshake($state, $client, $cause)
 # Answers a handshake with a named 403 refusal and closes the
-# connection: the refusal always names its cause, never a silent
-# drop.
+# connection: the refusal names its cause and is flushed once
+# before the close, so a peer not reading may never see it.
 # Input: serving state, the client record, and the cause text.
 # Output: nothing.
 sub _refuse_handshake {
@@ -1481,7 +2167,7 @@ sub _refuse_handshake {
       . $body;
     _flush_client( $state, $client );
     my $fd = $client->{fd};
-    close $client->{sock};
+    _close_client_socket( $client->{sock} );
     delete $state->{clients}{$fd} if defined $fd;
     return;
 }
@@ -1502,48 +2188,42 @@ sub _browser_source {
     return ( '', 'Origin' );
 }
 
-# _source_is_same_site($state, $source, $host)
-# Decides whether one Origin or Referer value names this dashboard
-# itself, mirroring the web layer's same-site rule: the serialized
-# authority must equal the request's own Host header, or the source
-# host must be a trusted local alias through Auth. An opaque "null"
-# origin never matches.
-# Input: serving state, the source header value, and the request's
-#        Host header.
+# _source_is_same_site($state, $source)
+# Decides whether one Origin or Referer value names this dashboard.
+# The source host must be a trusted local alias and its effective
+# scheme port must equal the public web serving port. Host equality
+# alone is not a trust path.
+# Input: serving state and the source header value.
 # Output: boolean true when the source is this dashboard's own.
 sub _source_is_same_site {
-    my ( $state, $source, $host ) = @_;
-    my $authority = _source_authority($source);
+    my ( $state, $source ) = @_;
+    my $authority = source_authority($source);
     return 0 if !defined $authority;
-    my $request_host = defined $host && !ref $host ? lc $host : '';
-    $request_host =~ s/^\s+//;
-    $request_host =~ s/\s+$//;
-    return 1 if $request_host ne '' && lc($authority) eq $request_host;
-    return 1 if $state->{auth}->host_is_local_alias(
+    return 0 if !$state->{auth}->host_is_local_alias(
         host                 => $authority,
         extra_loopback_hosts => $state->{sans},
     );
-    return 0;
+    return 0 if !defined $state->{serving_port};
+    my ($scheme) = ( $source // '' ) =~ /\A\s*([A-Za-z][A-Za-z0-9+.-]*):\/\//s;
+    my %default_port = ( http => 80, ws => 80, https => 443, wss => 443 );
+    return 0 if !defined $scheme || !exists $default_port{ lc $scheme };
+    my $effective_port = effective_authority_port(
+        $authority,
+        $default_port{ lc( $scheme // '' ) },
+    );
+    return defined $effective_port && $effective_port == $state->{serving_port} ? 1 : 0;
 }
 
-# _source_authority($value)
-# Extracts the host[:port] authority from one Origin or Referer
-# header value, mirroring the web layer: everything from the first
-# path, query or fragment delimiter is dropped, and the opaque
-# "null" origin and values with embedded userinfo or whitespace are
-# unparsable, which callers treat as foreign.
-# Input: raw header string.
-# Output: authority string, or undef when unparsable.
-sub _source_authority {
-    my ($value) = @_;
-    return undef if !defined $value;
-    $value =~ s/^\s+//;
-    $value =~ s/\s+$//;
-    return undef if $value eq '' || lc($value) eq 'null';
-    return undef if $value !~ m{\A[A-Za-z][A-Za-z0-9+.-]*://([^/?#]+)}s;
-    my $authority = $1;
-    return undef if $authority =~ /[\@\s]/;
-    return $authority;
+# _resolve_serving_port($self, $settings)
+# Resolves the public HTTP/HTTPS port used to judge browser source authorities.
+# Input: WebSocket server object and its web settings hash reference.
+# Output: a validated TCP port or undef when no valid source port is known.
+sub _resolve_serving_port {
+    my ( $self, $settings ) = @_;
+    return valid_port( $self->{serving_port} ) if $self->{serving_port_explicit};
+    my $environment_port = valid_port( $ENV{DEVELOPER_DASHBOARD_WEB_PORT} );
+    return $environment_port if defined $environment_port;
+    return valid_port( ref($settings) eq 'HASH' ? $settings->{port} : undef );
 }
 
 # _decode_file_text($bytes)
@@ -1611,11 +2291,59 @@ sub _consume_frames {
             return;
         }
         substr( $client->{in}, 0, $consumed ) = '';
-        $client->{last_received_at} = Time::HiRes::time();
+        $client->{last_received_at} = _monotonic_now();
         if ( $opcode == 8 ) {     # close
-            _queue_frame( $client, 8, '' );
+            if ( $client->{overflow} ) {
+                _begin_draining_close(
+                    $state, $client, 4002, 'd2-overflow',
+                    ( $state->{cfg} || {} )->{liveness_seconds},
+                    _monotonic_now(), 1 );
+                _flush_client( $state, $client );
+                return;
+            }
+            if ( length($payload) == 1 ) {
+                _begin_draining_close(
+                    $state, $client, 1002, '',
+                    ( $state->{cfg} || {} )->{liveness_seconds},
+                    _monotonic_now() );
+                _flush_client( $state, $client );
+                return;
+            }
+            my $code = length($payload) >= 2
+              ? unpack( 'n', substr( $payload, 0, 2 ) )
+              : undef;
+            my $reason = defined $code ? substr( $payload, 2 ) : $payload;
+            if ( defined $code
+                && !( ( $code >= 1000 && $code <= 1014
+                        && $code != 1004 && $code != 1005 && $code != 1006 )
+                    || ( $code >= 3000 && $code <= 4999 ) ) ) {
+                _begin_draining_close(
+                    $state, $client, 1002, '',
+                    ( $state->{cfg} || {} )->{liveness_seconds},
+                    _monotonic_now() );
+                _flush_client( $state, $client );
+                return;
+            }
+            if ( length $reason ) {
+                my $checked_reason = $reason;
+                my $valid_reason = eval {
+                    Encode::decode( 'UTF-8', $checked_reason, Encode::FB_CROAK() );
+                    1;
+                };
+                if ( !$valid_reason ) {
+                    _begin_draining_close(
+                        $state, $client, 1007, '',
+                        ( $state->{cfg} || {} )->{liveness_seconds},
+                        _monotonic_now() );
+                    _flush_client( $state, $client );
+                    return;
+                }
+            }
+            _begin_draining_close(
+                $state, $client, $code, $reason,
+                ( $state->{cfg} || {} )->{liveness_seconds},
+                _monotonic_now() );
             _flush_client( $state, $client );
-            _drop_client( $cfg, $state, $client );
             return;
         }
         if ( $opcode == 9 ) {     # ping
@@ -1624,6 +2352,29 @@ sub _consume_frames {
         }
         next if $opcode == 10;    # pong: the stamp above is its whole job
         if ( $opcode == 0 || $opcode == 1 || $opcode == 2 ) {
+            # Issue 752, RFC 6455 section 5.4: fragmentation state
+            # is judged before anything accumulates. A continuation
+            # with no message in progress, and a new data frame
+            # while a fragmented message is incomplete (control
+            # frames above may still interleave), are protocol
+            # errors whatever the FIN bit, payload or emptiness:
+            # 1002 close in the 1007 shape, flushed first, client
+            # dropped, nothing routed and no partial discarded
+            # silently.
+            if (   ( $opcode == 0 && !defined $client->{frag_opcode} )
+                || ( $opcode != 0 && defined $client->{frag_opcode} ) )
+            {
+                # Issue 752: keep the protocol close behind pending
+                # output until it drains or the shared bound passes.
+                # The draining phase stops reads and routing at once,
+                # while avoiding an abnormal 1006 drop on EAGAIN.
+                _begin_draining_close(
+                    $state, $client, 1002, '',
+                    $cfg->{liveness_seconds}, Time::HiRes::time()
+                );
+                _flush_client( $state, $client );
+                return;
+            }
             if ( $opcode != 0 ) {
                 $client->{frag_opcode} = $opcode;
                 $client->{frag_data}   = '';
@@ -1647,9 +2398,19 @@ sub _consume_frames {
             next if defined $kind && $kind == 2;
             my $text = eval { Encode::decode( 'UTF-8', $message, Encode::FB_CROAK() ) };
             if ( !defined $text ) {
-                _queue_frame( $client, 8, pack( 'n', 1007 ) );
+                # Once output overflow is latched, queued output
+                # has already been refused and its loss is the
+                # terminal condition. Do not let a later invalid
+                # text frame in this read downgrade that signal to
+                # 1007; retain 1007 when no output was lost.
+                my $overflow = $client->{overflow} ? 1 : 0;
+                _begin_draining_close(
+                    $state, $client,
+                    $overflow ? 4002 : 1007,
+                    $overflow ? 'd2-overflow' : '',
+                    ( $state->{cfg} || {} )->{liveness_seconds},
+                    _monotonic_now(), $overflow );
                 _flush_client( $state, $client );
-                _drop_client( $cfg, $state, $client );
                 return;
             }
             _route_subscription( $cfg, $state, $client, $text, $collectors, $sessions, $dispatcher );
@@ -1689,9 +2450,14 @@ sub _parse_frame {
     return -1 if !$masked;
     my $length  = $b2 & 0x7F;
     my $offset  = 2;
+    # Issue 752: RFC 6455 requires the minimal length encoding,
+    # so a length a shorter form can hold is a frame error in
+    # this seat, like RSV or a missing mask - the connection is
+    # dropped, no close code invented.
     if ( $length == 126 ) {
         return if length $buffer < $offset + 2;
         $length = unpack 'n', substr( $buffer, $offset, 2 );
+        return -1 if $length < 126;
         $offset += 2;
     }
     elsif ( $length == 127 ) {
@@ -1699,6 +2465,7 @@ sub _parse_frame {
         my ( $hi, $lo ) = unpack 'NN', substr( $buffer, $offset, 8 );
         return -1 if $hi;
         $length = $lo;
+        return -1 if $length < 65_536;
         $offset += 8;
     }
     return -1 if $length > MAX_FRAME_PAYLOAD;
@@ -1783,7 +2550,7 @@ sub _queue_frame {
 # Output: nothing.
 sub _queue_text {
     my ( $client, $text ) = @_;
-    $client->{last_sent_at} = time();
+    $client->{last_sent_at} = _monotonic_now();
     # The envelope arrives as JSON bytes already; a bare
     # character string (a protocol error naming a non-ASCII
     # token) is encoded once, here at the wire.
@@ -1800,17 +2567,35 @@ sub _queue_text {
 # client routes on the identity alone. Issue 389: the envelope
 # also carries a structural kind, set at every emission site -
 # "output" for a producer's own output, "refusal" (with a
-# refusal_kind of "subscription" or "send") for a refusal, and
+# refusal_kind of "subscription", "send" or "session_revoked")
+# for a refusal, and
 # "closing" for the frame that ends a run - so a client tells
 # protocol signals from output by the field, never by the
-# payload text. Extra fields arrive as key/value pairs and are
-# merged into the envelope.
+# payload text. Producer frames carry a server run_id so a
+# delayed frame from an earlier run cannot confirm a later
+# declaration of the same spelling. Extra fields arrive as
+# key/value pairs and are merged into the envelope.
 # Input: subscription string form, the payload value, and any
 #        extra envelope fields.
 # Output: the envelope as JSON text.
 sub _envelope {
     my ( $identity, $payload, %extra ) = @_;
     return json_encode( { identity => $identity, payload => $payload, %extra } );
+}
+
+# _producer_run_id($cfg)
+# Builds a producer run id that stays unique across server starts.
+# Input: serving configuration with optional server_id and
+#        server_generation fields.
+# Output: a text id containing the process nonce, server identity,
+#         generation, worker process id, and local producer sequence.
+sub _producer_run_id {
+    my ($cfg) = @_;
+    my $server_id = defined $cfg->{server_id} ? $cfg->{server_id} : 'server';
+    my $generation = defined $cfg->{server_generation}
+      ? $cfg->{server_generation} : 0;
+    return join '-', $WEBSOCKET_PROCESS_NONCE, $server_id,
+      $generation, $$, ++$NEXT_PRODUCER_RUN_ID;
 }
 
 # _queue_envelope($client, $identity, $payload, %extra)
@@ -1832,9 +2617,9 @@ sub _queue_envelope {
 # Input: client record, subscription string form, refusal text.
 # Output: nothing.
 sub _queue_subscription_refusal {
-    my ( $client, $identity, $message ) = @_;
+    my ( $client, $identity, $message, %extra ) = @_;
     _queue_bounded_refusal( $client, $identity, $message,
-        kind => 'refusal', refusal_kind => 'subscription' );
+        kind => 'refusal', refusal_kind => 'subscription', %extra );
     return;
 }
 
@@ -1870,12 +2655,14 @@ sub _queue_bounded_refusal {
     return;
 }
 
-# _begin_draining_close($state, $client, $code, $reason, $bound, $now)
-# The one loud bounded close (issue 549), shared by the liveness
-# eviction (4001) and the output overflow (4002) so the two can
-# never drift apart. A plain socket close reads to the page as an
-# ordinary network drop, and its replay would restart short-form
-# commands that finished meanwhile, so the application code is
+# _begin_draining_close($state, $client, $code, $reason, $bound, $now, $server_priority)
+# The one bounded close transition (issue 549), used for peer
+# closes and for server liveness eviction (4001) and output
+# overflow (4002), so all three drain through the same frame path.
+# Only the server-owned cases may request priority; a peer's echoed
+# 4001 or 4002 status never grants it. A plain socket close reads to
+# the page as an ordinary network drop, and its replay would restart
+# short-form commands that finished meanwhile, so the server code is
 # what ends those entries. The frame drains, it is not discarded:
 # the client can stand here with a backlog pending, the kernel
 # may end mid-frame, and one flush then a drop would lose the
@@ -1890,35 +2677,52 @@ sub _queue_bounded_refusal {
 # is not positive (liveness disabled) takes the production 45
 # seconds: disabling liveness must not silence the overflow
 # close, and the drain stays bounded either way.
-# Input: serving state, client record, close code and reason,
-#        drain bound in seconds, and the current HiRes time.
+# Input: serving state, client record, a close code and reason (or
+#        undef code and the raw close payload), drain bound in seconds,
+#        current monotonic time, and a boolean that only server-owned
+#        eviction or overflow closes may set to claim priority.
 # Output: nothing.
 sub _begin_draining_close {
-    my ( $state, $client, $code, $reason, $bound, $now ) = @_;
+    my ( $state, $client, $code, $reason, $bound, $now, $server_priority ) = @_;
+    $server_priority = $server_priority ? 1 : 0;
     $bound = 45 if !defined $bound || $bound <= 0;
     # The draining phase is bounded by MAX_CLIENTS (issue 549
     # security scan), here at the one transition both loud
     # closes share, so neither the eviction nor the overflow
     # road can accumulate transports and retained backlogs past
-    # it by repeated cycles. Past the cap the oldest draining
-    # transport - the earliest deadline, the one that has had
-    # longest to deliver its close - is dropped for the new
-    # one, rather than a total cap that would block legitimate
-    # new clients behind peers that never read.
+    # it by repeated cycles. Server eviction and overflow closes
+    # take priority over ordinary peer closes: a normal close cannot
+    # evict a pending 4001 or 4002. At a mixed cap, any arrival evicts
+    # the oldest ordinary drain first. A server-priority close at an
+    # all-priority cap evicts the oldest priority drain; an ordinary
+    # close at that cap is dropped immediately.
     my @draining = grep { ( $_->{phase} // '' ) eq 'draining' }
       values %{ $state->{clients} };
     while ( @draining >= MAX_CLIENTS ) {
+        my @ordinary = grep { !$_->{drain_loud} } @draining;
+        if ( !$server_priority && !@ordinary ) {
+            _drop_client( $state->{cfg} || {}, $state, $client );
+            return;
+        }
         my ($oldest) = sort {
             ( $a->{drain_deadline} // 0 ) <=> ( $b->{drain_deadline} // 0 )
-        } @draining;
+        } ( @ordinary ? @ordinary : @draining );
         _drop_client( $state->{cfg} || {}, $state, $oldest );
         @draining = grep { $_ != $oldest } @draining;
     }
-    $client->{out} .= _frame_bytes( 8, pack( 'n', $code ) . $reason );
+    my $payload = defined $code ? pack( 'n', $code ) . ( $reason // '' ) : ( $reason // '' );
+    $client->{out} .= _frame_bytes( 8, $payload );
     $client->{overflow}       = 0;
     $client->{phase}          = 'draining';
+    $client->{drain_loud}     = $server_priority;
     $client->{drain_deadline} = $now + $bound;
     $client->{in}             = '';
+    # A draining connection only needs its pending output. An
+    # unfinished fragmented message can hold up to the whole
+    # 4 MiB inbound cap, so release its payload and opcode at
+    # the transition while the close reply drains.
+    $client->{frag_opcode}    = undef;
+    $client->{frag_data}      = '';
     _leave_subscriptions( $state, $client );
     return;
 }
@@ -1941,6 +2745,7 @@ sub _begin_draining_close {
 # Output: nothing.
 sub _flush_client {
     my ( $state, $client ) = @_;
+    return if !$state->{clients}{ $client->{fd} };
     if ( $client->{overflow} ) {
         # Only a client still standing can drain; one already
         # dropped has no transport left to be loud on.
@@ -1948,7 +2753,7 @@ sub _flush_client {
         _begin_draining_close(
             $state, $client, 4002, 'd2-overflow',
             ( $state->{cfg} || {} )->{liveness_seconds},
-            Time::HiRes::time() );
+            _monotonic_now(), 1 );
         # Fall through: this slice already tries the drain.
     }
     if ( !length $client->{out} ) {
@@ -2023,7 +2828,7 @@ sub _tick_liveness {
     my $bound = $cfg->{liveness_seconds};
     $bound = 45 if !defined $bound;
     my $beat = $bound / 3;
-    my $now  = Time::HiRes::time();
+    my $now  = _monotonic_now();
     my @clients = values %{ $state->{clients} };
     for my $client (@clients) {
         next if !$state->{clients}{ $client->{fd} };
@@ -2039,6 +2844,7 @@ sub _tick_liveness {
         }
         next if $client->{phase} ne 'open';
         my $received = $client->{last_received_at};
+        my $application_beat = $beat > 15 ? 15 : $beat;
         if ( $bound > 0 && defined $received && $now - $received >= $bound ) {
             # The eviction is distinguishable on the wire
             # (issue 549): application code 4001 with reason
@@ -2047,27 +2853,207 @@ sub _tick_liveness {
             # pending, and the close must drain behind it, not
             # be lost with it.
             _begin_draining_close( $state, $client, 4001,
-                'd2-liveness', $bound, $now );
+                'd2-liveness', $bound, $now, 1 );
             _flush_client( $state, $client );
             next;
         }
-        if ( $beat > 0
+        if ( $application_beat > 0
             && defined $received
-            && $now - $received >= $beat
-            && ( !defined $client->{last_ping_at} || $now - $client->{last_ping_at} >= $beat ) )
+            && $now - $received >= $application_beat
+            && ( !defined $client->{last_ping_at} || $now - $client->{last_ping_at} >= $application_beat ) )
         {
             $client->{last_ping_at} = $now;
             _queue_frame( $client, 9, '' );
             _flush_client( $state, $client );
             next if !$state->{clients}{ $client->{fd} };
+            next if ( $client->{phase} // '' ) eq 'draining';
         }
-        next if $beat <= 0 || time() - ( $client->{last_sent_at} // time() ) < $beat;
+        next if $application_beat <= 0
+          || $now - ( $client->{last_sent_at} // $now ) < $application_beat;
         _queue_envelope( $client, 'ws:liveness',
             { seq => ++$client->{liveness_seq} } );
         _flush_client( $state, $client );
     }
     return;
 }
+
+# _session_for_client($sessions, $client)
+# Reads the session identified by one client's cookie, making storage
+# exceptions visible and returning no session so admission and rechecks
+# both fail closed.
+# Input: session store and client record.
+# Output: session hash reference or undef.
+sub _session_for_client {
+    my ( $sessions, $client ) = @_;
+    my $session = eval {
+        $sessions->from_cookie( $client->{cookie},
+            remote_addr => $client->{peer} );
+    };
+    if ($@) {
+        my $error = $@;
+        $error =~ s/[\r\n]+/ /g;
+        warn "WebSocket session lookup failed; refusing the affected connection: $error\n";
+        return;
+    }
+    return $session;
+}
+
+# _client_session_stands($state, $client)
+# Rejudges one session-bound connection through the shared cookie lookup
+# and account epoch check. A malformed stored expiry is a visible closed
+# result instead of an exception that escapes the socket loop.
+# Input: serving state and client record.
+# Output: boolean.
+sub _client_session_stands {
+    my ( $state, $client ) = @_;
+    my $session = _session_for_client( $state->{sessions}, $client );
+    return 0 if !$session;
+    return $state->{auth}->session_stands($session) ? 1 : 0;
+}
+
+# _drop_revoked_client($cfg, $state, $client)
+# Ends one session-bound connection whose login no longer stands, named in
+# the vocabulary the wire already has (issue 573): one refusal envelope with
+# refusal_kind "session_revoked" under an identity the connection held.
+# It removes the client from every producer immediately, then drains the
+# refusal through the bounded transport path. EAGAIN and partial writes keep
+# remaining bytes for later slices; the deadline drops a peer that never
+# reads. An already-draining client keeps its queued close frame and
+# priority; revocation shortens that existing deadline without restarting it
+# or appending a second refusal after the close. Where delivered, the bridge
+# takes the ordinary subscription-refusal
+# road. No command output is queued after the refusal.
+# Input: configuration, serving state, client record, and an optional remaining
+#        budget in seconds or absolute monotonic deadline.
+# Output: nothing.
+sub _drop_revoked_client {
+    my ( $cfg, $state, $client, $remaining_bound ) = @_;
+    if ( ( $client->{phase} // '' ) eq 'draining' ) {
+        # Preserve the close already queued by the earlier drain. It may
+        # carry a priority overflow or liveness status; replacing or
+        # discarding it here would turn a classified close into a bare
+        # disconnect. Revocation only shortens its deadline, never extends
+        # an earlier close budget or restarts the queued frame.
+        my $now = _monotonic_now();
+        my $remaining_drain = ref($remaining_bound) eq 'HASH'
+          ? $remaining_bound->{deadline} - $now
+          : $remaining_bound;
+        my $drain_bound = defined $remaining_drain ? $remaining_drain : 9;
+        $drain_bound = 0 if $drain_bound < 0;
+        my $liveness_bound = ( $state->{cfg} || {} )->{liveness_seconds};
+        $drain_bound = $liveness_bound
+          if defined $liveness_bound && $liveness_bound > 0 && $liveness_bound < $drain_bound;
+        my $revocation_deadline = $now + $drain_bound;
+        if ( $drain_bound <= 0
+            || ( defined $client->{drain_deadline} && $client->{drain_deadline} <= $now ) ) {
+            _drop_client( $cfg, $state, $client );
+            return;
+        }
+        $client->{drain_deadline} = $revocation_deadline
+          if !defined $client->{drain_deadline}
+          || $revocation_deadline < $client->{drain_deadline};
+        return;
+    }
+    my ($held) = sort keys %{ $client->{subs} };
+    my $identity = $held // $client->{session_bound_identity};
+    if ( defined $held && $state->{producers}{$held} ) {
+        $identity = _envelope_form( $state->{producers}{$held} );
+    }
+    if ( defined $identity && $identity ne '' ) {
+        _queue_envelope( $client, $identity,
+            'Session revoked: the helper login is no longer valid - this connection is closed',
+            kind => 'refusal', refusal_kind => 'session_revoked' );
+    }
+    # The session sweep supplies the remaining budget after accounting for
+    # its actual delay. A direct send check uses the full 9-second drain
+    # budget because it detects revocation synchronously. A shorter configured
+    # liveness interval still wins; it never expands the security deadline.
+    my $now = _monotonic_now();
+    my $remaining_drain = ref($remaining_bound) eq 'HASH'
+      ? $remaining_bound->{deadline} - $now
+      : $remaining_bound;
+    my $drain_bound = defined $remaining_drain ? $remaining_drain : 9;
+    if ( $drain_bound <= 0 ) {
+        # The absolute sweep deadline has elapsed. Queue the close behind
+        # the refusal and make one final nonblocking write attempt, without
+        # retaining the transport beyond its security bound.
+        _begin_draining_close( $state, $client, undef, '', 0.001, $now, 0 );
+        _flush_client( $state, $client );
+        _drop_client( $cfg, $state, $client );
+        return;
+    }
+    my $liveness_bound = ( $state->{cfg} || {} )->{liveness_seconds};
+    $drain_bound = $liveness_bound
+      if defined $liveness_bound && $liveness_bound > 0 && $liveness_bound < $drain_bound;
+    my ( $close_code, $close_reason, $server_priority ) = ( undef, '', 0 );
+    if ( $client->{overflow} ) {
+        ( $close_code, $close_reason, $server_priority ) = ( 4002, 'd2-overflow', 1 );
+    }
+    _begin_draining_close( $state, $client, $close_code, $close_reason,
+        $drain_bound, $now, $server_priority );
+    _flush_client( $state, $client );
+    return;
+}
+
+# _sweep_session_bound($cfg, $state)
+# The bounded revocation sweep (issue 573), about once a second inside the
+# serving loop and before the producer tick, so a connection admitted once
+# keeps neither output nor send past rotation, removal, logout, revoke or
+# expiry, well inside the pinned 10-second bound. Session-bound clients
+# only: a loopback-exempt connection, and one no subscription has
+# admitted yet, is never swept, and the
+# judgement is per client, so another user, and a second session of the
+# same user, stream on untouched.
+# Input: configuration and serving state.
+# Output: nothing.
+sub _sweep_session_bound {
+    my ( $cfg, $state ) = @_;
+    my $now = _monotonic_now();
+    my $previous_sweep = $state->{session_sweep_at} // 0;
+    return if $now - $previous_sweep < 1;
+    $state->{session_sweep_at} = $now;
+    my $revocation_deadline = $previous_sweep > 0 ? $previous_sweep + 10 : $now + 10;
+    # A snapshot list, never the hash itself: dropping a client deletes
+    # its entry, and mutating a hash while iterating it can skip or
+    # revisit entries - a revoked connection left standing by the sweep
+    # that exists to end it.
+    my @clients = values %{ $state->{clients} };
+    for my $client (@clients) {
+        next if !$client->{session_bound};
+        next if _client_session_stands( $state, $client );
+        _drop_revoked_client( $cfg, $state, $client, { deadline => $revocation_deadline } );
+    }
+    return;
+}
+# _close_client_socket($sock)
+# Closes one client socket for certain. A plain close on a
+# non-blocking IO::Socket::SSL socket is not a close: its
+# fast shutdown answers "try again" when the TLS shutdown
+# would block (WANT_READ or WANT_WRITE), and close() returns
+# without closing the underlying socket, leaving the
+# descriptor and the TLS object standing into interpreter
+# teardown - on Windows that teardown is where a serving
+# routine can wedge the whole process exit (proof 1014:
+# every t/1174 cell passed, then no exit for three minutes).
+# The socket is shut down at the transport first, then the
+# TLS layer is closed with no shutdown negotiation, so the
+# descriptor is released in this slice, every time. The
+# standing shutdown never sent a websocket close frame
+# either, so no peer-visible contract changes.
+# Input: the client socket.
+# Output: nothing.
+sub _close_client_socket {
+    my ($sock) = @_;
+    return if !$sock;
+    if ( $sock->isa('IO::Socket::SSL') ) {
+        eval { shutdown( $sock, 2 ) };
+        eval { $sock->close( SSL_no_shutdown => 1 ) };
+        return;
+    }
+    close $sock;
+    return;
+}
+
 
 # _drop_client($cfg, $state, $client)
 # Removes one client everywhere: from every producer it subscribed
@@ -2084,7 +3070,7 @@ sub _drop_client {
     return if !defined $fd || !$state->{clients}{$fd};
     delete $state->{clients}{$fd};
     _leave_subscriptions( $state, $client );
-    close $client->{sock};
+    _close_client_socket( $client->{sock} );
     return;
 }
 
@@ -2125,6 +3111,9 @@ sub _leave_subscriptions {
 # starts. A collector producer tails the collector's combined log; a
 # command producer runs the dotted command once through spawn() with
 # its output redirected to a file the producer tails the same way.
+# A cancelled hook producer holds its named identity until its worker and
+# descendant termination targets settle, so a new argument set cannot start a
+# competing hook worker in that window.
 # ---------------------------------------------------------------------
 
 # _route_subscription($cfg, $state, $client, $raw, $collectors, $sessions, $dispatcher)
@@ -2132,17 +3121,27 @@ sub _leave_subscriptions {
 # malformed subscription, a failed security gate, an unknown
 # collector or an unknown command; otherwise the client joins the
 # identity's producer (created on first subscription). The security
-# gate: it is entered for a command subscription on every bind and
-# for every subscription under a 0.0.0.0 bind, and inside it a
-# loopback peer is exempt for every kind (the exemption follows
-# the peer, decided once at accept time), while a non-loopback
-# peer must present the helper-login session; a non-command
-# subscription on a loopback bind never enters the gate at all.
+# gate (issue 573, cell 85): the peer decides, never the bind host
+# and never the kind. A loopback peer is exempt for every kind on
+# every bind (the exemption follows the peer, decided once at
+# accept time from the kernel-supplied address), and a
+# non-loopback peer must present the helper-login session for
+# every subscription on every bind - a specific LAN address, a
+# 0.0.0.0 wide bind and any other spelling alike, collector and
+# all-collectors streams included, so revocation can cut every
+# stream a non-loopback peer holds.
 # Input: configuration, serving state, client record, the raw
 #        subscription string, and the worker-side helpers.
 # Output: nothing.
 sub _route_subscription {
     my ( $cfg, $state, $client, $raw, $collectors, $sessions, $dispatcher ) = @_;
+    my $declaration_id;
+    # The bridge marks only a redeclaration whose producer identity
+    # must be correlated with its acceptance. Strip this control prefix
+    # before parsing the unchanged subscription identity and arguments.
+    if ( defined $raw && $raw =~ s/\Ad2-declare ([0-9]{1,20}) // ) {
+        $declaration_id = $1;
+    }
     # The send verb (item 85): a text frame "send " plus the
     # identity, a space and the payload delivers the payload to
     # that subscription's running command. It is recognised here,
@@ -2153,7 +3152,15 @@ sub _route_subscription {
     # connection the gate refused holds nothing to send to).
     # _handle_send holds the whole contract.
     if ( defined $raw && $raw =~ /\Asend (.+)\z/s ) {
-        _handle_send( $cfg, $state, $client, $1 );
+        my $rest = $1;
+        # Issue 573: a session-bound connection is rechecked synchronously
+        # before a send, so input after a revocation is refused at once and
+        # never waits for the sweep to reach the command.
+        if ( $client->{session_bound} && !_client_session_stands( $state, $client ) ) {
+            _drop_revoked_client( $cfg, $state, $client );
+            return;
+        }
+        _handle_send( $cfg, $state, $client, $rest );
         return;
     }
     # The unsubscribe verb (item 84, Ryan's ruling (b)): a text
@@ -2167,6 +3174,7 @@ sub _route_subscription {
     if ( defined $raw && $raw =~ /\Aunsubscribe (.+)\z/s ) {
         my $target   = $1;
         my $identity = $target;
+        my ($parsed) = _parse_subscription($target);
         if ( !$client->{subs}{$identity} ) {
             # The verb names the identity in the subscription
             # grammar the client used, but a command's held
@@ -2176,7 +3184,6 @@ sub _route_subscription {
             # connection holds it. Without this, leaving a command
             # subscription was refused by name and no idle clock
             # ever started for it while the connection stayed open.
-            my ($parsed) = _parse_subscription($target);
             $identity = $parsed->{identity} if $parsed;
             if ( !$client->{subs}{$identity}
                 && $parsed
@@ -2197,6 +3204,28 @@ sub _route_subscription {
                     last;
                 }
             }
+        }
+        if ( $parsed && $parsed->{kind} eq 'cmd' && ( $parsed->{form} // '' ) eq 'colon' ) {
+            my $withdrawn = 0;
+            for my $pending ( values %{ $state->{producers} || {} } ) {
+                next if ref $pending->{replacement_queue} ne 'ARRAY';
+                my @keep;
+                for my $request ( @{ $pending->{replacement_queue} } ) {
+                    if ( $request->{client} && $request->{client} == $client
+                        && $request->{parsed}
+                        && $request->{parsed}{identity} eq $parsed->{identity} )
+                    {
+                        $withdrawn = 1;
+                        next;
+                    }
+                    push @keep, $request;
+                }
+                $pending->{replacement_queue} = \@keep;
+            }
+            # A queued replacement is a separate request from any run
+            # the client already holds. Withdrawing that queue entry must
+            # not detach the standing subscription as a side effect.
+            return if $withdrawn;
         }
         if ( $client->{subs}{$identity} ) {
             my $producer = $state->{producers}{$identity};
@@ -2252,30 +3281,51 @@ sub _route_subscription {
         _flush_client( $state, $client );
         return;
     }
+    if ( ( $parsed->{kind} eq 'attach'
+          || ( $parsed->{kind} eq 'cmd' && $parsed->{command} ne 'd2.ws.status' ) )
+        && _no_editor_now($cfg) )
+    {
+        _queue_subscription_refusal( $client, $parsed->{identity},
+            'Subscription refused: dashboard is running in read-only no-editor mode' );
+        _flush_client( $state, $client );
+        return;
+    }
     # The built-in status command's identity is canonicalised in
     # _cmd_identity, so the parse here already carries it.
-    if ( $cfg->{wide_open} || $parsed->{kind} eq 'cmd' || $parsed->{kind} eq 'attach' ) {
-        # The loopback exemption (item 92, completed by item 109):
-        # a subscription of any kind from a loopback peer needs no
-        # helper-login session, on either bind - the exemption
-        # follows the peer, not the kind, the decision taken once
-        # at accept time and carried on the client record. Every
-        # other gated case (a non-loopback peer of any kind under
-        # a wide bind, and a non-loopback command peer on either
-        # bind) goes through the session check exactly as before.
-        my $exempt = $client->{peer_is_loopback};
-        if ( !$exempt ) {
-            my $session = $sessions->from_cookie(
-                $client->{cookie},
-                remote_addr => $client->{peer},
-            );
-            if ( !$session ) {
-                _queue_subscription_refusal( $client, $raw,
-                    'Subscription refused: the helper login is required before this subscription is accepted' );
-                _flush_client( $state, $client );
-                return;
-            }
+    # The loopback exemption (item 92, completed by item 109, and
+    # issue 573 cell 85): a subscription of any kind from a
+    # loopback peer needs no helper-login session, on any bind -
+    # the exemption follows the peer, not the kind, the decision
+    # taken once at accept time from the kernel-supplied address
+    # through Auth's IP semantics (127.0.0.0/8, ::1 and an
+    # IPv4-mapped address as the IPv4 address it is) and carried
+    # on the client record. The bind host is no part of it: this
+    # gate once called only 0.0.0.0 wide open, so bound to one
+    # specific LAN address a non-loopback peer streamed a
+    # collector log and the all-collectors snapshot with no
+    # session at all, and revocation could not cut what was never
+    # admitted by session. Every non-loopback peer now goes
+    # through the one session check for every kind on every bind,
+    # and admission binds the connection to that login, so the
+    # sweep cuts a collector stream exactly as a command one. An
+    # address that could not be obtained is not loopback, so it
+    # is gated, never exempt. The gate stands before any producer
+    # lookup or creation, so a refused peer is told no collector
+    # name, run or snapshot beside the refusal.
+    if ( !$client->{peer_is_loopback} ) {
+        my $session = _session_for_client( $sessions, $client );
+        # Issue 573: the account as it stands now must hold the epoch
+        # copied into the session at issue, judged by the one shared
+        # Auth check; admission keeps the standing named refusal exactly,
+        # so a revoked session is never told apart from no session.
+        if ( !$session || !$state->{auth}->session_stands($session) ) {
+            _queue_subscription_refusal( $client, $raw,
+                'Subscription refused: the helper login is required before this subscription is accepted' );
+            _flush_client( $state, $client );
+            return;
         }
+        $client->{session_bound}          = 1;
+        $client->{session_bound_identity} = $raw;
     }
     my $identity = $parsed->{identity};
     if ( $parsed->{kind} eq 'attach' ) {
@@ -2293,14 +3343,60 @@ sub _route_subscription {
           ? undef
           : _id_run_for( $state, $parsed );
         if ( !$standing ) {
+            my %attempt_extra = defined $parsed->{attempt_id}
+              ? ( attach_attempt_id => $parsed->{attempt_id} ) : ();
             _queue_subscription_refusal( $client, $raw,
-                "Subscription refused: the attach for '$parsed->{name}' found no standing run" );
+                "Subscription refused: the attach for '$parsed->{name}' found no standing run",
+                %attempt_extra );
             _flush_client( $state, $client );
             return;
         }
         $identity = $standing->{identity};
     }
     my $producer = $state->{producers}{$identity};
+    if ( $producer
+        && $producer->{kind} eq 'cmd'
+        && $producer->{hook_pending}
+        && $producer->{replacement_for}
+        && ref $producer->{replacement_queue} eq 'ARRAY'
+        && @{ $producer->{replacement_queue} }
+        && ( $parsed->{form} // '' ) eq 'colon' )
+    {
+        push @{ $producer->{replacement_queue} },
+          { parsed => { %{$parsed} }, raw => $raw, client => $client,
+            ( defined $declaration_id ? ( declaration_id => $declaration_id ) : () ) };
+        return;
+    }
+    if ( $parsed->{kind} eq 'cmd'
+        && ( $parsed->{form} // '' ) eq 'colon' )
+    {
+        my ($pending_replacement) = grep {
+            $_->{kind} eq 'cmd'
+              && ( !defined($producer) || $_ != $producer )
+              && $_->{hook_pending}
+              && $_->{replacement_for}
+              && !$_->{terminating_at}
+              && ( $_->{form} // '' ) eq 'colon'
+              && $_->{name} eq $parsed->{name}
+              && $_->{command} eq $parsed->{command}
+        } values %{ $state->{producers} };
+        if ($pending_replacement) {
+            push @{ $pending_replacement->{replacement_queue} },
+              { parsed => { %{$parsed} }, raw => $raw, client => $client,
+                ( defined $declaration_id ? ( declaration_id => $declaration_id ) : () ) };
+            return;
+        }
+    }
+    if ( $producer && $producer->{kind} eq 'cmd'
+        && ( ( $producer->{hook_pending}
+                && ( $producer->{hook_cancelled} || $producer->{terminating_at} ) )
+            || ( $producer->{hook_cancelled} && $producer->{terminating_at} ) ) )
+    {
+        _queue_subscription_refusal( $client, $raw,
+            "Subscription refused: command '$producer->{command}' hooks are stopping" );
+        _flush_client( $state, $client );
+        return;
+    }
     if ( $producer && $producer->{terminating_at} ) {
         # Issue 342: a subscribe landing in the record's
         # terminating window does not join the dying run. The
@@ -2310,6 +3406,15 @@ sub _route_subscription {
         # under the identity for this client.
         _displace_terminating( $state, $producer );
         $producer = undef;
+    }
+    if ( !$producer && $parsed->{kind} eq 'cmd' && ( $parsed->{form} // '' ) eq 'colon' ) {
+        my $cancelled_run = _cancelled_named_command_run( $state, $parsed );
+        if ($cancelled_run) {
+            _queue_subscription_refusal( $client, $raw,
+                "Subscription refused: command '$cancelled_run->{command}' hooks are stopping" );
+            _flush_client( $state, $client );
+            return;
+        }
     }
     my $replaced;
     if ( !$producer
@@ -2359,12 +3464,18 @@ sub _route_subscription {
             }
             $producer = $created;
         }
+        $producer->{run_id} = _producer_run_id($cfg);
         $producer->{started_at} = time();
         $producer->{owner}      = _owner_label($client);
         $state->{producers}{$identity} = $producer;
         $state->{dirty} = 1;
         if ($replaced) {
-            _replace_id_run( $state, $replaced, $producer );
+            if ( $producer->{hook_pending} ) {
+                $producer->{replacement_for} = $replaced;
+            }
+            else {
+                _replace_id_run( $state, $replaced, $producer );
+            }
             $replaced = undef;
         }
         # Publish the new producer at once, not only at the end of
@@ -2378,32 +3489,136 @@ sub _route_subscription {
     my $fd = $client->{fd};
     $producer->{subscribers}{$fd} = $client;
     $producer->{last_empty_at} = undef;
+    delete $producer->{hook_cancelled};
     $client->{subs}{$identity} = 1;
+    $producer->{pending_attempts}{$fd} = $raw if $producer->{hook_pending};
     delete $client->{ended_subs}{$identity};
+    if ( defined $declaration_id && $parsed->{kind} eq 'cmd' ) {
+        _queue_envelope( $client, $parsed->{identity}, '',
+            kind => 'declaration', declaration_id => $declaration_id,
+            run_id => $producer->{run_id} );
+    }
     if ( $producer->{kind} eq 'collector' && $producer->{fresh} ) {
         $producer->{fresh} = 0;
-        _queue_envelope( $client, _envelope_form($producer), $_, kind => 'output' )
+        _queue_envelope( $client, _envelope_form($producer), $_,
+            kind => 'output', run_id => $producer->{run_id} )
           for @{ $producer->{recent} };
         _flush_client( $state, $client );
     }
     if ( $producer->{kind} eq 'collectors' ) {
         my $payload = _status_payload($state);
+        my $using_cached_payload = 0;
+        # Issue 548: a builder that yields nothing sends this
+        # tab no snapshot at all, so the next truthful tick
+        # owes everyone the whole truth, identical rows or not.
+        if ( !$payload ) {
+            $producer->{owed_snapshot} = 1;
+            # A builder failure remains visible through its warning, but a
+            # subscriber can still receive the last known truthful picture.
+            # Keep the debt set so the next successful tick reconciles every
+            # subscriber against the shared broadcast baseline.
+            if ( ref( $producer->{last_payload} ) eq 'HASH' ) {
+                $payload = $producer->{last_payload};
+                $using_cached_payload = 1;
+            }
+        }
         if ($payload) {
-            $producer->{last_rows} = _payload_rows($payload);
-            _stamp_output( $producer, json_encode($payload) );
-            _queue_envelope( $client, _envelope_form($producer), $payload, kind => 'output' );
-            _flush_client( $state, $client );
+            # Issue 548: the snapshot goes to the new client
+            # alone, so it must not move the shared broadcast
+            # baseline while other tabs stand on it. A row or
+            # set that moved inside this tick second would
+            # otherwise never be diffed for the tabs already
+            # open. Convergence happens on the tick: the next
+            # pass diffs against the baseline those tabs hold
+            # and broadcasts the move to everyone. No broadcast
+            # is made at subscription time. A lone subscriber
+            # has no other tab to strand, so its snapshot is
+            # the baseline, as before.
+            # A tab subscribing inside an empty window is
+            # the same wipe in subscription shape: sent the
+            # empty snapshot while collectors stand
+            # configured and the baseline holds real rows, it
+            # would stand empty for ever when the builder
+            # recovers with those rows unchanged, because
+            # the tick diffs identical rows and broadcasts
+            # nothing. It is sent the last truthful snapshot
+            # instead, to itself alone; the baseline is
+            # unmoved, so any row or set that moved inside
+            # the window still diffs and broadcasts on the
+            # recovering tick. An empty payload with no
+            # baseline rows needs no cache: recovery is a
+            # set change and broadcasts whole.
+            my $rows = _payload_rows($payload);
+            my $order = _payload_order($payload);
+            if ( !keys %{$rows}
+                && ( keys %{ $producer->{last_rows} } || $producer->{owed_snapshot} )
+                && _collectors_visible_configured($state) )
+            {
+                my $cached = $producer->{last_payload};
+                if ( ref($cached) eq 'HASH' && keys %{ _payload_rows($cached) } ) {
+                    $payload = $cached;
+                }
+                else {
+                    $payload = undef;
+                    $producer->{owed_snapshot} = 1;
+                }
+            }
+            elsif ( !$using_cached_payload && keys %{ $producer->{subscribers} } == 1 ) {
+                $producer->{last_payload}  = $payload;
+                $producer->{last_rows}     = $rows;
+                $producer->{last_order}    = $order;
+                $producer->{owed_snapshot} = 0;
+            }
+            elsif ( _rows_differ( $rows, $producer->{last_rows} )
+                || _orders_differ( $order, $producer->{last_order} ) )
+            {
+                # The fresh snapshot stands ahead of the baseline
+                # the open tabs hold. A row that moves back
+                # inside this tick second is byte-identical to
+                # the baseline at the tick, so a plain diff
+                # would send nothing and strand this tab on the
+                # transient row for ever. The tick therefore
+                # owes one full broadcast of the next truthful
+                # payload, whatever the diff says. The baseline
+                # and its snapshot stay unmoved until that tick.
+                $producer->{owed_snapshot} = 1;
+            }
+            if ($payload) {
+                _stamp_output( $producer, json_encode($payload) );
+                _queue_envelope( $client, _envelope_form($producer), $payload,
+                    kind => 'output', run_id => $producer->{run_id} );
+                _flush_client( $state, $client );
+            }
         }
     }
     if ( $producer->{kind} eq 'cmd' && $producer->{internal_status} ) {
         my $values = _status_snapshot_values( $cfg, $state );
         _stamp_output( $producer,
             join( "\n", map { json_encode_with_options($_) } @$values ) );
-        _queue_envelope( $client, _envelope_form($producer), $_, kind => 'output' )
+        _queue_envelope( $client, _envelope_form($producer), $_,
+            kind => 'output', run_id => $producer->{run_id} )
           for @$values;
         _flush_client( $state, $client );
     }
     return;
+}
+
+# _no_editor_now($cfg)
+# Reads the current no-editor policy from the server's config object so a live
+# settings change applies to new command subscriptions and send frames.
+# Input: server worker configuration hash reference containing a Config object.
+# Output: boolean true when the current web policy is read-only.
+sub _no_editor_now {
+    my ($cfg) = @_;
+    die 'WebSocket worker configuration must be a hash reference'
+      if ref($cfg) ne 'HASH';
+    my $config = $cfg->{config};
+    die 'WebSocket worker configuration is missing its Config object'
+      if !ref($config) || !$config->can('web_settings');
+    my $settings = $config->web_settings;
+    die 'WebSocket Config->web_settings must return a hash reference'
+      if ref($settings) ne 'HASH';
+    return $settings->{no_editor} ? 1 : 0;
 }
 
 # _new_collectors_producer($cfg, $parsed)
@@ -2421,6 +3636,9 @@ sub _new_collectors_producer {
         subscribers   => {},
         last_empty_at => undef,
         last_rows     => {},
+        last_order    => [],
+        last_payload  => undef,
+        owed_snapshot => 0,
         last_check    => time(),
     };
 }
@@ -2696,6 +3914,11 @@ sub _read_small_file {
 sub _status_payload {
     my ($state) = @_;
     my $host = $state->{status_host} or return undef;
+    my $invalid_status = _invalid_collector_status_record($host);
+    if ( defined $invalid_status ) {
+        warn "websocket status payload failed: $invalid_status";
+        return undef;
+    }
     my $unchanged = 0;
     my $payload = eval { $host->_page_status_payload( \$unchanged, 0 ) };
     if ($@) {
@@ -2705,6 +3928,73 @@ sub _status_payload {
         return undef;
     }
     return $payload && ref($payload) eq 'HASH' ? $payload : undef;
+}
+
+# _invalid_collector_status_record($host)
+# Checks configured, visible collector records before the payload builder can
+# repair a malformed derived status file and accidentally publish stale rows.
+# Input: the serving Web::App host.
+# Output: an explicit failure string for a malformed or unreadable record, or
+#         undef when every relevant record is readable or genuinely absent.
+sub _invalid_collector_status_record {
+    my ($host) = @_;
+    my $config = $host->{config};
+    my $store = $host->{prompt} && $host->{prompt}{indicators};
+    return if !$config || !$store || !$store->can('list_indicators')
+      || !$store->can('page_header_items');
+    return if !$config->can('indicator_collector_config_valid');
+    my $valid = eval { $config->indicator_collector_config_valid };
+    if ($@) {
+        my $error = $@;
+        chomp $error;
+        return "cannot validate collector configuration: $error";
+    }
+    return if !$valid;
+    my $jobs = eval { $config->indicator_collectors };
+    if ($@) {
+        my $error = $@;
+        chomp $error;
+        return "cannot load collector configuration: $error";
+    }
+    return if ref($jobs) ne 'ARRAY';
+    my $paths = $store->{paths};
+    return if !$paths || !$paths->can('indicators_roots');
+    my $platform = $^O eq 'darwin' ? 'macos'
+      : $^O eq 'MSWin32' ? 'windows'
+      : $^O eq 'linux'   ? 'ubuntu'
+      : undef;
+    return if !defined $platform;
+    for my $job ( @{$jobs} ) {
+        next if ref($job) ne 'HASH' || !defined $job->{name} || $job->{name} eq '';
+        my $indicator = $job->{indicator};
+        my $record_name = ref($indicator) eq 'HASH'
+          && defined $indicator->{name} && $indicator->{name} ne ''
+          ? $indicator->{name}
+          : $job->{name};
+        my $visible_indicator = {
+            %{ ref($indicator) eq 'HASH' ? $indicator : {} },
+            name => $record_name,
+        };
+        my @visible = $store->page_header_items(
+            indicators => [$visible_indicator],
+            platform   => $platform,
+        );
+        next if !@visible;
+        for my $root ( $paths->indicators_roots ) {
+            my $file = File::Spec->catfile(
+                $root, $record_name, 'status.json' );
+            next if !-e $file;
+            my $record = eval { $store->_read_indicator_file_uncached($file) };
+            if ($@) {
+                my $error = $@;
+                chomp $error;
+                return "cannot read indicator status for collector '$job->{name}': $error";
+            }
+            return "malformed indicator status for collector '$job->{name}'" if !$record;
+            last;
+        }
+    }
+    return;
 }
 
 # _payload_rows($payload)
@@ -2720,6 +4010,47 @@ sub _payload_rows {
         $rows{$name} = json_encode( $payload->{hash}{$name} );
     }
     return \%rows;
+}
+
+# _payload_order($payload)
+# Reads the visible collector order from a status payload snapshot.
+# Input: status payload hash reference.
+# Output: array reference of indicator names in rendered order.
+sub _payload_order {
+    my ($payload) = @_;
+    return [ map { $_->{prog} // '' } @{ $payload->{array} || [] } ];
+}
+
+# _orders_differ($order, $baseline)
+# Whether two rendered collector name sequences differ.
+# Input: current and previously broadcast order array references.
+# Output: true when display order changed.
+sub _orders_differ {
+    my ( $order, $baseline ) = @_;
+    $baseline = [] if ref($baseline) ne 'ARRAY';
+    return 1 if @{$order} != @{$baseline};
+    for my $index ( 0 .. $#{$order} ) {
+        return 1 if $order->[$index] ne $baseline->[$index];
+    }
+    return 0;
+}
+
+# _rows_differ($rows, $baseline)
+# Whether two row maps differ in set or in any row's bytes
+# (issue 548): the question a non-lone snapshot asks of the
+# shared baseline before the tick owes everyone the whole
+# truth again.
+# Input: two name to row JSON hash references.
+# Output: true when they differ.
+sub _rows_differ {
+    my ( $rows, $baseline ) = @_;
+    return 1 if keys %{$rows} != keys %{$baseline};
+    for my $name ( keys %{$rows} ) {
+        return 1
+          if !exists $baseline->{$name}
+          || $rows->{$name} ne $baseline->{$name};
+    }
+    return 0;
 }
 
 # _new_collector_producer($cfg, $parsed)
@@ -2768,18 +4099,19 @@ sub _new_collector_producer {
 # of the server environment, with the EnvAudit inventory and @INC
 # localised alongside it (the same isolation EnvLoader's own
 # into-hash loads use), so the server process's own environment is
-# never mutated; the result is only the keys the base and the
-# layers add or change, which is exactly the overlay spawn's env
-# option applies to the child. No environment value is placed in
+# never mutated; the complete merged snapshot is returned because
+# the companion's bootstrap environment is deliberately scrubbed
+# and cannot supply unchanged parent values. No environment value is placed in
 # the subscription identity or the status stream.
-# Input: configuration, the dispatcher, the skill name, and the
-# dispatcher's command spec for the command.
+# Input: configuration, the dispatcher, skill name, command spec, and optional
+# hook-result state to expose through RESULT channels, plus an optional command
+# producer that takes ownership of any file-backed result channels.
 # Output: overlay hash reference, or undef when the environment
 # could not be loaded (the caller then does not spawn at all; the
 # underlying error is deliberately not propagated, because it can
 # carry values from the failing environment file).
 sub _command_env_overlay {
-    my ( $cfg, $dispatcher, $skill, $spec ) = @_;
+    my ( $cfg, $dispatcher, $skill, $spec, $hook_result, $producer ) = @_;
     my @env_layers = @{ $spec->{env_skill_layers} || $spec->{skill_layers} || [] };
     my $overlay = eval {
         my %base = $dispatcher->skill_env(
@@ -2787,14 +4119,27 @@ sub _command_env_overlay {
             skill_path   => $spec->{skill_path},
             skill_layers => \@env_layers,
             command      => $spec->{command_name},
+            result_state => ref($hook_result) eq 'HASH' ? $hook_result->{result_state} : undef,
         );
-        my %before = %ENV;
+        my %server_environment = ref $cfg->{command_environment} eq 'HASH'
+          ? %{ $cfg->{command_environment} }
+          : %ENV;
         my %merged;
         {
-            local %ENV = ( %ENV, %base );
+            local %ENV = ( %server_environment, %base );
             local $ENV{DEVELOPER_DASHBOARD_ENV_AUDIT};
             local %Developer::Dashboard::EnvAudit::AUDIT;
             local @INC = @INC;
+            Developer::Dashboard::Runtime::Result::set_current(
+                ref($hook_result) eq 'HASH' && ref($hook_result->{result_state}) eq 'HASH'
+                  ? $hook_result->{result_state} : {}
+            );
+            if ( ref($hook_result) eq 'HASH' && ref($hook_result->{last_result}) eq 'HASH' ) {
+                Developer::Dashboard::Runtime::Result::set_last_result( $hook_result->{last_result} );
+            }
+            else {
+                Developer::Dashboard::Runtime::Result::clear_last_result();
+            }
             Developer::Dashboard::EnvLoader->load_skill_runtime_layers(
                 paths        => $cfg->{paths},
                 skill_layers => \@env_layers,
@@ -2810,11 +4155,17 @@ sub _command_env_overlay {
             # value never enters the overlay.
             next if $key eq 'DEVELOPER_DASHBOARD_ENV_AUDIT';
             next if !defined $merged{$key};
-            next
-              if exists $before{$key}
-              && defined $before{$key}
-              && $before{$key} eq $merged{$key};
             $out{$key} = $merged{$key};
+        }
+        # A service environment may contain channels left by a prior
+        # command. Send an explicit value for every result channel so a
+        # child cannot prefer stale inline data over a new file-backed result.
+        for my $key (qw(RESULT RESULT_FILE LAST_RESULT LAST_RESULT_FILE)) {
+            $out{$key} = defined $merged{$key} ? $merged{$key} : '';
+        }
+        if ( ref($producer) eq 'HASH' ) {
+            my $owned_files = Developer::Dashboard::Runtime::Result::take_channel_files();
+            push @{ $producer->{result_channel_files} ||= [] }, @{$owned_files};
         }
         \%out;
     };
@@ -2842,19 +4193,21 @@ sub _capture_root_token {
 }
 
 # _new_command_producer($cfg, $parsed, $dispatcher)
-# Resolves the dotted command through the skill dispatcher and
-# starts it once through spawn(), its merged output redirected to a
-# fresh file the producer tails. The command is spawned with the
-# merged skill environment overlay the normal dispatcher would
-# give it (see _command_env_overlay), scoped to the child through
-# spawn's env option; when that environment cannot be loaded the
-# command is not spawned at all and the subscription is refused
-# with a terminal line naming the failure in general words.
+# Resolves the dotted command, preflights its environment, and starts an
+# owned hook worker with a bounded JSON request in a private file. Valid UTF-8
+# paths stay text; other filesystem bytes use a validated hexadecimal envelope.
+# The worker runs the hook chain before the command; command output is
+# redirected to a fresh file the producer tails. Service environment values
+# are passed through spawn's env option, never in argv. When preflight or worker
+# setup fails, the producer is not started and the subscription receives a
+# terminal refusal.
 # Input: configuration, the parsed subscription, and the dispatcher.
 # Output: (producer record, undef) or (undef, refusal string).
 sub _new_command_producer {
     my ( $cfg, $parsed, $dispatcher ) = @_;
     my ( $skill, $command ) = split /\./, $parsed->{command}, 2;
+    my $worker_skill = $skill;
+    my $worker_command = $command;
     # Issue 549: the dispatcher joins these names to roots
     # read from the process as bytes - a UTF-8 home above
     # all - and a decoded name joined to a byte root makes
@@ -2865,13 +4218,14 @@ sub _new_command_producer {
     # keep the decoded command.
     $skill   = _disk_name($skill)   if defined $skill;
     $command = _disk_name($command) if defined $command;
-    my $spec = $command ? $dispatcher->command_spec( $skill, $command ) : undef;
+    my $spec = defined $command && $command ne ''
+      ? $dispatcher->command_spec( $skill, $command ) : undef;
     my $path = $spec ? $spec->{cmd_path} : undef;
     return ( undef, "Subscription refused: unknown command '$parsed->{command}'" )
       if !$path;
-    my $env_overlay = _command_env_overlay( $cfg, $dispatcher, $skill, $spec );
+    my $preflight_env_overlay = _command_env_overlay( $cfg, $dispatcher, $skill, $spec );
     return ( undef, "Subscription refused: the skill environment could not be loaded for command '$parsed->{command}'" )
-      if !$env_overlay;
+      if !$preflight_env_overlay;
     # Issue 549: the frame was decoded once, and decoding
     # must not re-tokenise it. Only the ASCII separators the
     # byte road always split on may split, so a nonbreaking
@@ -2884,9 +4238,248 @@ sub _new_command_producer {
     # tokens above are matched the same way for the same
     # reason.
     my @args = defined $parsed->{args} ? $parsed->{args} =~ /([^ \t\n\f\r\x0B]+)/g : ();
-    my $tmp  = File::Temp->new( UNLINK => 0, SUFFIX => '.wslog' );
+    my $tmp = eval { File::Temp->new( UNLINK => 0, SUFFIX => '.wslog' ) };
+    if ( !$tmp ) {
+        my $allocation_error = $@ || 'unknown tempfile allocation failure';
+        warn "Unable to prepare command output tempfile for '$parsed->{command}': $allocation_error";
+        return ( undef, "Subscription refused: command '$parsed->{command}' output could not be prepared" );
+    }
     my $file = $tmp->filename;
-    close $tmp;
+    close $tmp or do { unlink $file; return ( undef, "Subscription refused: command '$parsed->{command}' output could not be prepared" ); };
+    my $hook_result_tmp = eval { File::Temp->new( UNLINK => 0, SUFFIX => '.hook.json' ) };
+    if ( !$hook_result_tmp ) {
+        my $allocation_error = $@ || 'unknown tempfile allocation failure';
+        if ( !unlink($file) && -e $file ) {
+            warn "Unable to remove command output tempfile after hook-result allocation failed: $!\n";
+        }
+        warn "Unable to prepare hook-result tempfile for '$parsed->{command}': $allocation_error";
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook result could not be prepared" );
+    }
+    my $hook_result_file = $hook_result_tmp->filename;
+    close $hook_result_tmp or do {
+        unlink $file;
+        unlink $hook_result_file;
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook result could not be prepared" );
+    };
+    my $producer = {
+        kind          => 'cmd',
+        form          => $parsed->{form},
+        name          => $parsed->{name},
+        command       => $parsed->{command},
+        args          => $parsed->{args},
+        identity      => $parsed->{identity},
+        hook_pending  => 1,
+        hook_dispatcher => $dispatcher,
+        hook_skill    => $skill,
+        hook_spec     => $spec,
+        hook_preflight_env => $preflight_env_overlay,
+        hook_path     => $path,
+        hook_args     => \@args,
+        pending_attempts => {},
+        hook_command_environment => ref( $cfg->{command_environment} ) eq 'HASH'
+          ? { %{ $cfg->{command_environment} } } : { %ENV },
+        subscribers   => {},
+        last_empty_at => undef,
+        terminating_at => undef,
+        killed        => 0,
+        file          => $file,
+        hook_result_file => $hook_result_file,
+        offset        => 0,
+        partial       => '',
+        in_queue      => '',
+    };
+    my $command_environment = ref( $cfg->{command_environment} ) eq 'HASH'
+      ? { %{ $cfg->{command_environment} } } : {};
+    my $paths = $dispatcher->{manager}{paths};
+    my $payload = eval {
+        my $json_path_text = sub {
+            my ($value) = @_;
+            return $value if !defined $value || ref $value || utf8::is_utf8($value);
+            my $bytes = $value;
+            my $text = eval { Encode::decode( 'UTF-8', $bytes, Encode::FB_CROAK() ) };
+            return $text if !$@;
+            return { __dd_path_bytes_hex => unpack( 'H*', $value ) };
+        };
+        my $named_paths = $paths->named_paths;
+        encode_json( {
+            paths => {
+                home => $json_path_text->( $paths->home ),
+                app_name => $paths->app_name,
+                cwd => $json_path_text->( $paths->cwd ),
+                workspace_roots => [ map { $json_path_text->($_) } $paths->workspace_roots ],
+                project_roots => [ map { $json_path_text->($_) } $paths->project_roots ],
+                named_paths => {
+                    map { $_ => $json_path_text->( $named_paths->{$_} ) } keys %{$named_paths}
+                },
+            },
+            skill => $worker_skill, command => $worker_command, args => \@args,
+        } );
+    };
+    if ( !defined $payload || $@ ) {
+        my $payload_error = $@ || 'JSON encoder returned no payload';
+        _close_producer_files($producer);
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook request could not be encoded: $payload_error" );
+    }
+    if ( length($payload) > 8 * 1024 * 1024 ) {
+        _close_producer_files($producer);
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook request exceeds the size limit" );
+    }
+    my $hook_request_tmp = eval { File::Temp->new( UNLINK => 0, SUFFIX => '.hook.request.json' ) };
+    if ( !$hook_request_tmp ) {
+        _close_producer_files($producer);
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook request could not be prepared" );
+    }
+    my $hook_request_file = $hook_request_tmp->filename;
+    $producer->{hook_request_file} = $hook_request_file;
+    if ( !chmod 0600, $hook_request_file ) {
+        _close_producer_files($producer);
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook request permissions could not be set" );
+    }
+    my $request_write_ok = binmode($hook_request_tmp) && print {$hook_request_tmp} $payload;
+    my $request_close_ok = close $hook_request_tmp;
+    if ( !$request_write_ok || !$request_close_ok ) {
+        _close_producer_files($producer);
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook request could not be recorded" );
+    }
+    my $lib_root = dirname( dirname( dirname( $INC{'Developer/Dashboard/WebSocket.pm'} || '' ) ) );
+    if ( !length $lib_root || !-d $lib_root ) {
+        _close_producer_files($producer);
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook runtime could not be located" );
+    }
+    my $hook_runner = <<'HOOK_RUNNER';
+use strict;
+use warnings;
+use Encode qw(encode_utf8);
+use JSON::XS qw(encode_json decode_json);
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SkillDispatcher;
+my ( $request_path, $result_path ) = @ARGV;
+my $response;
+my $ok = eval {
+    my $request_size = -s $request_path;
+    die "hook request is missing or exceeds the size limit\n"
+      if !defined $request_size || $request_size > 8 * 1024 * 1024;
+    open my $request_fh, '<', $request_path or die "Unable to open hook request: $!\n";
+    binmode $request_fh;
+    my $request = '';
+    while ( length($request) <= 8 * 1024 * 1024 ) {
+        my $chunk;
+        my $remaining = 8 * 1024 * 1024 + 1 - length($request);
+        my $read_size = $remaining < 65_536 ? $remaining : 65_536;
+        my $read_count = read( $request_fh, $chunk, $read_size );
+        die "Unable to read hook request: $!\n" if !defined $read_count;
+        last if !$read_count;
+        $request .= $chunk;
+    }
+    close $request_fh or die "Unable to close hook request: $!\n";
+    die "hook request is malformed or exceeds the size limit\n"
+      if length($request) > 8 * 1024 * 1024 || length($request) != $request_size;
+    my $payload = decode_json($request);
+    my $path_spec = $payload->{paths};
+    my $path_bytes = sub {
+        my ($value) = @_;
+        return undef if !defined $value;
+        if ( ref $value eq 'HASH' ) {
+            die "invalid encoded filesystem path payload\n"
+              if keys(%{$value}) != 1
+                || !defined $value->{__dd_path_bytes_hex}
+                || ref $value->{__dd_path_bytes_hex}
+                || $value->{__dd_path_bytes_hex} !~ /\A(?:[0-9a-f]{2})*\z/;
+            return pack( 'H*', $value->{__dd_path_bytes_hex} );
+        }
+        die "invalid filesystem path payload type\n" if ref $value;
+        return encode_utf8($value);
+    };
+    for my $key (qw(home cwd)) {
+        $path_spec->{$key} = $path_bytes->( $path_spec->{$key} );
+    }
+    for my $key (qw(workspace_roots project_roots)) {
+        die "invalid filesystem path array payload\n"
+          if ref( $path_spec->{$key} ) ne 'ARRAY';
+        $path_spec->{$key} = [ map { $path_bytes->($_) } @{ $path_spec->{$key} } ];
+    }
+    if ( ref $path_spec->{named_paths} eq 'HASH' ) {
+        $path_spec->{named_paths} = {
+            map { $_ => $path_bytes->( $path_spec->{named_paths}{$_} ) }
+              keys %{ $path_spec->{named_paths} }
+        };
+    }
+    my $paths = Developer::Dashboard::PathRegistry->new(%{$path_spec});
+    my $dispatcher = Developer::Dashboard::SkillDispatcher->new( paths => $paths );
+    my $hook_result = $dispatcher->execute_hooks(
+        encode_utf8( $payload->{skill} ), encode_utf8( $payload->{command} ),
+        @{ $payload->{args} || [] } );
+    $response = { ok => 1, hook_result => $hook_result };
+    1;
+};
+$response = { ok => 0, failure => "hook execution failed: $@" } if !$ok;
+my $encoded = encode_json($response);
+die "hook result exceeds the 8 MiB limit\n" if length($encoded) > 8 * 1024 * 1024;
+open my $fh, '>', $result_path or die "Unable to write hook result: $!\n";
+binmode $fh;
+print {$fh} $encoded or die "Unable to write hook result: $!\n";
+close $fh or die "Unable to close hook result: $!\n";
+HOOK_RUNNER
+    my %hook_spawn_options = (
+        stdout => File::Spec->devnull(),
+        stderr => _spawn_bytes($file),
+        process_group => 1,
+        env => { map { _spawn_bytes($_) => _spawn_bytes( $command_environment->{$_} ) }
+            keys %{$command_environment} },
+    );
+    $hook_spawn_options{job_object} = 1 if $cfg->{windows};
+    my @hook_include_args = map { ( '-I', _spawn_bytes($_) ) }
+      grep { defined $_ && !ref $_ && -d $_ } @INC;
+    my $hook_pid = eval {
+        spawn( [ _spawn_bytes($^X), @hook_include_args, '-I', _spawn_bytes($lib_root), '-e', $hook_runner,
+                _spawn_bytes($hook_request_file), _spawn_bytes($hook_result_file) ],
+            \%hook_spawn_options );
+    };
+    if ( !$hook_pid ) {
+        my $hook_error = $@ || 'unknown hook worker start failure';
+        _close_producer_files($producer);
+        warn "Unable to start hook worker for '$parsed->{command}': $hook_error";
+        return ( undef, "Subscription refused: command '$parsed->{command}' hooks could not be started" );
+    }
+    $producer->{pid} = $hook_pid;
+    $producer->{root_token} = _capture_root_token($hook_pid);
+    $producer->{census} = {};
+    return ( $producer, undef );
+}
+
+# _execute_command_hooks($command_environment, $dispatcher, $skill, $command, $args)
+# Runs a command's hooks against the original service command environment,
+# allowing the dispatcher to apply skill runtime layers over that snapshot.
+# Input: command environment hash reference, skill dispatcher, skill name,
+# command name, and an array reference of command arguments.
+# Output: the hook result hash returned by execute_hooks.
+sub _execute_command_hooks {
+    my ( $command_environment, $dispatcher, $skill, $command, $args ) = @_;
+    local %ENV = %{ $command_environment || {} };
+    return $dispatcher->execute_hooks( $skill, $command, @{$args} );
+}
+
+# _start_command_after_hooks($cfg, $producer, $hook_result)
+# Applies the completed hook state, records ordered hook output, and starts the
+# command only after the serving loop has received the worker result.
+# Input: serving configuration, pending command producer, and hook result.
+# Output: true on spawn, false plus a safe refusal string on failure.
+sub _start_command_after_hooks {
+    my ( $cfg, $producer, $hook_result, $worker_env_overlay ) = @_;
+    my $env_overlay = ref $worker_env_overlay eq 'HASH' ? $worker_env_overlay
+      : ref( $hook_result->{hooks} ) eq 'HASH' && keys %{ $hook_result->{hooks} }
+      ? _command_env_overlay(
+        $cfg, $producer->{hook_dispatcher}, $producer->{hook_skill}, $producer->{hook_spec}, $hook_result,
+        $producer )
+      : $producer->{hook_preflight_env};
+    return ( 0, "Subscription refused: the skill environment could not be loaded for command '$producer->{command}'" )
+      if !$env_overlay;
+    if ( !_write_command_hook_output( $producer->{file}, $hook_result ) ) {
+        return ( 0, "Subscription refused: command '$producer->{command}' hook output could not be recorded" );
+    }
+    my $path = $producer->{hook_path};
+    my @args = @{ $producer->{hook_args} || [] };
+    my $queued_input = $producer->{in_queue} // '';
     # The spawned pid must BE the command's pid - the pid the stream
     # names and the idle rule terminates - so the command runs inside
     # one wrapper process, never behind a second exec'd parent. The
@@ -2905,7 +4498,11 @@ sub _new_command_producer {
       . ' if ($@) { print STDERR $@; exit 255; }'
       . ' if (!defined $ok && $!) { print STDERR $!; exit 255; }'
       . ' exit 0;'
-      : 'open(STDERR, q{>&}, STDOUT) or exit 127; exec { $ARGV[0] } @ARGV' );
+      : 'open(STDERR, q{>&}, STDOUT) or exit 127;'
+      . ' exec { $ARGV[0] } @ARGV or do {'
+      . ' my $error = $!;'
+      . ' print STDERR "could not execute $ARGV[0]: $error\n";'
+      . ' exit 127; }' );
     # The send verb's input channel (item 85): on POSIX the
     # command's stdin is a per-producer FIFO. The serving side
     # opens a keeper handle on it read-write BEFORE the spawn -
@@ -2921,7 +4518,7 @@ sub _new_command_producer {
     # writes through it under the same contract.
     my ( $fifo, $keeper );
     if ( !$cfg->{windows} ) {
-        my $candidate = "$file.fifo";
+        my $candidate = "$producer->{file}.fifo";
         if ( POSIX::mkfifo( $candidate, 0600 )
             && sysopen( $keeper, $candidate, O_RDWR ) )
         {
@@ -2938,7 +4535,7 @@ sub _new_command_producer {
     # skill path or environment value is encoded once and a
     # byte string from disk or the process is left as it stands.
     my %spawn_options = (
-        stdout        => _spawn_bytes($file),
+        stdout        => _spawn_bytes( $producer->{file} ),
         stderr        => File::Spec->devnull(),
         process_group => 1,
         env           => {
@@ -2963,39 +4560,48 @@ sub _new_command_producer {
     if ( !$pid ) {
         close $keeper if $keeper;
         unlink $fifo  if $fifo;
-        return ( undef, "Subscription refused: command '$parsed->{command}' could not be started" );
+        return ( 0, "Subscription refused: command '$producer->{command}' could not be started" );
     }
-    return (
-        {
-            kind          => 'cmd',
-            form          => $parsed->{form},
-            name          => $parsed->{name},
-            command       => $parsed->{command},
-            args          => $parsed->{args},
-            identity      => $parsed->{identity},
-            pid           => $pid,
-            root_token    => _capture_root_token($pid),
-            census        => {},
-            file          => $file,
-            offset        => 0,
-            partial       => '',
-            subscribers   => {},
-            last_empty_at => undef,
-            terminating_at => undef,
-            killed        => 0,
-            exit_seen_at  => undef,
-            output_moved_at => undef,
-            escape_warned => 0,
-            read_failed   => 0,
-            content_observed => 0,
-            in_fifo       => $fifo,
-            in_keeper     => $keeper,
-            in_pipe_pid   => $cfg->{windows} ? $pid : undef,
-            in_fh         => undef,
-            in_queue      => '',
-        },
-        undef
-    );
+    @{$producer}{qw(pid root_token census terminating_at killed
+      exit_seen_at output_moved_at escape_warned read_failed content_observed
+      in_fifo in_keeper in_pipe_pid in_fh in_queue)} =
+      ( $pid, _capture_root_token($pid), {}, undef, 0,
+        undef, undef, 0, 0, 0, $fifo, $keeper,
+        $cfg->{windows} ? $pid : undef, undef, $queued_input );
+    delete $producer->{exit_status};
+    delete @{$producer}{qw(hook_pending hook_slot hook_dispatcher hook_skill
+      hook_spec hook_preflight_env hook_path hook_args pending_attempts)};
+    return ( 1, undef );
+}
+
+# _write_command_hook_output($file, $hook_result)
+# Appends the captured skill-hook stdout and stderr to the WebSocket producer
+# log before the command starts.
+# Input: producer log file path and the dispatcher's hook-result hash.
+# Output: true when all hook output was written and the file closed cleanly,
+# false when the caller must refuse the subscription and remove the log.
+sub _write_command_hook_output {
+    my ( $file, $hook_result ) = @_;
+    return 1 if ref($hook_result) ne 'HASH' || ref($hook_result->{hooks}) ne 'HASH';
+    open my $hook_log, '>>:raw', $file or return 0;
+    my $write_ok = 1;
+    my @entries = ref( $hook_result->{hook_order} ) eq 'ARRAY'
+      ? @{ $hook_result->{hook_order} }
+      : sort keys %{ $hook_result->{hooks} };
+    for my $entry (@entries) {
+        my $result = $hook_result->{hooks}{$entry};
+        next if ref($result) ne 'HASH';
+        if ( defined $result->{stdout} && $result->{stdout} ne '' ) {
+            $write_ok = 0 if !print {$hook_log} $result->{stdout};
+            last if !$write_ok;
+        }
+        if ( defined $result->{stderr} && $result->{stderr} ne '' ) {
+            $write_ok = 0 if !print {$hook_log} $result->{stderr};
+            last if !$write_ok;
+        }
+    }
+    my $close_ok = close $hook_log;
+    return $write_ok && $close_ok ? 1 : 0;
 }
 
 # _is_perl_script($path)
@@ -3289,11 +4895,12 @@ sub _note_output_read_failure {
 #        own-output stamp flag, and the optional envelope kind.
 # Output: nothing.
 sub _broadcast {
-    my ( $state, $producer, $payload, $own_output, $kind ) = @_;
+    my ( $state, $producer, $payload, $own_output, $kind, $extra ) = @_;
     _stamp_output( $producer, ref $payload ? json_encode($payload) : $payload )
       if $own_output;
     my $wire = _envelope( _envelope_form($producer), $payload,
-        kind => ( $kind // 'output' ) );
+        kind => ( $kind // 'output' ), run_id => $producer->{run_id},
+        %{ $extra || {} } );
     for my $client ( values %{ $producer->{subscribers} } ) {
         _queue_text( $client, $wire );
         _flush_client( $state, $client );
@@ -3342,6 +4949,77 @@ sub _tick_producers {
     return;
 }
 
+# _collectors_visible_configured($state)
+# Whether any collector can produce a page row, using the same platform,
+# stopped-state and prompt visibility rules as the payload builder. The worker
+# host carries no request snapshot, so its config resolves the merged layers
+# and skill collectors itself. Hidden or macmenu-moved collectors cannot
+# produce a page row, so their empty projection is authoritative. Malformed or
+# unreadable config or missing managed inventory cannot authorise a wipe.
+# A malformed existing status record is different from missing inventory: it
+# must leave the payload builder's failure visible. Unreadable config, roots,
+# or status files answer true because uncertainty must never license a wipe.
+# Input: serving state.
+# Output: true when a visible collector stands configured or config is unknown.
+sub _collectors_visible_configured {
+    my ($state) = @_;
+    my $host   = $state->{status_host} || {};
+    my $config = $host->{config};
+    return 1
+      if !$config || !$config->can('indicator_collector_config_valid');
+    my $valid = eval { $config->indicator_collector_config_valid };
+    return 1 if !$valid;
+    my $jobs   = $config && $config->can('indicator_collectors')
+      ? eval { $config->indicator_collectors }
+      : undef;
+    return 1 if ref($jobs) ne 'ARRAY';
+    for my $job (@{$jobs}) {
+        next if ref($job) ne 'HASH' || !defined $job->{name} || $job->{name} eq '';
+        my $indicator = $job->{indicator};
+        next if ref($indicator) eq 'HASH'
+          && exists $indicator->{prompt_visible}
+          && !$indicator->{prompt_visible};
+        my $store = $host->{prompt} && $host->{prompt}{indicators};
+        return 1 if !$store || !$store->can('page_header_items');
+        my $platform = $^O eq 'darwin' ? 'macos'
+          : $^O eq 'MSWin32' ? 'windows'
+          : $^O eq 'linux'   ? 'ubuntu'
+          : undef;
+        return 1 if !defined $platform;
+        my @inventory = grep {
+            ref($_) eq 'HASH' && $_->{managed_by_collector}
+              && ( $_->{collector_name} // '' ) eq ( $job->{name} // '' )
+        } $store->list_indicators;
+        if ( !@inventory ) {
+            my $paths = $store->{paths};
+            return 1 if !$paths || !$paths->can('indicators_roots');
+            my $record_name = ref($indicator) eq 'HASH'
+              && defined $indicator->{name} && $indicator->{name} ne ''
+              ? $indicator->{name}
+              : $job->{name};
+            my $corrupt = 0;
+            for my $root ( $paths->indicators_roots ) {
+                my $file = File::Spec->catfile(
+                    $root, $record_name, 'status.json' );
+                next if !-e $file;
+                my $record = eval { $store->_read_indicator_file_uncached($file) };
+                return 1 if $@;
+                if ( !$record ) {
+                    $corrupt = 1;
+                    last;
+                }
+            }
+            next if $corrupt;
+            return 1;
+        }
+        return 1 if $store->page_header_items(
+            indicators => \@inventory,
+            platform   => $platform,
+        );
+    }
+    return 0;
+}
+
 # _tick_collectors($cfg, $state, $producer)
 # One all-collectors producer pass, once a second: the payload is
 # rebuilt through the endpoint's builder and diffed against the
@@ -3360,13 +5038,46 @@ sub _tick_collectors {
     $producer->{last_check} = $now;
     my $payload = _status_payload($state) or return;
     my $rows = _payload_rows($payload);
-    my @names_now  = sort keys %{$rows};
-    my @names_last = sort keys %{ $producer->{last_rows} };
-    if ( "@names_now" ne "@names_last" ) {
-        $producer->{last_rows} = $rows;
+    my $order = _payload_order($payload);
+    # Issue 548: an empty payload while a visible collector
+    # still stands configured is never authoritative, even
+    # when the shared baseline is empty. The builder returning
+    # empty then (its no-store shape) must send nothing and
+    # leave any owed full snapshot standing, so the next real
+    # payload still converges. When no
+    # indicator collector is configured the empty state is
+    # the truth - all deleted - and it goes out below like
+    # any set change.
+    return if !keys %{$rows} && _collectors_visible_configured($state);
+    # Past the guard the payload is truthful, empty only
+    # when all are deleted: it is the snapshot a tab
+    # subscribing inside a later empty window is sent.
+    $producer->{last_payload} = $payload;
+    # Issue 548: a snapshot that differed from the baseline
+    # (or never arrived) is owed the whole truth once, here,
+    # past the empty guard - a transient row that reverted
+    # inside the tick second diffs identical and would
+    # otherwise strand the tab that was sent it. The debt
+    # stands through guarded empty ticks and is paid by the
+    # first truthful payload.
+    if ( $producer->{owed_snapshot} ) {
+        $producer->{owed_snapshot} = 0;
+        $producer->{last_rows}     = $rows;
+        $producer->{last_order}    = $order;
         _broadcast( $state, $producer, $payload, 1 );
         return;
     }
+    my @names_now  = sort keys %{$rows};
+    my @names_last = sort keys %{ $producer->{last_rows} };
+    if ( "@names_now" ne "@names_last"
+        || _orders_differ( $order, $producer->{last_order} ) )
+    {
+        $producer->{last_rows} = $rows;
+        $producer->{last_order} = $order;
+        _broadcast( $state, $producer, $payload, 1 );
+        return;
+    }
+    $producer->{last_order} = $order;
     for my $name (@names_now) {
         next if $rows->{$name} eq $producer->{last_rows}{$name};
         $producer->{last_rows}{$name} = $rows->{$name};
@@ -3440,10 +5151,10 @@ sub _tick_collector {
 # true through its no-longer-ours fallback - and 0 when the
 # collection is still pending, the exit confirmed but the
 # child not yet in a state the non-blocking calls can close
-# out. The distinction is the callers': the tick completes
-# its finalise on any answer, while the idle reaper frees
-# its record on a landed or a moot collection and stands
-# only on a pending one.
+# out. The distinction is the callers': the worker tick and
+# termination steps retain ownership on a pending result, while
+# the idle reaper frees its record only on a landed or moot
+# collection and stands on a pending one for another sweep.
 sub _collect_ended_producer {
     my ($producer) = @_;
     my $pid = $producer->{pid} or return 0;
@@ -3471,6 +5182,59 @@ sub _collect_ended_producer {
     return 0;
 }
 
+# _capture_command_status($producer)
+# Reads an ended command's true status without ever blocking
+# (issue 548), before its closing frame is broadcast: the
+# collection that used to run after the closing discarded the
+# status, so exit 1, 255 and signal death all closed as
+# success. On POSIX the WNOHANG waitpid both collects the
+# zombie and reads its status word - a signal death carries
+# the signal number and no code, a normal exit the code and
+# no signal. On Windows the native exit-code read answers
+# from the spawn registry's kept handle, before release_child
+# drops it; Windows has no signal death here. A status that
+# cannot be read - the pid already reaped elsewhere, no kept
+# handle, not yet waitable - stands unknown, both fields
+# null: no code is ever invented, and unknown is an error,
+# never a success (Ryan's ruling, 17 Dec 2026). Only a known
+# status is cached on the record: unknown is never final, on
+# either platform, so a guarded tick retrying after a die
+# between capture and forget reads the status again.
+# Input: producer record.
+# Output: hash reference { exit_code, signal }, numeric or
+#         undef each, also stored on the record.
+sub _capture_command_status {
+    my ($producer) = @_;
+    # exit_status is assigned only when at least one status field is defined
+    # below, so an unknown { exit_code => undef, signal => undef } result
+    # never reaches this early return and remains readable on a later retry.
+    return $producer->{exit_status} if $producer->{exit_status};
+    my $status = { exit_code => undef, signal => undef };
+    my $pid = $producer->{pid};
+    if ($pid) {
+        if ( is_windows() ) {
+            $status->{exit_code}
+              = Developer::Dashboard::GoRoutine::child_exit_code($pid);
+        }
+        else {
+            local $?;
+            my $waited = waitpid( $pid, POSIX::WNOHANG() );
+            if ( $waited == $pid ) {
+                my $word = $?;
+                if ( $word & 127 ) {
+                    $status->{signal} = $word & 127;
+                }
+                else {
+                    $status->{exit_code} = $word >> 8;
+                }
+            }
+        }
+    }
+    $producer->{exit_status} = $status
+      if defined $status->{exit_code} || defined $status->{signal};
+    return $status;
+}
+
 # _tick_command($cfg, $state, $producer)
 # One command producer pass: new output lines, then the exit check.
 # A command's exit is confirmed over its output, not just its
@@ -3486,11 +5250,99 @@ sub _collect_ended_producer {
 # window. A producer whose output stays quiet completes after a
 # short confirmation window: drained once more, its subscribers
 # told the stream ended and detached, and the identity freed.
+# Failed producer-file cleanup is retried on a later tick after the ended
+# record leaves the active identity slot.
 # Input: configuration, serving state, producer record.
 # Output: nothing.
 my $EXIT_CONFIRM_SECONDS = 2;
 sub _tick_command {
     my ( $cfg, $state, $producer ) = @_;
+    if ( $producer->{files_cleanup_pending} ) {
+        if ( _close_producer_files($producer) ) {
+            delete $producer->{files_cleanup_pending};
+            _forget_producer( $state, $producer );
+            $state->{dirty} = 1;
+        }
+        return;
+    }
+    return if $producer->{hook_cancelled} && $producer->{terminating_at}
+      && !$producer->{hook_pending};
+    if ( $producer->{hook_pending} ) {
+        my $outcome;
+        if ( $producer->{hook_result_file} ) {
+            return if $producer->{pid} && !process_exited( $producer->{pid} );
+            if ( $producer->{pid} ) {
+                $producer->{hook_worker_status} = _capture_command_status($producer);
+                if ( !is_windows()
+                    && ( defined $producer->{hook_worker_status}{exit_code}
+                        || defined $producer->{hook_worker_status}{signal} ) )
+                {
+                    $producer->{pid} = undef;
+                }
+                else {
+                    return if _collect_ended_producer($producer) == 0;
+                }
+            }
+            $outcome = _read_command_hook_result($producer);
+        }
+        else {
+            if ( !defined $producer->{hook_slot} ) {
+                _refuse_pending_command( $cfg, $state, $producer,
+                    "Subscription refused: command '$producer->{command}' hook worker state is missing" );
+                return;
+            }
+            my $which = choose(
+                { receive => $producer->{hook_slot}, into => \$outcome },
+                { default => 1 },
+            );
+            return if $which < 0;
+        }
+        if ( $producer->{hook_cancelled} ) {
+            delete $producer->{hook_pending};
+            _close_producer_files($producer);
+            $state->{dirty} = 1;
+            return;
+        }
+        if ( ref $outcome ne 'HASH' || !$outcome->{ok}
+            || ref $outcome->{hook_result} ne 'HASH' )
+        {
+            my $failure = ref $outcome eq 'HASH' && defined $outcome->{failure}
+              ? $outcome->{failure} : 'hook worker returned no usable result';
+            my $worker_status = $producer->{hook_worker_status};
+            if ( ref $worker_status eq 'HASH' && defined $worker_status->{exit_code} ) {
+                $failure .= " (worker exit code $worker_status->{exit_code})";
+            }
+            elsif ( ref $worker_status eq 'HASH' && defined $worker_status->{signal} ) {
+                $failure .= " (worker terminated by signal $worker_status->{signal})";
+            }
+            warn "websocket command hook worker failed for '$producer->{command}': $failure";
+            delete $producer->{hook_pending};
+            _refuse_pending_command( $cfg, $state, $producer,
+                "Subscription refused: command '$producer->{command}' hooks could not be completed" );
+            return;
+        }
+        my $replacement_for = $producer->{replacement_for};
+        my $replacement_dispatcher = $producer->{hook_dispatcher};
+        my %hook_cfg = ref $cfg eq 'HASH' ? %{$cfg} : ();
+        $hook_cfg{paths} = $producer->{hook_dispatcher}{manager}{paths}
+          if !ref $hook_cfg{paths};
+        $hook_cfg{command_environment} = $producer->{hook_command_environment};
+        my ( $started, $error ) = _start_command_after_hooks(
+            \%hook_cfg, $producer, $outcome->{hook_result}, undef );
+        if ( !$started ) {
+            warn "websocket command after-hook start failed for '$producer->{command}': $error";
+            delete $producer->{hook_pending};
+            _refuse_pending_command( $cfg, $state, $producer, $error );
+            return;
+        }
+        if ($replacement_for) {
+            _replace_id_run( $state, $replacement_for, $producer );
+            delete $producer->{replacement_for};
+        }
+        delete $producer->{pending_attempts};
+        _start_queued_id_replacement( $cfg, $state, $producer, $producer, $replacement_dispatcher )
+          if @{ $producer->{replacement_queue} || [] };
+    }
     if ( $producer->{internal_status} ) {
         _tick_status( $cfg, $state, $producer );
         return;
@@ -3538,11 +5390,33 @@ sub _tick_command {
         _broadcast( $state, $producer, _decode_file_text($tail), 1 );
         $producer->{partial} = '';
     }
-    _broadcast( $state, $producer,
+    # Issue 548: the true status is captured before the
+    # closing, and the envelope always carries both fields,
+    # numeric or null, never text parsing. The unreadable
+    # text keeps precedence over failure, with the known
+    # fields still riding; exit 0 stands word for word. A
+    # status that could not be read at all closes as an
+    # error in its own words, both fields null - unknown
+    # is never reported as success.
+    my $status = _capture_command_status($producer);
+    my $closing_text =
         $producer->{read_failed}
-          ? "Command '$producer->{command}' finished - output could not be read, stream ended"
-          : "Command '$producer->{command}' finished - stream ended",
-        undef, 'closing' );
+      ? "Command '$producer->{command}' finished - output could not be read, stream ended"
+      : defined $status->{signal}
+      ? "Command '$producer->{command}' killed by signal $status->{signal} - stream ended"
+      : defined $status->{exit_code} && $status->{exit_code} != 0
+      ? "Command '$producer->{command}' failed with exit code $status->{exit_code} - stream ended"
+      : defined $status->{exit_code}
+      ? "Command '$producer->{command}' finished - stream ended"
+      : "Command '$producer->{command}' finished - exit status could not be read, stream ended";
+    # Fresh numerics: the closing text interpolated the stored
+    # scalars, and a stringified scalar encodes as a JSON
+    # string, not the numeric field the protocol carries.
+    _broadcast( $state, $producer, $closing_text,
+        undef, 'closing',
+        {   exit_code => defined $status->{exit_code} ? $status->{exit_code} + 0 : undef,
+            signal    => defined $status->{signal}    ? $status->{signal} + 0    : undef,
+        } );
     # The collection is attempted without blocking (issue
     # 291): whether it lands now or is left outstanding, the
     # finalise completes - the record goes either way, so an
@@ -3551,9 +5425,243 @@ sub _tick_command {
     _collect_ended_producer($producer);
     $producer->{pid} = undef;
     _detach_all( $state, $producer );
-    _close_producer_files($producer);
+    if ( !_close_producer_files($producer) ) {
+        _displace_terminating( $state, $producer );
+        $producer->{files_cleanup_pending} = 1;
+        return;
+    }
     _forget_producer( $state, $producer );
     $state->{dirty} = 1;
+    return;
+}
+
+# _read_command_hook_result($producer)
+# Reads and removes a completed hook worker's private JSON result file. The
+# file is bounded before decoding, and malformed, missing, or oversized data
+# becomes an explicit failed hook outcome for the subscription path.
+# Input: pending command producer with a hook_result_file path.
+# Output: decoded result hash or a failed result hash.
+sub _read_command_hook_result {
+    my ($producer) = @_;
+    if ( $producer->{hook_request_file} ) {
+        my $request_path = $producer->{hook_request_file};
+        if ( !unlink($request_path) && -e $request_path ) {
+            return { ok => 0, failure => 'hook request file could not be removed' };
+        }
+        $producer->{hook_request_file} = undef;
+    }
+    my $path = $producer->{hook_result_file};
+    return { ok => 0, failure => 'hook result file is missing' } if !defined $path || !-f $path;
+    my $size = -s $path;
+    if ( !defined $size || $size > 8 * 1024 * 1024 ) {
+        unlink $path;
+        $producer->{hook_result_file} = undef;
+        return { ok => 0, failure => 'hook result file exceeds the size limit' };
+    }
+    my $text;
+    my $fh;
+    if ( !open $fh, '<', $path ) {
+        unlink $path;
+        $producer->{hook_result_file} = undef;
+        return { ok => 0, failure => 'hook result file could not be opened' };
+    }
+    binmode $fh;
+    {
+        local $/;
+        $text = <$fh>;
+    }
+    my $closed = close $fh;
+    unlink $path;
+    $producer->{hook_result_file} = undef;
+    return { ok => 0, failure => 'hook result file could not be read' }
+      if !defined $text || !$closed;
+    my $outcome = eval { decode_json($text) };
+    my $decode_error = $@;
+    return { ok => 0, failure => 'hook result file is malformed: ' . ( $decode_error || 'top-level JSON value is not an object' ) }
+      if $decode_error || ref $outcome ne 'HASH';
+    return $outcome;
+}
+
+# _start_queued_id_replacement($cfg, $state, $completed, $replacement_for, $dispatcher)
+# Starts the next queued replacement only after the current hook worker has
+# succeeded or failed. It coalesces adjacent identical live requests, reuses a
+# matching producer, preserves each declaration acknowledgement, and skips
+# disconnected or draining clients. Intervening replacements retain their
+# position. A terminating producer is moved out of the identity slot before a
+# replacement starts. Failed starts are refused individually and the queue
+# continues against the same last successfully running producer.
+# Input: serving configuration and state, completed pending producer, and the
+# producer that must remain standing until the queued replacement starts.
+# Output: the newly pending producer, or undef when no queued request starts.
+sub _start_queued_id_replacement {
+    my ( $cfg, $state, $completed, $replacement_for, $dispatcher ) = @_;
+    my @queued = @{ delete $completed->{replacement_queue} || [] };
+    while (@queued) {
+        my $request = shift @queued;
+        my $client = $request->{client};
+        next if !_queued_client_is_live( $state, $client );
+        my $identity = $request->{parsed}{identity};
+        my @same_identity = ($request);
+        my @remaining;
+        my $coalescing = 1;
+        for my $queued_request (@queued) {
+            next if !_queued_client_is_live( $state, $queued_request->{client} );
+            if ( $coalescing && $queued_request->{parsed}
+                && $queued_request->{parsed}{identity} eq $identity ) {
+                push @same_identity, $queued_request;
+                next;
+            }
+            $coalescing = 0;
+            push @remaining, $queued_request;
+        }
+        my $existing = $state->{producers}{$identity};
+        if ($existing) {
+            if ( !$existing->{terminating_at} && !$existing->{hook_cancelled} ) {
+                for my $accepted (@same_identity) {
+                    my $accepted_client = $accepted->{client};
+                    my $fd = $accepted_client->{fd};
+                    $existing->{subscribers}{$fd} = $accepted_client;
+                    $existing->{last_empty_at} = undef;
+                    $accepted_client->{subs}{$identity} = 1;
+                    delete $accepted_client->{ended_subs}{$identity};
+                    if ( $existing->{hook_pending} ) {
+                        $existing->{pending_attempts} ||= {};
+                        $existing->{pending_attempts}{$fd} = $accepted->{raw};
+                    }
+                    if ( defined $accepted->{declaration_id} ) {
+                        _queue_envelope( $accepted_client, $identity, '',
+                            kind => 'declaration', declaration_id => $accepted->{declaration_id},
+                            run_id => $existing->{run_id} );
+                    }
+                }
+                my @next_queue = ( @{ $existing->{replacement_queue} || [] }, @remaining );
+                $existing->{replacement_queue} = \@next_queue if @next_queue;
+                _publish_registry( $cfg, $state );
+                return $existing if $existing->{hook_pending} || !@next_queue;
+                return _start_queued_id_replacement(
+                    $cfg, $state, $existing, $existing, $dispatcher );
+            }
+            if ( $existing->{terminating_at} ) {
+                _displace_terminating( $state, $existing );
+            }
+            else {
+                for my $refused (@same_identity) {
+                    _queue_subscription_refusal( $refused->{client}, $refused->{raw},
+                        'Subscription refused: the matching command is stopping',
+                        ( defined $refused->{declaration_id}
+                            ? ( declaration_id => $refused->{declaration_id} ) : () ) );
+                    _flush_client( $state, $refused->{client} );
+                }
+                @queued = @remaining;
+                next;
+            }
+        }
+        my $cancelled_run = _cancelled_named_command_run( $state, $request->{parsed} );
+        if ($cancelled_run) {
+            for my $refused (@same_identity) {
+                _queue_subscription_refusal( $refused->{client}, $refused->{raw},
+                    "Subscription refused: command '$cancelled_run->{command}' hooks are stopping",
+                    ( defined $refused->{declaration_id}
+                        ? ( declaration_id => $refused->{declaration_id} ) : () ) );
+                _flush_client( $state, $refused->{client} );
+            }
+            @queued = @remaining;
+            next;
+        }
+        my ( $created, $error ) = _new_command_producer(
+            $cfg, $request->{parsed}, $dispatcher );
+        if ( !$created ) {
+            for my $failed_request (@same_identity) {
+                my $failed_client = $failed_request->{client};
+                _queue_subscription_refusal( $failed_client, $failed_request->{raw}, $error,
+                    ( defined $failed_request->{declaration_id}
+                        ? ( declaration_id => $failed_request->{declaration_id} ) : () ) );
+                _flush_client( $state, $failed_client );
+            }
+            @queued = @remaining;
+            next;
+        }
+        $created->{run_id} = _producer_run_id($cfg);
+        $created->{started_at} = time();
+        $created->{owner} = _owner_label($client);
+        $created->{replacement_for} = $replacement_for;
+        $created->{replacement_queue} = \@remaining if @remaining;
+        $state->{producers}{ $created->{identity} } = $created;
+        for my $accepted (@same_identity) {
+            my $accepted_client = $accepted->{client};
+            my $fd = $accepted_client->{fd};
+            $created->{subscribers}{$fd} = $accepted_client;
+            $created->{pending_attempts}{$fd} = $accepted->{raw};
+            $accepted_client->{subs}{ $created->{identity} } = 1;
+            delete $accepted_client->{ended_subs}{ $created->{identity} };
+            if ( defined $accepted->{declaration_id} ) {
+                _queue_envelope( $accepted_client, $accepted->{parsed}{identity}, '',
+                    kind => 'declaration', declaration_id => $accepted->{declaration_id},
+                    run_id => $created->{run_id} );
+            }
+        }
+        _publish_registry( $cfg, $state );
+        return $created;
+    }
+    return undef;
+}
+
+# _queued_client_is_live($state, $client)
+# Confirms that a queued request still belongs to the exact connected client
+# record currently registered under its file descriptor.
+# Input: serving state and a candidate client record.
+# Output: true only when the same client record remains registered.
+sub _queued_client_is_live {
+    my ( $state, $client ) = @_;
+    return 0 if ref $client ne 'HASH' || !defined $client->{fd};
+    return 0 if ( $client->{phase} // '' ) =~ /\A(?:closed|draining)\z/;
+    return 0 if ref $state->{clients} ne 'HASH';
+    return 0 if !$state->{clients}{ $client->{fd} };
+    return $state->{clients}{ $client->{fd} } == $client ? 1 : 0;
+}
+
+# _refuse_cancelled_replacements($state, $producer)
+# Refuses queued named replacements when cancellation ends the producer that
+# owned their queue, so connected clients never wait on requests that cannot
+# be started. Closed clients are ignored because they cannot receive a reply.
+# Input: serving state and the cancelled command producer.
+# Output: nothing.
+sub _refuse_cancelled_replacements {
+    my ( $state, $producer ) = @_;
+    my @queued = @{ delete $producer->{replacement_queue} || [] };
+    for my $request (@queued) {
+        my $client = $request->{client};
+        next if !_queued_client_is_live( $state, $client );
+        _queue_subscription_refusal( $client, $request->{raw},
+            'Subscription refused: pending replacement was cancelled before it could start',
+            ( defined $request->{declaration_id}
+                ? ( declaration_id => $request->{declaration_id} ) : () ) );
+        _flush_client( $state, $client );
+    }
+    return;
+}
+
+# _refuse_pending_command($cfg, $state, $producer, $message)
+# Refuses every subscriber attached while a command's hooks were pending,
+# removes its identity, and closes its temporary output resources.
+# Input: serving configuration and state, pending command producer, and safe
+# refusal text.
+# Output: nothing.
+sub _refuse_pending_command {
+    my ( $cfg, $state, $producer, $message ) = @_;
+    my $replacement_for = delete $producer->{replacement_for};
+    my $dispatcher = $producer->{hook_dispatcher};
+    $producer->{hook_failure_reason} = $message;
+    for my $fd ( keys %{ $producer->{pending_attempts} || {} } ) {
+        my $client = $producer->{subscribers}{$fd} or next;
+        my $raw = $producer->{pending_attempts}{$fd};
+        _queue_subscription_refusal( $client, $raw, $message );
+        delete $client->{subs}{ $producer->{identity} };
+        delete $producer->{subscribers}{$fd};
+    }
+    _finish_ended_producer( $state, $producer );
+    _start_queued_id_replacement( $cfg, $state, $producer, $replacement_for, $dispatcher )
+      if $replacement_for && @{ $producer->{replacement_queue} || [] };
     return;
 }
 
@@ -3605,18 +5713,23 @@ sub _reap_handshakes {
     my ( $cfg, $state ) = @_;
     my $bound = $cfg->{handshake_seconds};
     return if !defined $bound;
-    my $now = time();
+    my $now = _monotonic_now();
     # Collect first, drop after: _drop_client deletes from the
     # clients hash, and deleting while iterating its values can
     # silently skip entries, which would let a stalled connection
     # escape this reap pass.
     my @stalled;
     for my $client ( values %{ $state->{clients} } ) {
-        next if $client->{phase} ne 'handshake';
+        next if $client->{phase} ne 'handshake' && $client->{phase} ne 'tls';
         next if $now - $client->{accepted_at} < $bound;
         push @stalled, $client;
     }
-    _drop_client( $cfg, $state, $_ ) for @stalled;
+    for my $client (@stalled) {
+        _note_counted( $state, 'tls_failures',
+            'a TLS handshake timed out and the connection was dropped' )
+          if ( $client->{phase} // '' ) eq 'tls';
+        _drop_client( $cfg, $state, $client );
+    }
     return;
 }
 
@@ -3677,24 +5790,40 @@ sub _reap_idle {
                 # stored set is still owed its KILL.
                 if ( _collect_ended_producer($producer) != 0 && $set_gone )
                 {
-                    _close_producer_files($producer);
-                    _forget_producer( $state, $producer );
-                    $state->{dirty} = 1;
+                    _refuse_cancelled_replacements( $state, $producer )
+                      if $producer->{hook_cancelled};
+                    _finish_ended_producer( $state, $producer );
                 }
             }
             elsif ( !$producer->{pid} && $set_gone ) {
                 # Collected by an earlier step, the completion
                 # has run and its set is gone: nothing stands
                 # to keep the record.
-                _close_producer_files($producer);
-                _forget_producer( $state, $producer );
-                $state->{dirty} = 1;
+                _refuse_cancelled_replacements( $state, $producer )
+                  if $producer->{hook_cancelled};
+                _finish_ended_producer( $state, $producer );
             }
             next;
         }
         next if keys %{ $producer->{subscribers} };
         next if !defined $producer->{last_empty_at};
         next if $now - $producer->{last_empty_at} < $cfg->{idle_seconds};
+        if ( $producer->{kind} eq 'cmd' && $producer->{hook_pending} ) {
+            # Hook execution runs in an owned process group, so the ordinary
+            # TERM/KILL census can stop every hook child before the identity
+            # is released or a replacement chain is accepted.
+            $producer->{hook_cancelled} = 1;
+            my ( $table, $rows, $absent ) = _table_snapshot();
+            _warn_table_absent() if $absent;
+            _termination_term_step( $table, $rows, $producer );
+            $producer->{terminating_at} = $now;
+            if ( !$producer->{pid} && !$producer->{termination_targets} ) {
+                _refuse_cancelled_replacements( $state, $producer );
+                _finish_ended_producer( $state, $producer );
+            }
+            $state->{dirty} = 1;
+            next;
+        }
         if ( $producer->{kind} eq 'collector' ) {
             _close_producer_files($producer);
             _forget_producer( $state, $producer );
@@ -3722,9 +5851,7 @@ sub _reap_idle {
             if ( !$producer->{pid} && !$producer->{escape_warned}
                 && !$producer->{termination_targets} )
             {
-                _close_producer_files($producer);
-                _forget_producer( $state, $producer );
-                $state->{dirty} = 1;
+                _finish_ended_producer( $state, $producer );
             }
         }
     }
@@ -3940,15 +6067,11 @@ sub _terminate_command {
         # quiet-output rule for an escaped producer). The
         # collection itself is the non-blocking one (issue 291),
         # and it is not a lesser collection for that: on the
-        # shutdown path this call is the last chance to collect
-        # the pid, and the non-blocking collection lands wherever
-        # the platform lets it land without waiting - a zombie is
-        # collected by the WNOHANG wait, and a terminated Windows
-        # child is closed out by releasing its kept handle - so
-        # no exited pid is left standing for want of a wait this
-        # path may not perform.
-        _collect_ended_producer($producer);
-        $producer->{pid} = undef;
+        # shutdown path this call is part of a bounded escalation.
+        # A collection that remains pending keeps the pid recorded so
+        # the owner can retry; only a landed or moot collection frees it.
+        my $collected = _collect_ended_producer($producer);
+        $producer->{pid} = undef if $collected != 0;
         return;
     }
     _forget_unproven_leader($producer)
@@ -4202,8 +6325,11 @@ sub _termination_completion_step {
     my $table_lost = 0;
     if ( $producer->{pid} ) {
         if ( process_exited( $producer->{pid} ) ) {
-            _collect_ended_producer($producer);
-            $producer->{pid} = undef;
+            my $collected = _collect_ended_producer($producer);
+            # A confirmed exit is not proof that a non-blocking wait has
+            # collected the child. Keep its pid and ownership record when
+            # collection is still pending; the idle reaper will retry.
+            $producer->{pid} = undef if $collected != 0;
         }
         else {
             my ( $table, $rows, $absent ) = _table_snapshot();
@@ -4344,16 +6470,26 @@ sub _detach_all {
 }
 
 # _close_producer_files($producer)
-# Removes a command producer's output file and its input channel
-# (the write and keeper handles and the FIFO itself, item 85).
+# Removes command producer request, result and output files and its input
+# channel (the write and keeper handles and the FIFO itself, item 85).
 # Collector producers own no files (the log is the collector's).
 # Input: producer record.
-# Output: nothing.
+# Output: true when all owned files are released, false when producer-owned
+# result-file cleanup is still pending and has been reported.
 sub _close_producer_files {
     my ($producer) = @_;
+    my $result_files_released = 1;
     if ( $producer->{kind} eq 'cmd' && $producer->{file} ) {
         unlink $producer->{file};
         $producer->{file} = undef;
+    }
+    if ( $producer->{hook_result_file} ) {
+        unlink $producer->{hook_result_file};
+        $producer->{hook_result_file} = undef;
+    }
+    if ( $producer->{hook_request_file} ) {
+        unlink $producer->{hook_request_file};
+        $producer->{hook_request_file} = undef;
     }
     if ( $producer->{in_fh} ) {
         close $producer->{in_fh};
@@ -4371,8 +6507,27 @@ sub _close_producer_files {
         close_stdin( $producer->{in_pipe_pid} );
         $producer->{in_pipe_pid} = undef;
     }
+    if ( ref( $producer->{result_channel_files} ) eq 'ARRAY'
+        && @{ $producer->{result_channel_files} } )
+    {
+        my $released = eval {
+            Developer::Dashboard::Runtime::Result::release_channel_files(
+                $producer->{result_channel_files} );
+            1;
+        };
+        if (!$released) {
+            my $error = $@ || 'unknown cleanup error';
+            $error =~ s/\s+\z//;
+            warn "Unable to release result channel files: $error\n";
+            $result_files_released = 0;
+        }
+        else {
+            delete $producer->{files_cleanup_pending};
+        }
+    }
     $producer->{in_queue} = '';
-    return;
+    $producer->{files_cleanup_pending} = 1 if !$result_files_released;
+    return $result_files_released ? 1 : 0;
 }
 
 # _publish_registry($cfg, $state)
@@ -4395,6 +6550,38 @@ sub _publish_registry {
     # _spawn_bytes leaves an unflagged key as it stands, so no
     # byte identity is ever encoded twice.
     my $snapshot = { map { _spawn_bytes($_) => 1 } keys %{ $state->{producers} } };
+    if ( defined $cfg->{registry_file} ) {
+        my $contents = join q{}, map { unpack( 'H*', $_ ) . "\n" } keys %{$snapshot};
+        my ( $fh, $temporary ) = tempfile(
+            'dd-ws-registry-update-XXXXXXXX',
+            DIR    => dirname( $cfg->{registry_file} ),
+            UNLINK => 0,
+        );
+        if ( !print {$fh} $contents ) {
+            my $write_error = "$!";
+            close $fh;
+            my $cleanup_error = unlink $temporary ? q{} : "; cannot remove failed update: $!";
+            die "cannot write WebSocket producer registry: $write_error$cleanup_error\n";
+        }
+        if ( !close $fh ) {
+            my $close_error = "$!";
+            my $cleanup_error = unlink $temporary ? q{} : "; cannot remove failed update: $!";
+            die "cannot close WebSocket producer registry update: $close_error$cleanup_error\n";
+        }
+        if ( is_windows() && -e $cfg->{registry_file} ) {
+            if ( !unlink $cfg->{registry_file} ) {
+                my $remove_error = "$!";
+                my $cleanup_error = unlink $temporary ? q{} : "; cannot remove pending update: $!";
+                die "cannot replace WebSocket producer registry: $remove_error$cleanup_error\n";
+            }
+        }
+        if ( !rename $temporary, $cfg->{registry_file} ) {
+            my $rename_error = "$!";
+            my $cleanup_error = unlink $temporary ? q{} : "; cannot remove unpublished update: $!";
+            die "cannot publish WebSocket producer registry: $rename_error$cleanup_error\n";
+        }
+        return 1;
+    }
     my $which = choose( { send => [ $cfg->{chan_registry}, $snapshot ] }, { default => 1 } );
     return $which == 0;
 }
@@ -4423,18 +6610,26 @@ Developer::Dashboard::WebSocket - the dashboard's WebSocket server (item 80)
 
 One server object on its own listener. C<new> requires the paths registry and dies
 without it, and takes optional C<idle_seconds>, C<handshake_seconds>,
-C<setup_seconds> and C<liveness_seconds>, each a non-negative number; nothing listens until C<start>.
-C<start> binds before anything is served and either returns with the serving
-routine under way and the listener owned, or dies with the listener closed and
-nothing held, so a server that is not running never leaves a bound port behind.
-C<port> is the bound port, or undef before C<start>. C<producer_count> counts the
-standing producers, or, given a subscription string, answers C<1> when a
-producer runs for that identity and C<0> otherwise, reading the newest registry
-snapshot the serving routine published. C<stop>
-cancels the serving context, waits for the routine through the waitgroup,
-judges the teardown failures the routine reported and closes the listener,
-dying by name where a stop was not proven rather than returning success
-over it.
+C<setup_seconds>, C<liveness_seconds> and C<serving_port>; the duration values
+must be non-negative numbers. Nothing listens until C<start>. The web process
+owns a companion process that binds the WebSocket listener and runs the serving
+loop. C<start> waits for the child readiness record before returning. A failed
+start dies after confirmed child and registry cleanup; if cleanup cannot be
+confirmed, the server retains the companion and error so a later stop can retry.
+C<port> is the companion's bound listener port, or undef before readiness.
+C<producer_count> counts standing producers, or, given a subscription string,
+answers C<1> when a producer runs for that identity and C<0> otherwise, reading
+the newest registry snapshot published by the child. C<stop> stops the owned
+companion, confirms its exit, and removes the registry; it dies by name when
+teardown is not proven instead of returning success over it.
+The startup frame carries an allowlisted runtime environment for layered path
+setup and a separate parent environment snapshot for command launches. If a
+serving-loop callback throws, the supervisor explicitly cleans producers,
+client sockets, the listener, and the registry before starting another
+generation; cleanup failures stop the supervisor. When control-pipe shutdown
+does not complete within the bounded wait, the owner retains the child pid for
+a later stop retry instead of signalling a process that may still own command
+producers.
 
 The bounds are constants rather than settings, because a subscriber must not be
 able to raise them. C<MAX_CLIENTS> caps the open clients, C<MAX_HANDSHAKE_BYTES>
@@ -4459,49 +6654,50 @@ handshake GUID.
       paths => $paths, %args );
 
 Builds a websocket server over the required paths registry, dying without
-one. Idle_seconds and handshake_seconds default to 30, setup_seconds to 5 and
+one. Idle_seconds and handshake_seconds default to 30, setup_seconds to 30 and
 liveness_seconds to 45; each must be a non-negative number or the
 constructor dies naming it. Liveness_seconds is how long an open
 connection may receive nothing before it is evicted with close code 4001
 and its slot and producers reclaimed, with the protocol ping and the
-C<ws:liveness> heartbeat at a third of it; 0 disables drop, ping and
-heartbeat together, though an overflow close 4002 still drains inside 45
+C<ws:liveness> heartbeat at min(liveness_seconds / 3, 15 seconds); 0 disables
+drop, ping and heartbeat together, though an overflow close 4002 still drains inside 45
 seconds. It is a constructor seam only: the production server is built
 with the paths registry alone, so production always runs 45, and no
 configuration key sets it.
-Returns the server, not running and holding no listener; host and port come
-from the web settings at start, not from here.
+Returns the server, not running and holding no listener. Host and WebSocket
+listener port come from the web settings at start. An optional C<serving_port>
+sets the public HTTP or HTTPS port used to validate browser Origin and Referer
+authorities; if omitted, the runtime environment and then web configuration
+are consulted.
 
 =head2 start
 
   $server->start;
 
-Reads the host and websocket port from the web settings, binds the listener,
-launches the serving routine for a fresh generation, and waits for its first
-setup outcome before returning 1. A server already running returns 1 at
-once. A listener that cannot bind dies naming the host and port. A setup that
-fails, or does not answer within setup_seconds, dies with that error after
-cancelling the generation and shutting the listener down, so a failed start
-never leaves a bound port behind. The routine is not joined, though: one
-still inside a blocked setup exits only when setup returns and it observes
-the cancellation, and a setup that never returns keeps its waitgroup count.
+Reads the host and WebSocket listener port from the web settings, launches the
+companion for a fresh generation and waits for its readiness record before
+returning 1. A server already running returns 1 at once. A listener that cannot
+bind dies naming the host and port. A setup failure or readiness timeout dies
+after asking the child to stop. If child exit or registry cleanup is not
+confirmed, the companion reference and failure remain available for a later
+stop; a failed start never reports clean teardown while a listener may remain.
 
 =head2 stop
 
   $server->stop;
 
-Cancels the running generation, waits for the serving routine to finish,
-and closes the listener. The routine is the only witness to whether its
-producers stopped, so its teardown failures travel back over the
-generation's own internal stop channel, C<chan_stop> in the serving
-configuration: per generation, never a setting and never named by a
-caller, a try-send so the routine never blocks its ending on a caller who
-may not be stopping it. With no failure standing there and the listener
-closed, the producers are forgotten and stop returns 1. With one, stop
-dies naming what was not proven stopped, the record is retained, and a
-second stop repeats that verdict instead of reading not-running as
-stopped; a server that never ran, or stopped cleanly, returns 1. The
-bound port stays readable through port until the next start.
+Stops the owned companion, waits for and verifies that exact child process's
+exit, then removes the registry file. A clean stop returns 1 and clears the
+child and producer state. If child shutdown or registry cleanup fails, C<stop>
+dies naming the unconfirmed action and retains the companion and registry
+state for retry. A live companion is not signalled because it can still own
+command producers. If the companion stopped but registry cleanup failed, a
+later stop retries only registry cleanup; start remains blocked until cleanup
+succeeds. A server that never ran, or already stopped cleanly,
+returns 1. The bound port stays readable through C<port> until the next start.
+On Windows, challenge-file ACL verification retries an account-name mismatch
+with the canonical identity from bounded C<whoami> and keeps the fail-closed
+result if the identities still do not match.
 
 =head2 port
 
@@ -4539,6 +6735,11 @@ identity; and the all-collectors status stream (ws:collectors),
 which carries every collector's status row, snapshot first and then
 a push as each row moves.
 
+The child checks stdin EOF through the fully qualified
+C<Developer::Dashboard::GoRoutine::stdin_eof> function. It does not import
+that optional helper, so loading the WebSocket runtime does not require the
+GoRoutine module to advertise it as an export.
+
 =head1 WHY IT EXISTS
 
 The dashboard page needs live collector logs and live command output
@@ -4563,7 +6764,7 @@ tools that need a server bound to a fixture home's web settings.
       paths             => $paths,
       idle_seconds      => 30,    # optional; 30 is the production default
       handshake_seconds => 30,    # optional; 30 is the production default
-      setup_seconds     => 5,     # optional; 5 is the production default
+      setup_seconds     => 30,    # optional; 30 is the production default
       liveness_seconds  => 45,    # optional; 45 is the production default
   );
   $server->start;            # binds web_settings' websocket_port
@@ -4583,6 +6784,33 @@ when the setup the loop serves with cannot be built - or does
 not complete within setup_seconds - start dies carrying that
 failure with the listener closed, so a started server is always
 a serving one.
+
+With C<< ssl => 1 >> the listener terminates TLS on the
+websocket port (issue 547), so an HTTPS page's wss bridge
+connects to the same server the plain ws bridge does. The
+certificate is the dashboard pair, or the pair
+C<ssl_cert_file> and C<ssl_key_file> name; the pair is proven
+before the bind, and an expired, not yet valid or unusable
+certificate is a failed start naming it, never a plain
+listener standing in silence. Each TLS handshake is driven a
+non-blocking slice at a time under the same handshake bound,
+so a plain or stalled client wedges no other connection. The
+pair is proven at start and proven again, its digest
+included, in the serving routine's setup; the one TLS context
+built there is reused by every accept, so no accept reads the
+pair from disk, and a certificate deleted or rotated after
+the start changes
+nothing for an uninterrupted loop. If the loop exits,
+automatic recovery rejects a changed digest and, after three
+failed attempts, the worker retires; the next start is a
+restart proving the pair then standing. In TLS mode
+connections in a handshake are capped at 64 apart from the
+open clients; plain admission is unchanged; a connection past the cap is
+counted, as is every failed TLS upgrade or handshake. The server logs the
+first event and each 64th event with its running count, so repeated failures
+remain visible without producing one log line per connection. Nothing is
+closed in silence.
+Without ssl the plain listener is unchanged.
 
 The handshake is the RFC 6455 opening handshake: the accept value
 is the base64 SHA-1 of the client's key with the protocol GUID.
@@ -4619,22 +6847,61 @@ The websocket port is a web setting: Config's web_settings reports
 websocket_port (7531 when unset), read through the same accessors as
 the other web settings. The bind follows the web host setting:
 127.0.0.1 by default. The helper login (the web's own session,
-presented as the dashboard_session cookie) is required before a
-command subscription from a non-loopback peer is accepted, on every
-bind, and before any subscription from a non-loopback peer under a
-0.0.0.0 bind; a subscription of any kind from a loopback peer is
-accepted with no session on either bind (the exemption follows the
-peer, decided once at accept time through Auth's IP loopback
-semantics), and a non-command subscription on a loopback bind runs
-without it.
+presented as the dashboard_session cookie) is required before any
+subscription from a non-loopback peer is accepted, on every bind -
+command, attach, collector and all-collectors alike, a specific LAN
+address exactly as a 0.0.0.0 wide bind; a subscription of any kind
+from a loopback peer is accepted with no session on any bind (the
+exemption follows the peer, never the bind host, decided once at
+accept time from the kernel-supplied address through Auth's IP
+loopback semantics: 127.0.0.0/8, ::1, and an IPv4-mapped address as
+the IPv4 address it is; an address that could not be obtained is
+not loopback). The gate stands before any producer lookup, so a
+refused peer is told no collector name or snapshot beside it.
+
+Issue 573: the session is judged against the account as it stands
+now, not only at admission, where a revoked session keeps the
+standing named refusal exactly and is never told apart from no
+session. A connection the gate admitted is session-bound: a sweep
+about once a second, and a synchronous recheck before every send,
+end it when the login no longer stands - password rotation, account
+removal, logout of that session, an explicit revoke or expiry, a
+corrupt record, or a session, account or layer that cannot be
+judged, reading as no session with no deeper copy served,
+landing the same way - well inside the pinned
+10-second bound, with one refusal envelope of refusal_kind
+C<session_revoked> under an identity it held, or the subscription
+that bound it where it held none, its payload C<Session revoked: the
+helper login is no longer valid - this connection is closed>, then
+the standing drop. The envelope is best effort - one non-blocking
+flush attempt starts a bounded drain of pending output; partial
+writes and temporary backpressure retain the remainder for later
+flushes, and a client that does not read is closed when the drain
+deadline arrives. On output overflow the envelope may not queue or
+write and the client may see only the priority close, which still
+lands inside the bound. A session already in another draining phase
+keeps its queued close frame and priority. Its deadline is shortened to
+the earlier existing deadline or remaining ten-second bound, capped by a
+shorter liveness setting; an expired budget closes immediately. A second
+refusal is not appended after the existing close. The bridge has no C<session_revoked>
+branch: it tests C<refusal_kind> only for C<send>, so an envelope
+that arrives takes the ordinary subscription-refusal road, that
+subscription not live unless the stale-unsubscribe shield consumes
+it, with no redirect, and the reconnect replays what still stands
+live into the gate. A loopback-exempt connection, and one no
+subscription has admitted yet, is never swept, and other users
+stream on untouched.
 
 Subscriptions arrive as one text frame after the handshake.
-Refusals are named, never silent: a malformed subscription, an
-unknown collector, arguments on a collector subscription, an
-unknown command and a security refusal each answer with a text
-frame naming the cause, and so does a frame that is neither a
-subscription nor one of the two verbs, with the connection
-staying open. One producer runs per identity; a second
+Refusals are named where the socket can carry them: a malformed
+subscription, an unknown collector, arguments on a collector
+subscription, an unknown command and a security refusal each answer
+with a text frame naming the cause, and so does a frame that is neither
+a subscription nor one of the two verbs, with the connection staying
+open. Delivery is best effort, though: every envelope queues behind
+standing output, so a backed-up or non-reading client may never see it,
+and one queued behind a backlog that then overflows is discarded with
+the connection. One producer runs per identity; a second
 subscriber joins the live stream. An identity with no listener for
 longer than the idle window is terminated and freed: for a
 collector stream the tail stops and the collector itself is never
@@ -4661,7 +6928,7 @@ verb, a text frame of the form C<send E<lt>identityE<gt>
 E<lt>payloadE<gt>>, resolved against the identities the
 connection holds, longest match wins. The payload is written as
 bytes to the running command's own stdin; only command
-subscriptions take input. The refusals are named, with the
+subscriptions take input. The refusals of the send itself are named, with the
 connection staying open: an identity not held; an identity that
 takes no input (collector streams, the status streams and the
 internal producers); a command that has already ended, kept
@@ -4669,7 +6936,11 @@ distinct from not held while the connection lives; and a full
 input queue. Input is buffered per producer up to 64 KiB and a
 payload larger than the bound is refused whole. Sending input
 works the same on Windows as on the other platforms: the same
-per-command queue, the same bound and the same refusals.
+per-command queue, the same bound and the same refusals. A
+session-bound connection whose login no longer stands is judged
+before any of them and ended as above, the C<session_revoked>
+envelope best effort and the close certain, so no input after a
+revocation reaches a command.
 
 The all-collectors identity, ws:collectors, takes no arguments
 and is a status stream, not a log: its one shared producer answers
@@ -4734,7 +7005,10 @@ read that brings the terminator can carry the head past it by up to one read.
 
 =head2 MAX_CLIENTS
 
-C<64>; a client that takes the open count past it is dropped.
+C<64>; once full, a valid upgrade receives HTTP 503 with
+C<Connection: close> before HTTP 101. The refusal increments the
+handshake-refusal count, logged on the first refusal and each 64th refusal
+after it.
 
 =head2 MAX_OUT_BUFFER
 
@@ -4780,7 +7054,14 @@ connection from anywhere else keeps the session requirement, and
 sending input to a command inherits that gate, because a connection can
 send only to a subscription it holds; collector
 subscriptions and the all-collectors status subscription are
-gated on that check for a non-loopback peer under a non-loopback
-bind. The security shape is the web's shape, not a new one.
+gated on that same check for a non-loopback peer on every bind, a
+specific LAN address included - the peer decides, never the bind
+host. Admission is not the last judgement: a connection the gate
+admitted is session-bound, swept about once a second and rechecked
+before every send, and ended inside 10 seconds of the login being
+cut or expiring, the named C<session_revoked> refusal best effort
+where the socket can carry it and the close certain, so a stolen
+or stale session keeps neither output nor input. The security shape
+is the web's shape, not a new one.
 
 =cut
