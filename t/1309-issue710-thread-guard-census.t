@@ -153,7 +153,7 @@ __END__
 
 =head1 NAME
 
-t/1293-issue710-thread-guard-census.t - census pin for the narrowed ithreads guards of issue 710
+t/1309-issue710-thread-guard-census.t - census pin for the narrowed ithreads guards of issue 710
 
 =head1 PURPOSE
 
@@ -184,7 +184,7 @@ whenever the GoRoutine plain/triggered classification changes.
 
 From the repository root of a built checkout, run:
 
-  prove -b -lv t/1293-issue710-thread-guard-census.t
+  prove -b -lv t/1309-issue710-thread-guard-census.t
 
 The pin reads the six files as text and classifies each go()
 statement by its own window, so it needs no engine run for the
