@@ -570,6 +570,7 @@ use strict;
 use warnings;
 use IPC::Open2;
 use IO::Select;
+use IO::Socket::INET;
 use JSON::XS qw(encode_json decode_json);
 use POSIX qw(WNOHANG);
 use Time::HiRes ();
@@ -577,6 +578,9 @@ use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::RuntimeManager;
 my ($helper, $ready_file, $generation, $port) = @ARGV;
+my $listener = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1', LocalPort => $port, Listen => 5, ReuseAddr => 1 )
+  or die "open Issue 574 fixture service listener: $!\n";
 my ($helper_out, $helper_in);
 my $helper_pid = open2($helper_out, $helper_in, $helper);
 my $helper_reaped = 0;

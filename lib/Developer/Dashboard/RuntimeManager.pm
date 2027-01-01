@@ -11358,21 +11358,7 @@ sub _cleanup_web_files {
               && !-l $self->{files}->web_state )
         && !$self->_web_state_generation_matches( $state, $expected ) )
     {
-        my $describe = sub {
-            my ($record) = @_;
-            return 'unavailable' if ref $record ne 'HASH';
-            my $token = $self->_pack_identity_snapshot(
-                { ticks => $record->{startticks}, started => $record->{starttime} } );
-            my @details = map {
-                my $value = defined $record->{$_} ? $record->{$_} : '-';
-                "$_=$value"
-            } qw(pid runtime kind port);
-            push @details, 'identity=' . ( defined $token ? $token : '-' );
-            return join ' ', @details;
-        };
-        warn "d2: retained web state because cleanup snapshot no longer matches the current generation "
-          . '(expected: ' . $describe->($expected) . '; current: '
-          . $describe->($state) . ")\n";
+        warn "d2: retained web state because cleanup snapshot no longer matches the current generation\n";
         return 0;
     }
     if ( ref $expected ne 'HASH' && ref $state eq 'HASH'
