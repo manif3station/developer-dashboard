@@ -10,7 +10,7 @@ use File::Temp qw(tempdir tempfile);
 use JSON::XS ();
 use Test::More;
 
-# t/1304-issue866-custom-routes-psgi.t
+# t/1306-issue866-custom-routes-psgi.t
 #
 # Issue 866 (588 group 6): custom routes and app.psgi defects, pinned
 # from Marta's investigation at master c337db07
@@ -446,7 +446,7 @@ __END__
 
 =head1 NAME
 
-1304-issue866-custom-routes-psgi.t - TDD pins for issue 866 custom routes and app.psgi defects
+1306-issue866-custom-routes-psgi.t - TDD pins for issue 866 custom routes and app.psgi defects
 
 =head1 PURPOSE
 
@@ -474,7 +474,7 @@ skill suites.
 
 =head1 HOW TO USE
 
-  prove -lv t/1304-issue866-custom-routes-psgi.t
+  prove -lv t/1306-issue866-custom-routes-psgi.t
 
 =head1 WHAT USES IT
 
@@ -483,6 +483,6 @@ pin attack, Pavel's implementation, and Marta's hostile read.
 
 =head1 EXAMPLES
 
-  prove -lv t/1304-issue866-custom-routes-psgi.t t/654-app-psgi-bootstrap.t
+  prove -lv t/1306-issue866-custom-routes-psgi.t t/654-app-psgi-bootstrap.t
 
 =cut
