@@ -541,10 +541,12 @@ SKIP: {
     my $fixture = tempdir( CLEANUP => 1 );
     my $configs = File::Spec->catdir( $fixture, 'configs' );
     make_path($configs);
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = '';
     my $paths = Developer::Dashboard::PathRegistry->new(
         home => $fixture, cwd => $fixture );
     my $files = Developer::Dashboard::FileRegistry->new(paths => $paths);
     my $state_root = $paths->state_root;
+    my $runtime_layers = join "\n", $paths->runtime_layers;
     my $census_runtime = bless { files => $files, paths => $paths },
       'Developer::Dashboard::RuntimeManager';
     # free_port() returns a currently unused loopback port for the isolated
@@ -657,7 +659,8 @@ SERVICE_FIXTURE
               env => { HOME => $fixture,
                 DEVELOPER_DASHBOARD_CONFIGS => $configs,
                 DEVELOPER_DASHBOARD_WEB_SERVICE => 1,
-                DEVELOPER_DASHBOARD_RUNTIME_ROOT => $state_root },
+                DEVELOPER_DASHBOARD_RUNTIME_ROOT => $state_root,
+                DEVELOPER_DASHBOARD_RUNTIME_LAYERS => $runtime_layers },
               stdout => File::Spec->catfile( $fixture, "$generation.service.out" ),
               stderr => File::Spec->catfile( $fixture, "$generation.service.err" ) } );
         push @native_test_children, $service;
@@ -695,6 +698,7 @@ SERVICE_FIXTURE
         local $ENV{HOME} = $fixture;
         local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $configs;
         local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $state_root;
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = $runtime_layers;
         my $out = File::Spec->catfile( $fixture, "$generation.stop.out" );
         my $err = File::Spec->catfile( $fixture, "$generation.stop.err" );
         my $stopper = Developer::Dashboard::GoRoutine::spawn(
