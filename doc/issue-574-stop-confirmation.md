@@ -25,16 +25,20 @@ The regression coverage is in `t/1181-issue574-stop-confirmation.t`. Run only
 that ticket test during implementation:
 
 ```sh
-d2 exec prove -lv t/1181-issue574-stop-confirmation.t
+d2 exec prove -j 10 -lv t/1181-issue574-stop-confirmation.t
 ```
 
 The ticket test reproduces a live PPID=1 orphan on POSIX hosts. On macOS it
-drives the compiled helper through its JSON protocol, verifies a rendered
-detail window, reads its exact process identity, sends TERM through
-RuntimeManager's gated signal path, bounds helper reaping to ten seconds,
-confirms an empty complete family census, then starts a fresh helper and
-verifies detail presentation. The test also
-checks failed and malformed POSIX process listings stay unavailable.
+drives the compiled helper through its JSON protocol and verifies a rendered
+detail window. A test-owned foreground process starts another native helper as
+its child, publishes the exact serve identity through FileRegistry, and opens
+that helper's detail window before `bin/d2 stop web` exercises the public stop
+path. The test checks that the registered foreground and its helper are both
+absent from the native process census, then repeats the start and stop with a
+fresh pair. It also checks that a separate bystander remains outside the
+selected family and that failed or malformed POSIX process listings stay
+unavailable. Linux skips the native helper cells and does not satisfy AC4;
+the macOS workflow is the deciding proof.
 `.github/workflows/issue-574-macos-proof.yml` runs this one ticket test on a
 native macOS runner. A Linux run skips those native helper assertions and does
 not satisfy the macOS acceptance gate.

@@ -1196,10 +1196,10 @@ creation-time query also refuses when `ps` cannot start.
 When procfs is unavailable on POSIX, RuntimeManager reads one complete
 `ps` process listing with pid, parent pid, process group, state, and UTC start
 time. A failed, empty, or malformed listing stays unavailable and cannot be
-mistaken for a quiet family census. The macOS Issue 574 proof opens the menu
-detail, signals the helper through its exact process identity, confirms the
-family census is empty within a bounded reaping wait, and restarts the helper
-with detail available.
+mistaken for a quiet family census. The native macOS Issue 574 proof starts a
+detail-open helper as a child of a registered foreground fixture, invokes
+`d2 stop web`, checks that the service and helper are absent from the process
+census, then starts a fresh foreground and helper.
 Web-state and collector publication locks poll nonblocking against the shared
 stop deadline and retain state when the lock cannot be acquired in time.
 Collector status and log locks use the same deadline during stop operations and
