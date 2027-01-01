@@ -19,6 +19,13 @@
 # stored secret digest, so do not paste it anywhere"); the
 # corrected help text must not carry that claim or warning.
 #
+# Every negative cell is fenced by a positive control on its
+# own surface (Sana's pin attack, FAULT 1, 1 Jan 2027): the
+# add table, ls --key json, rm json and rm table surfaces each
+# assert they still render their contract - key named, routes
+# and change flag reported - so a fix that silences a surface
+# instead of redacting it fails the control, not passes.
+#
 # Defect 1b narrowed: two add-user runs under one name (create,
 # then the ruled rotation replace) must produce distinguishable
 # output, and the replace output must carry a replace signal
@@ -39,7 +46,7 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use JSON::XS ();
-use Test::More tests => 26;
+use Test::More tests => 30;
 
 use lib "$Bin/lib";
 use lib "$Bin/../lib";
@@ -121,6 +128,10 @@ sub clean_of {
         '(3) the add table output prints neither the stored digest nor the raw secret' )
       or diag("add table output: $add_table_out");
 
+    ok( $add_table_out =~ /ci861/ && $add_table_out =~ m{/ajax/health},
+        'control: the add table output still names the key and its route' )
+      or diag("add table output: $add_table_out");
+
     my $raw2    = 'second-secret-861';
     my $digest2 = sha256_hex($raw2);
     my ( undef, $add_json_out ) =
@@ -150,16 +161,37 @@ sub clean_of {
         '(3) the ls --key json output prints neither the stored digest nor the raw secret' )
       or diag("ls --key json output: $ls_key_json");
 
+    my $ls_key_payload = eval { $JSON->decode($ls_key_json) } || {};
+    my $ls_key_entry   = ( $ls_key_payload->{api} || {} )->{ci861} || {};
+    ok( $ls_key_json =~ /ci861/
+          && ( $ls_key_entry->{ajax} || [] )->[0] eq '/ajax/health',
+        'control: the ls --key json output still names ci861 and its route' )
+      or diag("ls --key json output: $ls_key_json");
+
     run_api( 'add', '--key', 'ci863', '--secret', $raw, '--route', '/ajax/one', '--route', '/ajax/two' );
     my ( undef, $rm_json ) = run_api( 'rm', '--key', 'ci863', '--route', '/ajax/one', '-o', 'json' );
     ok( clean_of( $rm_json, $digest, $raw ),
         '(3) the rm json mutation output prints neither the stored digest nor the raw secret' )
       or diag("rm json output: $rm_json");
 
+    my $rm_payload = eval { $JSON->decode($rm_json) } || {};
+    my $rm_entry   = ( $rm_payload->{api} || {} )->{ci863} || {};
+    my @rm_left    = @{ $rm_entry->{ajax} || [] };
+    ok( ( $rm_payload->{key} || '' ) eq 'ci863'
+          && ( $rm_payload->{changed} || 0 ) == 1
+          && grep( { $_ eq '/ajax/two' } @rm_left )
+          && !grep( { $_ eq '/ajax/one' } @rm_left ),
+        'control: the rm json output still names the key, reports changed=1 and lists the remaining route' )
+      or diag("rm json output: $rm_json");
+
     run_api( 'add', '--key', 'ci864', '--secret', $raw, '--route', '/ajax/one', '--route', '/ajax/two' );
     my ( undef, $rm_table ) = run_api( 'rm', '--key', 'ci864', '--route', '/ajax/one' );
     ok( clean_of( $rm_table, $digest, $raw ),
         '(3) the rm table mutation output prints neither the stored digest nor the raw secret' )
+      or diag("rm table output: $rm_table");
+
+    ok( $rm_table =~ /ci864/ && $rm_table =~ m{/ajax/two} && $rm_table !~ m{/ajax/one},
+        'control: the rm table output still names the key and the remaining route' )
       or diag("rm table output: $rm_table");
 
     ok( ( $ls_entry->{ajax} || [] )->[0] eq '/ajax/health' && $ls_json =~ /ci861/,
