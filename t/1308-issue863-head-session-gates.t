@@ -27,7 +27,13 @@
 #   1. HEAD is a safe method: it must not end a session. After a
 #      HEAD /logout the presented session still stands (the record
 #      and a real GET / with its cookie both say so), the response
-#      does not expire the session cookie, and the account stands.
+#      does not expire the session cookie in any form (no
+#      Max-Age=0 in any letter case, no past Expires date, no
+#      emptied cookie value), and the account stands. The HEAD
+#      answer itself carries no exact pinned code - any
+#      non-deleting answer passes - but it must be a real answer:
+#      non-zero and not an error at the backend seat, not 5xx at
+#      the served seat (Gitar findings 1-3, Ryan's adjudication).
 #      GET /logout beside it still ends the presented session
 #      exactly as today - the control is asserted first, so a fix
 #      that disables logout altogether cannot green this file.
@@ -187,6 +193,32 @@ sub marker_hits {
     return scalar @lines;
 }
 
+# cookie_expires_session($set_cookie)
+# Whether a Set-Cookie header kills the session cookie, in any
+# of the forms a fix could use: an emptied dashboard_session
+# value, a Max-Age of zero or less in any letter case, or an
+# Expires date at or before the Unix epoch spellings a logout
+# uses (a past date generally, judged by the 1970 epoch marker
+# and by a parsed time in the past where the date parses).
+# Input: the raw Set-Cookie header value, possibly empty.
+# Output: true if the header expires or empties the session
+# cookie, false otherwise.
+sub cookie_expires_session {
+    my ($set_cookie) = @_;
+    return 0 if !defined $set_cookie || $set_cookie eq '';
+    return 0 if $set_cookie !~ /dashboard_session/i;
+    return 1 if $set_cookie =~ /dashboard_session\s*=\s*(?:""|''|;|$)/i;
+    return 1 if $set_cookie =~ /max-age\s*=\s*-?\d+/i && $set_cookie =~ /max-age\s*=\s*(-?\d+)/i && $1 <= 0;
+    if ( $set_cookie =~ /expires\s*=\s*([^;]+)/i ) {
+        my $when = $1;
+        return 1 if $when =~ /1970/;
+        require HTTP::Date;
+        my $epoch = HTTP::Date::str2time($when);
+        return 1 if defined $epoch && $epoch <= time();
+    }
+    return 0;
+}
+
 # ---------------------------------------------------------------------------
 # Item 1: HEAD /logout must not delete the presented session.
 # ---------------------------------------------------------------------------
@@ -222,11 +254,12 @@ sub marker_hits {
         remote_addr => $REMOTE, host => $HELPER_HOST, cookie => $cookie );
     my ($after_head) = request(
         path => '/', remote_addr => $REMOTE, host => $HELPER_HOST, cookie => $cookie );
-    ok( defined $sessions->get($session_id) && $after_head == 200,
-        '863 item 1: HEAD /logout leaves the presented session standing (record present, home route still 200)' )
+    ok( defined $sessions->get($session_id) && $after_head == 200
+          && $head_code != 0 && $head_code < 500,
+        '863 item 1: HEAD /logout leaves the presented session standing (record present, home route still 200) and answers a non-zero, non-error status, no exact code pinned' )
       or diag "HEAD logout $head_code, after $after_head";
-    ok( ( $head_headers->{'Set-Cookie'} || '' ) !~ /Max-Age=0/,
-        '863 item 1: HEAD /logout does not expire the session cookie' )
+    ok( !cookie_expires_session( $head_headers->{'Set-Cookie'} ),
+        '863 item 1: HEAD /logout does not expire the session cookie in any form (no Max-Age zero in any case, no past Expires date, no emptied value)' )
       or diag 'Set-Cookie: ' . ( $head_headers->{'Set-Cookie'} || '' );
     ok( defined $auth->get_user('helper863'),
         '863 item 1: HEAD /logout leaves the helper account standing' );
@@ -238,8 +271,9 @@ sub marker_hits {
         remote_addr => $REMOTE, host => $HELPER_HOST, cookie => $cookie );
     my ($after_head2) = request(
         path => '/', remote_addr => $REMOTE, host => $HELPER_HOST, cookie => $cookie );
-    ok( defined $sessions->get($session_id) && $after_head2 == 200,
-        '863 item 1: a repeated HEAD /logout still leaves the session standing' )
+    ok( defined $sessions->get($session_id) && $after_head2 == 200
+          && $head2_code != 0 && $head2_code < 500,
+        '863 item 1: a repeated HEAD /logout still leaves the session standing and still answers a non-zero, non-error status' )
       or diag "second HEAD $head2_code, after $after_head2";
 }
 
@@ -401,8 +435,9 @@ PERL
     my $psgi_cookie = 'dashboard_session=' . ( defined $psgi_id ? $psgi_id : '' );
     my $head_logout = Local::PSGITest::request( $psgi_app,
         HEAD 'http://dashboard-helper.example:17890/logout', Cookie => $psgi_cookie );
-    ok( defined $psgi_id && $psgi_id ne '' && defined $sessions->get($psgi_id),
-        '863 item 1 served: HEAD /logout through the stack leaves the session standing' )
+    ok( defined $psgi_id && $psgi_id ne '' && defined $sessions->get($psgi_id)
+          && $head_logout->code < 500,
+        '863 item 1 served: HEAD /logout through the stack leaves the session standing and answers no 5xx, no exact code pinned' )
       or diag 'PSGI HEAD logout ' . $head_logout->code;
 
     my $hits_before = marker_hits();
