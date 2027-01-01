@@ -3174,7 +3174,10 @@ sub _route_subscription {
                 }
                 $pending->{replacement_queue} = \@keep;
             }
-            return if $withdrawn && !$client->{subs}{$identity};
+            # A queued replacement is a separate request from any run
+            # the client already holds. Withdrawing that queue entry must
+            # not detach the standing subscription as a side effect.
+            return if $withdrawn;
         }
         if ( $client->{subs}{$identity} ) {
             my $producer = $state->{producers}{$identity};
@@ -6231,8 +6234,11 @@ sub _termination_completion_step {
     my $table_lost = 0;
     if ( $producer->{pid} ) {
         if ( process_exited( $producer->{pid} ) ) {
-            _collect_ended_producer($producer);
-            $producer->{pid} = undef;
+            my $collected = _collect_ended_producer($producer);
+            # A confirmed exit is not proof that a non-blocking wait has
+            # collected the child. Keep its pid and ownership record when
+            # collection is still pending; the idle reaper will retry.
+            $producer->{pid} = undef if $collected != 0;
         }
         else {
             my ( $table, $rows, $absent ) = _table_snapshot();

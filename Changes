@@ -19,8 +19,10 @@ Unreleased
     shares one producer across duplicate declarations and acknowledges every
     declaration token. Replay reuses a live matching producer and displaces a
     terminating one before starting a replacement. Unsubscribing a queued
-    replacement also removes the client's held standing subscription and starts
-    its idle clock when empty. Only adjacent live same-identity declarations
+    replacement removes only that request and preserves any held standing
+    subscription and its idle clock. A pending non-blocking child collection
+    retains its PID and producer identity until collection lands. Only adjacent
+    live same-identity declarations
     coalesce, and producer cleanup removes a slot only when it still holds that
     record. Worker JSON preserves valid UTF-8 paths as text and uses a validated
     hexadecimal envelope for non-UTF-8 filesystem bytes. The 8 MiB-limited

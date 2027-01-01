@@ -21,9 +21,10 @@
   declarations without losing their acknowledgement IDs, reuses matching live
   producers, and displaces terminating records before reuse. Producer cleanup
   removes an identity slot only when that exact record still owns it.
-  Unsubscribing a queued
-  replacement also releases the client's held standing subscription and starts
-  its idle clock when it becomes empty. Valid UTF-8 filesystem paths cross the
+  Unsubscribing a queued replacement now removes only that request and
+  preserves the client's held standing subscription and its idle clock. A
+  pending non-blocking child collection retains its PID and producer identity
+  until collection lands. Valid UTF-8 filesystem paths cross the
   hook worker request as text; non-UTF-8 filesystem bytes cross in a validated
   hexadecimal envelope and are reconstructed exactly. Invalid WebSocket text
   remains rejected by the frame decoder. The request is limited to 8 MiB, uses

@@ -969,8 +969,10 @@ adjacent declarations share a producer while each keeps its own declaration
 acknowledgement. Replay reuses a live matching producer and moves a terminating
 producer out of the identity slot before starting its replacement. Producer
 cleanup removes an identity slot only while it still points to that producer.
-Unsubscribing a queued replacement also removes this client's held standing
-command subscription and starts its idle clock when no subscribers remain.
+Unsubscribing a queued replacement removes only that queued request. A standing
+command subscription the client already holds remains attached and keeps its
+idle clock unchanged. The producer PID remains owned until non-blocking
+collection lands; a pending collection cannot release its identity.
 Worker requests preserve valid UTF-8 filesystem paths as JSON text; paths
 containing bytes that are not valid UTF-8 use a validated hexadecimal byte
 envelope, so the worker can reconstruct the exact filesystem bytes before hook

@@ -45,9 +45,11 @@ confused with an absent or empty name.
   Oversized requests are refused after removing their temporary output and
   result files.
   Invalid WebSocket frame text remains rejected by the frame decoder.
-- Unsubscribing a queued replacement also removes that client's held standing
-  command subscription; when no subscribers remain, the standing producer's
-  idle clock starts.
+- Unsubscribing a queued replacement removes only that queued request. Any
+  standing command subscription the client already holds remains attached and
+  keeps its idle clock unchanged. The producer PID remains owned until a
+  non-blocking collection lands; a pending collection cannot release the
+  producer identity.
 - Lookup and discovery: `d2 which 0`, `d2 which example-skill.0`, skill usage,
   suggestions and shell completion include the command.
 

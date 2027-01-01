@@ -1264,11 +1264,32 @@ $withdraw_held_client->{subs}{ $withdraw_held_producer->{identity} } = 1;
 }
 is( scalar @{ $withdraw_held_pending->{replacement_queue} }, 0,
     'unsubscribe removes the queued replacement while a prior run is held' );
-ok( !$withdraw_held_client->{subs}{ $withdraw_held_producer->{identity} },
-    'unsubscribe also releases the held standing command for that identity' );
-ok( !$withdraw_held_producer->{subscribers}{ $withdraw_held_client->{fd} }
-      && defined $withdraw_held_producer->{last_empty_at},
-    'held command loses the client and starts its idle clock after queued withdrawal' );
+ok( $withdraw_held_client->{subs}{ $withdraw_held_producer->{identity} },
+    'withdrawing a different-args queued replacement preserves the held standing subscription' );
+ok( $withdraw_held_producer->{subscribers}{ $withdraw_held_client->{fd} }
+      && !defined $withdraw_held_producer->{last_empty_at},
+    'held command retains its subscriber and does not start its idle clock after queued withdrawal' );
+
+my $pending_collect_producer = {
+    kind => 'cmd', identity => 'pending-collect', pid => 987654,
+    hook_cancelled => 1, terminating_at => time() - 2,
+    termination_targets => {},
+};
+my $pending_collect_state = {
+    producers => { pending_collect => $pending_collect_producer }, dying => [], clients => {},
+};
+{
+    local *Developer::Dashboard::WebSocket::process_exited = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_collect_ended_producer = sub { return 0 };
+    local *Developer::Dashboard::WebSocket::_termination_standing = sub { return 0 };
+    local *Developer::Dashboard::WebSocket::_signal_targets = sub { return };
+    Developer::Dashboard::WebSocket::_reap_idle( { idle_seconds => 1 }, $pending_collect_state );
+}
+is( $pending_collect_producer->{pid}, 987654,
+    'idle cancellation retains the producer pid while non-blocking collection is pending' );
+ok( $pending_collect_state->{producers}{pending_collect}
+      && $pending_collect_producer->{hook_cancelled},
+    'idle cancellation retains producer ownership while collection is pending' );
 
 my $attach_pending = {
     kind => 'cmd', form => 'colon', name => $queued_parsed_a->{name},
