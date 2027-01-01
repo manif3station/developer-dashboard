@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 #
-# t/1306-issue673-auth-argv-password.t
+# t/1312-issue673-auth-argv-password.t
 #
 # Issue 673: d2 auth add-user takes the password on the command line
 # (CWE-214). On the master this file was written against, the password
@@ -765,7 +765,7 @@ __END__
 
 =head1 NAME
 
-t/1306-issue673-auth-argv-password.t - issue 673 pins: no password on argv for d2 auth add-user
+t/1312-issue673-auth-argv-password.t - issue 673 pins: no password on argv for d2 auth add-user
 
 =head1 PURPOSE
 
@@ -795,7 +795,7 @@ each cell, and the premise and neighbour cells stay green.
 
 =head1 HOW TO USE
 
-  prove -l t/1306-issue673-auth-argv-password.t
+  prove -l t/1312-issue673-auth-argv-password.t
 
 Each cell stages a scratch HOME with a capture hook, drives the real
 command, and asserts on exit codes, files, hook captures and the real
@@ -813,13 +813,13 @@ add-user callers.
 
 Example 1:
 
-  prove -lv t/1306-issue673-auth-argv-password.t
+  prove -lv t/1312-issue673-auth-argv-password.t
 
 Run the pins verbosely to see each cell's verdict and reasons.
 
 Example 2:
 
-  prove -l t/1306-issue673-auth-argv-password.t t/1037-auth-load-path.t t/05-cli-smoke.t
+  prove -l t/1312-issue673-auth-argv-password.t t/1037-auth-load-path.t t/05-cli-smoke.t
 
 Run the pins together with the updated in-tree callers.
 
