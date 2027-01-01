@@ -291,7 +291,7 @@ sub start_web {
         # a later stop proves it instead of guessing from a
         # title. Best effort beside the serve itself.
         eval { $self->{files}->write( 'web_pid', "$$\n" ); 1; };
-        my $companion_started = eval { $self->_start_websocket_companion( $port, $host ); 1 };
+        my $companion_started = eval { $self->_start_websocket_companion( $port, $host, %session ); 1 };
         if ( !$companion_started ) {
             my $companion_error = $@ || 'the websocket companion did not start';
             $self->_clear_own_web_starting_record;
@@ -400,7 +400,7 @@ sub start_web {
     );
 }
 
-# _start_websocket_companion($serving_port, $session_host)
+# _start_websocket_companion($serving_port, $session_host, %session)
 # Starts the item 80 WebSocket server (Developer::Dashboard::WebSocket)
 # alongside the foreground web service, so the websocket lifecycle
 # follows the web: it starts with the web, on the web settings'
@@ -415,10 +415,15 @@ sub start_web {
 #        serve session's effective host when the caller is a
 #        serve (issue 862: the companion binds the session host,
 #        not the saved host a fresh Config would read; the value
-#        is handed over, never saved globally).
+#        is handed over, never saved globally). The session's
+#        no_editor flag rides the same hand-over (issue 862):
+#        the companion's command gates take the session flag
+#        first, an explicit false included, with the saved
+#        setting only as fallback; it is handed over, never
+#        persisted.
 # Output: true when the companion is running, false when it is not.
 sub _start_websocket_companion {
-    my ( $self, $serving_port, $session_host ) = @_;
+    my ( $self, $serving_port, $session_host, %session ) = @_;
     my $ssl = $ENV{DEVELOPER_DASHBOARD_WEB_SSL} ? 1 : 0;
     my $started = eval {
         my $server = $self->{websocket_server};
@@ -428,6 +433,7 @@ sub _start_websocket_companion {
                 paths => $self->{paths},
                 ssl   => $ssl,
                 ( defined $session_host ? ( host => $session_host ) : () ),
+                ( defined $session{no_editor} ? ( no_editor => $session{no_editor} ) : () ),
             );
             my $public_port = defined $serving_port
               ? valid_port($serving_port)
@@ -1533,8 +1539,18 @@ sub _start_web_background {
         if ( defined $ws_port && $ws_port != $port && @listener_pids ) {
             my @ws_listeners = $self->_listener_pids_for_port($ws_port);
             if (@ws_listeners) {
+                # Issue 862: the contention is judged against
+                # this serve's own host - the session host the
+                # companion was handed and binds - not the
+                # configured host. A one-off or project-layer
+                # host differs from the saved one, and judging
+                # the saved address both misses a foreign
+                # listener on the address the companion
+                # actually bound and can fail this serve over
+                # a listener on an address its companion never
+                # sought.
                 my @contending = $self->_port_listeners_contending(
-                    $ws_port, $self->_configured_web_host, @ws_listeners );
+                    $ws_port, $host, @ws_listeners );
                 if (@contending) {
                     my @ws_foreign =
                       $self->_foreign_listener_pids( $pid, @contending );
@@ -1914,15 +1930,40 @@ sub _running_web_satisfies_request {
     return 0 if defined $running->{workers}
       && $self->_effective_web_workers( $running->{workers} ) != $self->_effective_web_workers($workers);
     return 0 if defined $running->{ssl} && $running->{ssl} != $ssl;
-    # Issue 862: a session flag the request names must match the
-    # running record's, on the same terms as workers and ssl - a
-    # serve asking for a different editor or indicators mode is
-    # not satisfied by the standing session.
-    return 0 if defined $session{no_editor} && defined $running->{no_editor}
-      && $running->{no_editor} != $session{no_editor};
-    return 0 if defined $session{no_indicators} && defined $running->{no_indicators}
-      && $running->{no_indicators} != $session{no_indicators};
+    # Issue 862: the session flags compare effective against
+    # effective, per flag, on the same terms as the workers
+    # comparison above and the web app's own read: a side's
+    # effective value is its flag when it carries one, else
+    # the standing config's. Comparing only when both sides
+    # carry the key let a flagless request be satisfied by a
+    # session whose record disables the editor it never asked
+    # about, and an explicit flag by a session whose record
+    # carries no key over a config that enables it.
+    for my $key (qw(no_editor no_indicators)) {
+        return 0
+          if $self->_session_flag_effective_value( $running->{$key}, $key )
+          != $self->_session_flag_effective_value( $session{$key}, $key );
+    }
     return 1;
+}
+
+# _session_flag_effective_value($value, $key)
+# Issue 862: the effective value of one session flag for one
+# side of the satisfies comparison - the side's own flag when
+# it carries one, else the standing config's value for the
+# key, which is the value the web app itself serves by when
+# the session record carries no key. An unreadable config
+# answers false, so two keyless sides still compare equal.
+# Input: the side's flag value or undef, and the flag key.
+# Output: 0 or 1.
+sub _session_flag_effective_value {
+    my ( $self, $value, $key ) = @_;
+    return $value ? 1 : 0 if defined $value;
+    my $config = $self->{config};
+    return 0 if !$config;
+    my $settings = eval { $config->web_settings };
+    return 0 if !$settings || ref($settings) ne 'HASH';
+    return $settings->{$key} ? 1 : 0;
 }
 
 # _state_settle_polls()

@@ -112,6 +112,13 @@ sub _monotonic_now {
 #        handed over by the serve that starts the companion;
 #        start() binds it in place of the saved settings host.
 #        When absent, the saved host stands, as before).
+#        no_editor (issue 862: the serving session's no-editor
+#        flag, handed over on the same terms as the host; the
+#        command gates take it first, an explicit false
+#        included, with the saved setting only as fallback.
+#        When absent, the saved setting stands, as before.
+#        The value rides the construction alone and is never
+#        persisted).
 #        and, for issue 547, optional
 #        ssl (terminate TLS on the websocket port instead of
 #        serving plain) with optional ssl_cert_file and
@@ -145,6 +152,7 @@ sub new {
         serving_port => $args{serving_port},
         serving_port_explicit => exists $args{serving_port} ? 1 : 0,
         session_host => $args{host},
+        session_no_editor => $args{no_editor},
         ssl          => $args{ssl} ? 1 : 0,
         ssl_cert_file => $args{ssl_cert_file},
         ssl_key_file  => $args{ssl_key_file},
@@ -458,6 +466,9 @@ sub start {
             host         => $host,
             port         => $port,
             serving_port => $serving_port,
+            ( defined $self->{session_no_editor}
+                ? ( session_no_editor => $self->{session_no_editor} ? 1 : 0 )
+                : () ),
             wide_open    => $host eq '0.0.0.0' ? 1 : 0,
             windows      => is_windows() ? 1 : 0,
             idle_seconds => $self->{idle_seconds},
@@ -3616,14 +3627,21 @@ sub _route_subscription {
 }
 
 # _no_editor_now($cfg)
-# Reads the current no-editor policy from the server's config object so a live
-# settings change applies to new command subscriptions and send frames.
+# Reads the current no-editor policy for new command subscriptions
+# and send frames. Issue 862: the serving session's own flag,
+# handed over at the companion's construction, is taken first -
+# an explicit false included - because a session flag is not a
+# saved setting and the saved setting cannot speak for the
+# session; the server's config object is the fallback, so a live
+# settings change still applies to a serve that named no flag.
 # Input: server worker configuration hash reference containing a Config object.
 # Output: boolean true when the current web policy is read-only.
 sub _no_editor_now {
     my ($cfg) = @_;
     die 'WebSocket worker configuration must be a hash reference'
       if ref($cfg) ne 'HASH';
+    return $cfg->{session_no_editor} ? 1 : 0
+      if defined $cfg->{session_no_editor};
     my $config = $cfg->{config};
     die 'WebSocket worker configuration is missing its Config object'
       if !ref($config) || !$config->can('web_settings');
