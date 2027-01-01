@@ -103,7 +103,8 @@ if ($has_integration_assets) {
     like( $runner, qr/d2 docker compose config --help/, 'integration runner verifies d2 delegates Docker Compose help after tarball installation' );
     like( $runner, qr/Runtime::Result/, 'integration runner exercises Runtime::Result-aware hook chaining' );
     like( $runner, qr/d2 docker compose --project .* --dry-run config/, 'integration runner exercises docker compose dry-run' );
-    like( $runner, qr/d2 auth add-user helper_login helper-login-pass-123/, 'integration runner exercises helper login path' );
+    like( $runner, qr/d2 auth add-user helper_login --password-stdin/, 'integration runner exercises helper login path' );
+    unlike( $runner, qr/d2 auth add-user helper_login helper-login-pass-123/, 'integration runner puts no password on the add-user command line' );
     unlike( $runner, qr/cpanm --notest.*\$install_tarball/s, 'integration runner does not disable tests while installing the tarball' );
     like( $runner, qr/broken\.collector/, 'integration runner provisions a broken config collector regression case' );
     like( $runner, qr/healthy\.collector/, 'integration runner provisions a healthy config collector regression case' );
