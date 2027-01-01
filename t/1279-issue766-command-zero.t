@@ -1291,6 +1291,17 @@ ok( $pending_collect_state->{producers}{pending_collect}
       && $pending_collect_producer->{hook_cancelled},
     'idle cancellation retains producer ownership while collection is pending' );
 
+my $initial_term_collect_producer = {
+    kind => 'cmd', identity => 'initial-term-collect', pid => 987655,
+};
+{
+    local *Developer::Dashboard::WebSocket::process_exited = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_collect_ended_producer = sub { return 0 };
+    Developer::Dashboard::WebSocket::_terminate_command($initial_term_collect_producer);
+}
+is( $initial_term_collect_producer->{pid}, 987655,
+    'initial TERM flow retains the producer pid while non-blocking collection is pending' );
+
 my $attach_pending = {
     kind => 'cmd', form => 'colon', name => $queued_parsed_a->{name},
     command => $queued_parsed_a->{command}, identity => $queued_parsed_a->{identity},

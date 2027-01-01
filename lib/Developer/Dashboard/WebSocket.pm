@@ -5074,10 +5074,10 @@ sub _tick_collector {
 # true through its no-longer-ours fallback - and 0 when the
 # collection is still pending, the exit confirmed but the
 # child not yet in a state the non-blocking calls can close
-# out. The distinction is the callers': the tick completes
-# its finalise on any answer, while the idle reaper frees
-# its record on a landed or a moot collection and stands
-# only on a pending one.
+# out. The distinction is the callers': the worker tick and
+# termination steps retain ownership on a pending result, while
+# the idle reaper frees its record only on a landed or moot
+# collection and stands on a pending one for another sweep.
 sub _collect_ended_producer {
     my ($producer) = @_;
     my $pid = $producer->{pid} or return 0;
@@ -5972,15 +5972,11 @@ sub _terminate_command {
         # quiet-output rule for an escaped producer). The
         # collection itself is the non-blocking one (issue 291),
         # and it is not a lesser collection for that: on the
-        # shutdown path this call is the last chance to collect
-        # the pid, and the non-blocking collection lands wherever
-        # the platform lets it land without waiting - a zombie is
-        # collected by the WNOHANG wait, and a terminated Windows
-        # child is closed out by releasing its kept handle - so
-        # no exited pid is left standing for want of a wait this
-        # path may not perform.
-        _collect_ended_producer($producer);
-        $producer->{pid} = undef;
+        # shutdown path this call is part of a bounded escalation.
+        # A collection that remains pending keeps the pid recorded so
+        # the owner can retry; only a landed or moot collection frees it.
+        my $collected = _collect_ended_producer($producer);
+        $producer->{pid} = undef if $collected != 0;
         return;
     }
     _forget_unproven_leader($producer)
