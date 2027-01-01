@@ -249,6 +249,14 @@ is( $init_rc, 0, 'premise: d2 init succeeds in the staged home' )
         ok( $rc != 0, 'D2: on Windows a one-off serve with --workers 4 is refused' ) or diag "serve output: $out $err";
         like( "$out $err", qr/windows/i, 'D2: the Windows refusal names the platform limit' );
         ok( !_connectable( '127.0.0.2', $oneoff_port ), 'D2: no listener stands after the Windows refusal' );
+        # Getopt::Long accepts unambiguous abbreviations of long
+        # options, so an abbreviated --work is the same explicit
+        # count in the command and must meet the same refusal.
+        my $abbr_port = _free_port();
+        my ( $aout, $aerr, $arc ) = _run_cli( $home_cwd, 'serve', '--port', $abbr_port, '--work', '4' );
+        ok( $arc != 0, 'D2: on Windows a one-off serve with the abbreviated --work 4 is refused' )
+          or diag "serve output: $aout $aerr";
+        ok( !_connectable( '127.0.0.1', $abbr_port ), 'D2: no listener stands after the abbreviated-count refusal' );
     }
     else {
         is( $rc, 0, 'D2: one-off serve exits 0' ) or diag "serve output: $out $err";
