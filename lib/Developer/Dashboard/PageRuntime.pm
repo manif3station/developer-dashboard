@@ -185,19 +185,40 @@ sub prepare_page {
         $runtime_context = { %{$runtime_context}, params => \%params };
     }
 
-    my $runtime = $self->run_code_blocks(
+    # Issue 864, D1: with transient URLs off, CODE on a provider
+    # or skill page does not execute at all - no output and no
+    # side effects. Saved pages are the owner's own and always
+    # execute; with the flag on, provider and skill CODE
+    # executes again. The flag is the switch.
+    my $runtime =
+      ( ( $source eq 'provider' || $source eq 'skill' ) && !$self->_transient_urls_allowed )
+      ? { outputs => [], errors => [] }
+      : $self->run_code_blocks(
         page            => $page,
         source          => $source,
         runtime_context => $runtime_context,
-    );
+      );
 
     $page->{meta}{runtime_outputs} = $runtime->{outputs};
     $page->{meta}{runtime_errors}  = $runtime->{errors};
     $self->_render_templates(
         page            => $page,
+        source          => $source,
         runtime_context => $runtime_context,
     );
     return $page;
+}
+
+# _transient_urls_allowed()
+# Whether DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS stands on in
+# this process, in the same spelling the Zipper context flag
+# already accepts.
+# Input: none.
+# Output: boolean.
+sub _transient_urls_allowed {
+    my ($self) = @_;
+    return defined $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS}
+      && $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} =~ /\A(?:1|true|yes|on)\z/i ? 1 : 0;
 }
 
 # run_code_blocks(%args)
@@ -322,17 +343,27 @@ sub _render_templates {
         runtime_context => \%template_runtime,
     );
 
+    # Issue 864, D2: a provider page body is rendered with
+    # EVAL_PERL off, and its PERL/RAWPERL blocks are removed
+    # before rendering, so they never execute while ordinary
+    # template rendering still works. Every other source keeps
+    # EVAL_PERL exactly as before.
+    my $eval_perl = ( $args{source} || '' ) eq 'provider' ? 0 : 1;
+
     my $system = $self->_system_context(%args);
     my @tt_roots = $self->_template_include_roots($page);
-    my $tt = $self->_template_processor_for_roots(\@tt_roots);
+    my $tt = $self->_template_processor_for_roots( \@tt_roots, $eval_perl );
     return if !$tt;
 
     for my $field (qw(body)) {
         $template = $layout->{$field};
+        if ( !$eval_perl && !ref($template) ) {
+            $template =~ s/\[\%\s*(?:PERL|RAWPERL)\s*\%\].*?\[\%\s*END\s*\%\]//gs;
+        }
         my $rendered = '';
         my $page_data = $page->as_hash;
         my $template_document = !ref($template)
-          ? $self->_template_document_for_source( $tt, \@tt_roots, $template )
+          ? $self->_template_document_for_source( $tt, \@tt_roots, $template, $eval_perl )
           : undef;
         my $template_input = $template_document || \$template;
         my $ok = $tt->process(
@@ -404,8 +435,9 @@ sub _render_templates {
 # Input: configured Template service, ordered include roots, and scalar source.
 # Output: fresh Template::Document, or undef to use normal Template processing.
 sub _template_document_for_source {
-    my ( $self, $tt, $roots, $source ) = @_;
+    my ( $self, $tt, $roots, $source, $eval_perl ) = @_;
     return if ref($source);
+    $eval_perl = 1 if !defined $eval_perl;
     my $scope = $self->{_template_processor_scope};
     return if ref($scope) ne 'HASH';
     my $source_bytes = bytes::length($source);
@@ -414,6 +446,10 @@ sub _template_document_for_source {
     my $root_key = join "\0", map {
         defined $_ && !ref($_) ? length($_) . ':' . $_ : '0:';
     } @roots;
+    # Issue 864, D2: a tree compiled with EVAL_PERL on must never
+    # be reused for a render that runs with it off, or the other
+    # way round, so the flag is part of the cache key.
+    $root_key .= "\0eval_perl=" . ( $eval_perl ? 1 : 0 );
     my $cache_entry_bytes = $source_bytes + bytes::length($root_key);
     my $cache = $self->{_template_parsed_tree_cache} ||= {
         sources => {},
@@ -435,7 +471,7 @@ sub _template_document_for_source {
         # transiently compiled before admission, but retained cache memory stays
         # bounded by source size and entry count.
         return if $source_bytes > 262_144 || $cache_entry_bytes > 262_144;
-        my $parser = Template::Config->parser( { EVAL_PERL => 1, INCLUDE_PATH => \@roots } );
+        my $parser = Template::Config->parser( { EVAL_PERL => $eval_perl ? 1 : 0, INCLUDE_PATH => \@roots } );
         return if !$parser;
 
         my $tree = $parser->parse(
@@ -515,7 +551,8 @@ sub _template_document_for_source {
 # Input: array reference of allowed include directory paths.
 # Output: Template Toolkit service object, or undef when initialization fails.
 sub _template_processor_for_roots {
-    my ( $self, $roots ) = @_;
+    my ( $self, $roots, $eval_perl ) = @_;
+    $eval_perl = 1 if !defined $eval_perl;
     my @roots = ref($roots) eq 'ARRAY'
       ? grep { defined $_ && !ref($_) && length $_ } @$roots
       : ();
@@ -523,13 +560,17 @@ sub _template_processor_for_roots {
     my $cache_key = join "\0", map {
         length($_) . ':' . $_ . ':' . ( -d $_ ? 1 : 0 );
     } @roots;
+    # Issue 864, D2: services are cached per EVAL_PERL setting as
+    # well as per roots, so a provider render (off) never reuses
+    # a saved render's service (on), or the reverse.
+    $cache_key .= "\0eval_perl=" . ( $eval_perl ? 1 : 0 );
     my $scope = $self->{_template_processor_scope};
     my $cache = ref($scope) eq 'HASH' ? ( $scope->{processors} ||= {} ) : {};
     return $cache->{$cache_key} if $cache->{$cache_key};
 
     my $tt = Template->new(
         {
-            EVAL_PERL    => 1,
+            EVAL_PERL    => $eval_perl ? 1 : 0,
             INCLUDE_PATH => \@roots,
         }
     );
@@ -539,10 +580,10 @@ sub _template_processor_for_roots {
     if (!$tt) {
         @roots = grep { -d } @roots;
         $tt = Template->new(
-            { EVAL_PERL => 1, INCLUDE_PATH => \@roots }
+            { EVAL_PERL => $eval_perl ? 1 : 0, INCLUDE_PATH => \@roots }
         ) if @roots;
         $tt ||= Template->new(
-            { EVAL_PERL => 1, INCLUDE_PATH => ['.'] }
+            { EVAL_PERL => $eval_perl ? 1 : 0, INCLUDE_PATH => ['.'] }
         );
         return if !$tt;
     }

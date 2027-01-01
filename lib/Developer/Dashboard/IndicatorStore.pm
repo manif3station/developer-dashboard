@@ -90,6 +90,16 @@ sub new {
 # Output: saved indicator hash reference.
 sub set_indicator {
     my ( $self, $name, %data ) = @_;
+    # Issue 864, D4b name key: the write destination is the
+    # name argument and nothing else. A name key carried inside
+    # %data is discarded below (the record's name is stamped
+    # from the argument), and the argument itself must be one
+    # plain path component - a staged name containing a path
+    # separator, or a dot component, would redirect the write
+    # outside this indicator's own directory and is refused.
+    die "Invalid indicator name '$name'\n"
+      if !defined $name || $name eq '' || $name eq '.' || $name eq '..'
+      || $name =~ m{[/\\]};
     my $dir  = $self->{paths}->indicator_dir($name);
     my $file = File::Spec->catfile( $dir, 'status.json' );
     my $lock = File::Spec->catfile( $dir, '.lock' );
@@ -724,6 +734,17 @@ sub collector_indicator_candidate {
           ? $existing->{prompt_visible}
           : 1,
     );
+
+    # Issue 864, D4b: provenance, not the key, is the boundary.
+    # Keys arriving inside the config indicator object never
+    # control the write: a config-supplied
+    # _preserve_existing_fields must not choose which live
+    # fields survive, and a config-supplied updated_at must not
+    # persist - the store stamps its own at write time. The
+    # store's own internal preserve argument, passed directly
+    # to set_indicator by the sync, is a different provenance
+    # and still works exactly as before.
+    delete @candidate{ qw(_preserve_existing_fields updated_at) };
 
     if ( $self->_is_template_toolkit_text( $indicator->{icon} ) ) {
         my $preserved_icon = '';

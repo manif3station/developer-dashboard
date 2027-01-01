@@ -2788,6 +2788,14 @@ sub page_edit_post_response {
             );
         }
         $page->{meta}{raw_instruction} = $instruction;
+        # Issue 864, D3: the route id is the save destination. A
+        # posted instruction whose BOOKMARK names a different id
+        # never creates or writes that other page; the content
+        # lands under the route id, as the skill branch below
+        # already forces. A route with no id keeps the posted id,
+        # as before.
+        $page->{id} = $args{id}
+          if defined $args{id} && $args{id} ne '';
         $page->{id} = $args{id} if !defined $page->{id} || $page->{id} eq '';
         my $source_kind = 'saved';
         if ( $existing_page && ( $existing_page->{meta}{source_kind} || '' ) eq 'skill' ) {
@@ -7320,7 +7328,12 @@ sub _legacy_app_response {
         return [ 400, 'text/plain; charset=utf-8', "Unsupported bookmark URL scheme\n" ]
           if $scheme ne 'http' && $scheme ne 'https';
 
-        my $port = defined $ENV{_PORT} ? $ENV{_PORT} : '';
+        # Issue 864, D5: the local-token exception keys off the
+        # dashboard's own configured web port, never $ENV{_PORT},
+        # which nothing in the tree produces - an exported _PORT
+        # must not silently enable the internal forward.
+        my $port = $self->_web_settings->{port};
+        $port = defined $port ? "$port" : '';
         my $is_local_token = $scheme eq 'http'
           && ( $authority_uri->host || '' ) eq '127.0.0.1'
           && $port ne ''
