@@ -108,6 +108,10 @@ sub _monotonic_now {
 #        serving_port (the public HTTP or HTTPS port used to judge
 #        browser source authorities; when absent, the runtime
 #        environment and then configured web port are consulted).
+#        host (issue 862: the serving session's effective host,
+#        handed over by the serve that starts the companion;
+#        start() binds it in place of the saved settings host.
+#        When absent, the saved host stands, as before).
 #        and, for issue 547, optional
 #        ssl (terminate TLS on the websocket port instead of
 #        serving plain) with optional ssl_cert_file and
@@ -140,6 +144,7 @@ sub new {
         liveness_seconds => $liveness + 0,
         serving_port => $args{serving_port},
         serving_port_explicit => exists $args{serving_port} ? 1 : 0,
+        session_host => $args{host},
         ssl          => $args{ssl} ? 1 : 0,
         ssl_cert_file => $args{ssl_cert_file},
         ssl_key_file  => $args{ssl_key_file},
@@ -395,7 +400,14 @@ sub start {
     $self->{port} = undef;
     my $config   = Developer::Dashboard::Config->for_paths( $self->{paths} );
     my $settings = $config->web_settings;
-    my $host     = $settings->{host};
+    # Issue 862: a companion started by a serve binds the
+    # session's effective host the serve handed over - a one-off
+    # or project-layer host lives only in that session, and the
+    # fresh Config above can read only the saved host, so without
+    # the hand-over the HTTP listener and the companion bind
+    # different addresses on the same serve. Nothing is saved:
+    # the value rides the construction alone.
+    my $host     = defined $self->{session_host} ? $self->{session_host} : $settings->{host};
     my $port     = $settings->{websocket_port};
     my $serving_port = _resolve_serving_port( $self, $settings );
     my @certificate_hosts = @{ $settings->{ssl_subject_alt_names} || [] };

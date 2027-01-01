@@ -291,7 +291,7 @@ sub start_web {
         # a later stop proves it instead of guessing from a
         # title. Best effort beside the serve itself.
         eval { $self->{files}->write( 'web_pid', "$$\n" ); 1; };
-        my $companion_started = eval { $self->_start_websocket_companion($port); 1 };
+        my $companion_started = eval { $self->_start_websocket_companion( $port, $host ); 1 };
         if ( !$companion_started ) {
             my $companion_error = $@ || 'the websocket companion did not start';
             $self->_clear_own_web_starting_record;
@@ -400,7 +400,7 @@ sub start_web {
     );
 }
 
-# _start_websocket_companion($serving_port)
+# _start_websocket_companion($serving_port, $session_host)
 # Starts the item 80 WebSocket server (Developer::Dashboard::WebSocket)
 # alongside the foreground web service, so the websocket lifecycle
 # follows the web: it starts with the web, on the web settings'
@@ -411,10 +411,14 @@ sub start_web {
 # its required wss endpoint is unavailable. A retained companion
 # is asked to start again so its own lifecycle check can detect a
 # retired serving loop and restart that generation.
-# Input: actual public HTTP or HTTPS serving port.
+# Input: actual public HTTP or HTTPS serving port, and the
+#        serve session's effective host when the caller is a
+#        serve (issue 862: the companion binds the session host,
+#        not the saved host a fresh Config would read; the value
+#        is handed over, never saved globally).
 # Output: true when the companion is running, false when it is not.
 sub _start_websocket_companion {
-    my ( $self, $serving_port ) = @_;
+    my ( $self, $serving_port, $session_host ) = @_;
     my $ssl = $ENV{DEVELOPER_DASHBOARD_WEB_SSL} ? 1 : 0;
     my $started = eval {
         my $server = $self->{websocket_server};
@@ -423,6 +427,7 @@ sub _start_websocket_companion {
             my %websocket_args = (
                 paths => $self->{paths},
                 ssl   => $ssl,
+                ( defined $session_host ? ( host => $session_host ) : () ),
             );
             my $public_port = defined $serving_port
               ? valid_port($serving_port)
@@ -1676,7 +1681,24 @@ sub _start_web_windows_background {
     # the spawn, still lands inside it. The count stands
     # whole beside it, whichever bound is reached first,
     # and an earlier restart deadline still wins below.
-    my $poll_deadline = time() + 33;
+    # Issue 862: the 33s cap is a PLAIN start's bound. Inside
+    # _restart_web_with_retry it silently overrode the
+    # restart's own 90s budget: every poll on Windows pays
+    # real enumeration (netstat, plus PowerShell identity
+    # reads of seconds each), and a proceeding serve - SSL
+    # pair preparation, companion and backend spawn - that
+    # needs longer than 33s to stand was torn down at the
+    # cap and respawned from zero on every attempt, so no
+    # attempt could ever be accepted and the loop died on
+    # its budget with the listener never ready (proof 1623,
+    # t/1304 tests 28 and 35, the same burn at both heads).
+    # A governing restart deadline is the caller's chosen
+    # budget for the whole restart, attempts included, so
+    # it governs this poll too; the 33s cap binds only a
+    # start no restart is driving.
+    my $poll_deadline = defined $self->{_restart_deadline}
+      ? $self->{_restart_deadline}
+      : time() + 33;
 
     my $keep_prepared = defined $args{starter_pid}
       && $args{starter_pid} =~ /\A\d+\z/;
@@ -8621,6 +8643,13 @@ sub restart_target {
         port     => $port,
         workers  => $workers,
         ssl      => $ssl,
+        # Issue 862: the session flags a caller named ride the
+        # all-scope call too, a defined false included - dropping
+        # them here left restart_all's adoption to re-apply the
+        # old record's values over the caller's explicit word,
+        # the opposite of what the web scope does above.
+        ( defined $args{no_editor}     ? ( no_editor     => $args{no_editor} )     : () ),
+        ( defined $args{no_indicators} ? ( no_indicators => $args{no_indicators} ) : () ),
         progress => $args{progress},
     );
     $result{stopped} = $restarted->{stopped};
@@ -11610,6 +11639,12 @@ sub _background_web_command {
         $args{workers},
     );
     push @command, '--ssl' if $args{ssl};
+    # Issue 862: a defined false ssl rides the command line too -
+    # the foreground child initialises its ssl from the saved
+    # settings, so an unforwarded false would be re-read there as
+    # the saved value and the detached serve would serve SSL the
+    # session refused.
+    push @command, '--no-ssl' if defined $args{ssl} && !$args{ssl};
     # Issue 862: the session's editor and indicators values ride
     # the same command line as host, port, workers and ssl, so the
     # foreground child writes them into its own web record.
