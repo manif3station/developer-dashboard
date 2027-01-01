@@ -10,14 +10,18 @@ confused with an absent or empty name.
 - Hooks: `cli/0.d` runs before its matching command on CLI and WebSocket roads.
 - WebSocket hooks run in an owned worker process, so a slow hook chain does
   not block the serving loop. The service polls completion without waiting,
-  starts the command only after hook completion, and retains the service
-  environment snapshot for the hook and command.
+  starts the command only after hook completion, and passes the service
+  environment through the worker process environment rather than its argument
+  vector. Result-channel variables are reset for each command so stale inline
+  values cannot override a fresh file-backed result.
 - A pending subscription keeps its command identity while hooks run. When its
   last subscriber leaves and the idle period expires, the worker and its
   subprocesses are stopped and reaped before that identity can be reused.
   Failed hook results refuse the subscription explicitly, and a replacement
   does not take subscribers from the existing command until the new command
-  has started successfully.
+  has started successfully. Same-command replacements are queued in arrival
+  order, so only one replacement hook worker runs at a time. A failed
+  replacement leaves the last running command and its subscribers intact.
 - Lookup and discovery: `d2 which 0`, `d2 which example-skill.0`, skill usage,
   suggestions and shell completion include the command.
 

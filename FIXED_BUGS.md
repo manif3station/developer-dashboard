@@ -8,8 +8,11 @@
   output follows layer order, and duplicate result keys remain unique across
   all layers. Idle cancellation stops and reaps the worker and its subprocesses
   before releasing the command identity. Hook failures refuse subscriptions,
-  service environment is retained, and replacement subscribers transfer only
-  after the new command starts successfully.
+  service environment is kept out of worker argv, stale result channels are
+  reset, and UTF-8 filesystem paths survive the worker request. Same-command
+  replacements are queued in arrival order, preserve the last running command
+  on failure, and transfer subscribers only after the new command starts
+  successfully.
 
 - Issue 595: Windows owner-only ACL requests encoded unflagged native path and
   account bytes as Latin-1, changing characters outside ASCII before

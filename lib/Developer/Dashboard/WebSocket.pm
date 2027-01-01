@@ -3279,6 +3279,25 @@ sub _route_subscription {
         $identity = $standing->{identity};
     }
     my $producer = $state->{producers}{$identity};
+    if ( !$producer
+        && $parsed->{kind} eq 'cmd'
+        && ( $parsed->{form} // '' ) eq 'colon' )
+    {
+        my ($pending_replacement) = grep {
+            $_->{kind} eq 'cmd'
+              && $_->{hook_pending}
+              && $_->{replacement_for}
+              && !$_->{terminating_at}
+              && ( $_->{form} // '' ) eq 'colon'
+              && $_->{name} eq $parsed->{name}
+              && $_->{command} eq $parsed->{command}
+        } values %{ $state->{producers} };
+        if ($pending_replacement) {
+            push @{ $pending_replacement->{replacement_queue} },
+              { parsed => { %{$parsed} }, raw => $raw, client => $client };
+            return;
+        }
+    }
     if ( $producer && $producer->{kind} eq 'cmd'
         && $producer->{hook_pending}
         && ( $producer->{hook_cancelled} || $producer->{terminating_at} ) )
@@ -4038,6 +4057,12 @@ sub _command_env_overlay {
             next if !defined $merged{$key};
             $out{$key} = $merged{$key};
         }
+        # A service environment may contain channels left by a prior
+        # command. Send an explicit value for every result channel so a
+        # child cannot prefer stale inline data over a new file-backed result.
+        for my $key (qw(RESULT RESULT_FILE LAST_RESULT LAST_RESULT_FILE)) {
+            $out{$key} = defined $merged{$key} ? $merged{$key} : '';
+        }
         \%out;
     };
     return $overlay;
@@ -4156,7 +4181,6 @@ sub _new_command_producer {
                 named_paths => $paths->named_paths,
             },
             skill => $skill, command => $command, args => \@args,
-            command_environment => $command_environment,
         } );
     };
     if ( !defined $payload || $@ ) {
@@ -4340,6 +4364,7 @@ sub _start_command_after_hooks {
       ( $pid, _capture_root_token($pid), {}, undef, 0,
         undef, undef, 0, 0, 0, $fifo, $keeper,
         $cfg->{windows} ? $pid : undef, undef, $queued_input );
+    delete $producer->{exit_status};
     delete @{$producer}{qw(hook_pending hook_slot hook_dispatcher hook_skill
       hook_spec hook_preflight_env hook_path hook_args pending_attempts)};
     return ( 1, undef );
@@ -5026,6 +5051,7 @@ sub _capture_command_status {
 my $EXIT_CONFIRM_SECONDS = 2;
 sub _tick_command {
     my ( $cfg, $state, $producer ) = @_;
+    return if $producer->{hook_cancelled} && $producer->{terminating_at};
     if ( $producer->{hook_pending} ) {
         my $outcome;
         if ( $producer->{hook_result_file} ) {
@@ -5046,7 +5072,7 @@ sub _tick_command {
         }
         else {
             if ( !defined $producer->{hook_slot} ) {
-                _refuse_pending_command( $state, $producer,
+                _refuse_pending_command( $cfg, $state, $producer,
                     "Subscription refused: command '$producer->{command}' hook worker state is missing" );
                 return;
             }
@@ -5057,8 +5083,8 @@ sub _tick_command {
             return if $which < 0;
         }
         if ( $producer->{hook_cancelled} ) {
+            delete $producer->{hook_pending};
             _close_producer_files($producer);
-            _forget_producer( $state, $producer );
             $state->{dirty} = 1;
             return;
         }
@@ -5076,11 +5102,12 @@ sub _tick_command {
             }
             warn "websocket command hook worker failed for '$producer->{command}': $failure";
             delete $producer->{hook_pending};
-            _refuse_pending_command( $state, $producer,
+            _refuse_pending_command( $cfg, $state, $producer,
                 "Subscription refused: command '$producer->{command}' hooks could not be completed" );
             return;
         }
         my $replacement_for = $producer->{replacement_for};
+        my $replacement_dispatcher = $producer->{hook_dispatcher};
         my %hook_cfg = ref $cfg eq 'HASH' ? %{$cfg} : ();
         $hook_cfg{paths} = $producer->{hook_dispatcher}{manager}{paths}
           if !ref $hook_cfg{paths};
@@ -5090,7 +5117,7 @@ sub _tick_command {
         if ( !$started ) {
             warn "websocket command after-hook start failed for '$producer->{command}': $error";
             delete $producer->{hook_pending};
-            _refuse_pending_command( $state, $producer, $error );
+            _refuse_pending_command( $cfg, $state, $producer, $error );
             return;
         }
         if ($replacement_for) {
@@ -5098,6 +5125,8 @@ sub _tick_command {
             delete $producer->{replacement_for};
         }
         delete $producer->{pending_attempts};
+        _start_queued_id_replacement( $cfg, $state, $producer, $producer, $replacement_dispatcher )
+          if @{ $producer->{replacement_queue} || [] };
     }
     if ( $producer->{internal_status} ) {
         _tick_status( $cfg, $state, $producer );
@@ -5227,13 +5256,54 @@ sub _read_command_hook_result {
     return $outcome;
 }
 
-# _refuse_pending_command($state, $producer, $message)
+# _start_queued_id_replacement($cfg, $state, $completed, $replacement_for, $dispatcher)
+# Starts the next queued replacement only after the current hook worker has
+# succeeded or failed. Failed starts are refused individually and the queue
+# continues against the same last successfully running producer.
+# Input: serving configuration and state, completed pending producer, and the
+# producer that must remain standing until the queued replacement starts.
+# Output: the newly pending producer, or undef when no queued request starts.
+sub _start_queued_id_replacement {
+    my ( $cfg, $state, $completed, $replacement_for, $dispatcher ) = @_;
+    my @queued = @{ delete $completed->{replacement_queue} || [] };
+    while (@queued) {
+        my $request = shift @queued;
+        my $client = $request->{client};
+        next if ref $client ne 'HASH' || ( $client->{phase} // '' ) eq 'closed';
+        my ( $created, $error ) = _new_command_producer(
+            $cfg, $request->{parsed}, $dispatcher );
+        if ( !$created ) {
+            _queue_subscription_refusal( $client, $request->{raw}, $error );
+            _flush_client( $state, $client );
+            next;
+        }
+        $created->{run_id} = _producer_run_id($cfg);
+        $created->{started_at} = time();
+        $created->{owner} = _owner_label($client);
+        $created->{replacement_for} = $replacement_for;
+        $created->{replacement_queue} = \@queued if @queued;
+        $state->{producers}{ $created->{identity} } = $created;
+        my $fd = $client->{fd};
+        $created->{subscribers}{$fd} = $client;
+        $created->{pending_attempts}{$fd} = $request->{raw};
+        $client->{subs}{ $created->{identity} } = 1;
+        delete $client->{ended_subs}{ $created->{identity} };
+        _publish_registry( $cfg, $state );
+        return $created;
+    }
+    return undef;
+}
+
+# _refuse_pending_command($cfg, $state, $producer, $message)
 # Refuses every subscriber attached while a command's hooks were pending,
 # removes its identity, and closes its temporary output resources.
-# Input: serving state, pending command producer, and safe refusal text.
+# Input: serving configuration and state, pending command producer, and safe
+# refusal text.
 # Output: nothing.
 sub _refuse_pending_command {
-    my ( $state, $producer, $message ) = @_;
+    my ( $cfg, $state, $producer, $message ) = @_;
+    my $replacement_for = delete $producer->{replacement_for};
+    my $dispatcher = $producer->{hook_dispatcher};
     $producer->{hook_failure_reason} = $message;
     for my $fd ( keys %{ $producer->{pending_attempts} || {} } ) {
         my $client = $producer->{subscribers}{$fd} or next;
@@ -5244,6 +5314,8 @@ sub _refuse_pending_command {
     }
     _close_producer_files($producer);
     _forget_producer( $state, $producer );
+    _start_queued_id_replacement( $cfg, $state, $producer, $replacement_for, $dispatcher )
+      if $replacement_for && @{ $producer->{replacement_queue} || [] };
     $state->{dirty} = 1;
     return;
 }
