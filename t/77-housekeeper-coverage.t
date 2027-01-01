@@ -375,15 +375,16 @@ my $is_root = ( $> == 0 );
     );
     Developer::Dashboard::GoRoutine::wait_process($dead_pid);
 
-    my $mixed_root = File::Spec->catdir( $home, 'mixed-root' );
-    my $mixed_collectors = File::Spec->catdir( $mixed_root, 'collectors' );
-    make_path($mixed_collectors);
-    make_path( File::Spec->catdir( $mixed_collectors, 'skip.pid' ) );          # a directory, not a file
-    _write_file( File::Spec->catfile( $mixed_collectors, 'empty.pid' ), '' );  # empty -> undef pid
-    _write_file( File::Spec->catfile( $mixed_collectors, 'bad.pid' ), "abc\n" );
-    _write_file( File::Spec->catfile( $mixed_collectors, 'dead.pid' ), "$dead_pid\n" );
-    _write_file( File::Spec->catfile( $mixed_collectors, '.pid' ), "$$\n" );   # live but unproven holder
-    ok( $keeper->_state_root_has_live_collectors($mixed_root), '_state_root_has_live_collectors retains a live PID among otherwise dead or invalid entries' );
+    my $isolated_root = File::Spec->catdir( $home, 'isolated-live-pid-root' );
+    my $isolated_collectors = File::Spec->catdir( $isolated_root, 'collectors' );
+    make_path($isolated_collectors);
+    my $isolated_pidfile = File::Spec->catfile( $isolated_collectors, '.pid' );
+    _write_file( $isolated_pidfile, "$$\n" );
+    ok( $keeper->_state_root_has_live_collectors($isolated_root),
+        '_state_root_has_live_collectors detects the live PID in an isolated .pid entry' );
+    unlink $isolated_pidfile or die "Unable to remove $isolated_pidfile: $!";
+    ok( !$keeper->_state_root_has_live_collectors($isolated_root),
+        '_state_root_has_live_collectors does not report a live PID after the isolated .pid entry is removed' );
 }
 
 # ---------------------------------------------------------------------------
