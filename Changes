@@ -1,5 +1,58 @@
 Unreleased
 
+  - WebSocket command hooks now run asynchronously so a slow hook chain does
+    not block subscriptions for other clients. Pending producers share one
+    command identity, refuse attached subscriptions clearly when hooks fail,
+    and are discarded after all subscribers leave and owned hook processes are
+    stopped and reaped. Completion is polled without blocking the serving
+    loop, and the service environment is passed through the worker environment,
+    not argv. Result channels are reset to prevent stale inline values from
+    overriding file-backed results. Same-command replacements are queued in
+    arrival order, including a repeat arriving behind an intervening queued
+    replacement, preserve the last running command when a replacement fails,
+    and transfer subscribers only after a replacement starts. Cancellation
+    refuses connected requests still in a discarded replacement queue, even
+    when TERM collects the worker immediately. Hook request size refusals now
+    remove their temporary log and result files. Hook output
+    retains layer execution order, including multiple same-named hooks across
+    three layers. Queue replay requires a registered, non-draining client,
+    shares one producer across duplicate declarations and acknowledges every
+    declaration token. Replay reuses a live matching producer and displaces a
+    terminating one before starting a replacement. Unsubscribing a queued
+    replacement removes only that request and preserves any held standing
+    subscription and its idle clock. A pending non-blocking child collection
+    retains its PID and producer identity until collection lands. Only adjacent
+    live same-identity declarations
+    coalesce, and producer cleanup removes a slot only when it still holds that
+    record. Worker JSON preserves valid UTF-8 paths as text and uses a validated
+    hexadecimal envelope for non-UTF-8 filesystem bytes. The 8 MiB-limited
+    request uses a private temp file with mode 0600 on POSIX, bounded worker
+    reads, and worker and producer cleanup. Invalid WebSocket text remains
+    rejected. File-backed hook result channels retain their owned tempfile
+    path and unlink the file after closing it. They drop registry ownership
+    before cleanup, tolerate a file already removed, and report other cleanup
+    errors without wedging later updates. A running command producer owns its
+    file-backed RESULT and LAST_RESULT channels until teardown, so another
+    command preflight cannot remove files the running command still needs.
+    Producer teardown reports a channel release failure as an explicit warning,
+    clears queued input, leaves the ended producer out of the active identity
+    slot, and retries owned file cleanup on a later tick before forgetting it.
+    Idle termination and replacement retain producer file ownership on cleanup
+    failure, shutdown reports false cleanup results, and a failed handle close
+    is not repeated while tempfile cleanup continues.
+    Failure to allocate either command tempfile now refuses the subscription;
+    a hook-result allocation failure also removes the output tempfile already
+    allocated. A replacement retires a pending-hook producer through
+    cancellation, so a completed old hook result cannot start a command with
+    no subscribers. Its command identity remains reserved until worker
+    descendants finish terminating. Queued replay checks that reservation
+    before starting another worker, while listeners may still join the
+    already-running replacement during old-worker teardown.
+    Command-zero coverage verifies
+    that a terminating exact-identity run queues behind its active replacement,
+    both path encodings, request-file transport, inherited runtime isolation
+    and traversal refusal.
+
   - A failed Windows owner-only ACL update now permits runtime startup to
     continue only after a fresh ACL read verifies the path is already
     owner-only; broad and unreadable ACLs remain fatal. WebSocket companion

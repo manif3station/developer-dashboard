@@ -7,6 +7,7 @@ use utf8;
 our $VERSION = '6.59';
 
 use Encode qw(encode);
+use Errno qw(ENOENT);
 use File::Basename qw(basename dirname);
 use File::Temp qw(tempfile);
 use Fcntl qw(F_GETFD F_SETFD FD_CLOEXEC SEEK_SET);
@@ -32,6 +33,7 @@ our $CHANNEL_USE_NAMED_PATH = $^O eq 'darwin' || $^O eq 'MSWin32';
 
 my %CHANNEL_FILE_HANDLE;
 my %CHANNEL_FILE_PATH;
+my %CHANNEL_FILE_TEMP_PATH;
 
 # current()
 # Decodes the current RESULT environment variable into a hash reference.
@@ -64,6 +66,52 @@ sub set_current {
 # Output: empty string.
 sub clear_current {
     return _clear_channel( 'RESULT', 'RESULT_FILE' );
+}
+
+# take_channel_files()
+# Transfers the active file-backed RESULT and LAST_RESULT handles to a caller
+# that must keep their paths readable after another command updates its channels.
+# Input: none.
+# Output: array reference of owned handle/path records.
+sub take_channel_files {
+    my @files;
+    for my $file_env_name (qw(RESULT_FILE LAST_RESULT_FILE)) {
+        my $file = _take_channel_file($file_env_name);
+        push @files, $file if $file;
+    }
+    return \@files;
+}
+
+# release_channel_files($files)
+# Closes and unlinks file-backed result channels previously transferred to a
+# producer, reporting cleanup failures after attempting every owned file.
+# Input: array reference returned by take_channel_files.
+# Output: true when all owned files are released.
+sub release_channel_files {
+    my ($files) = @_;
+    die 'Result channel files must be an array reference' if ref($files) ne 'ARRAY';
+    my @errors;
+    for my $file ( @{$files} ) {
+        next if ref($file) ne 'HASH';
+        if ( $file->{handle} ) {
+            my $handle = $file->{handle};
+            $file->{handle} = undef;
+            if ( !close $handle ) {
+                push @errors, "Unable to close result file handle for $file->{path}: $!";
+            }
+        }
+        if ( defined $file->{temp_path} ) {
+            if ( eval { _unlink_channel_tempfile( $file->{temp_path} ); 1 } ) {
+                $file->{temp_path} = undef;
+            }
+            else {
+                push @errors, $@;
+            }
+        }
+    }
+    die join '', @errors if @errors;
+    @{$files} = ();
+    return 1;
 }
 
 # last_result()
@@ -259,7 +307,7 @@ sub _max_inline_bytes {
 # Opens one inherited file descriptor that child hook/command exec() calls can
 # read through RESULT_FILE without inflating the process environment.
 # Input: none.
-# Output: filehandle and portable readable channel path string.
+# Output: filehandle, portable readable channel path string, and owned tempfile path.
 sub _open_channel_file {
     my ( $fh, $path ) = tempfile( 'dashboard-result-XXXXXX', TMPDIR => 1, UNLINK => 1 );
     binmode $fh, ':raw';
@@ -296,7 +344,7 @@ sub _open_channel_file {
     my $fd_path = $CHANNEL_USE_NAMED_PATH
       ? $path
       : ( -e "$DEV_FD_DIR/$fd" ? "$DEV_FD_DIR/$fd" : "/proc/self/fd/$fd" );
-    return ( $fh, $fd_path );
+    return ( $fh, $fd_path, $path );
 }
 
 # _channel_json($env_name, $file_env_name)
@@ -331,7 +379,7 @@ sub _set_channel {
         return 'inline';
     }
 
-    my ( $fh, $path ) = _open_channel_file();
+    my ( $fh, $path, $temp_path ) = _open_channel_file();
     print {$fh} $json or die "Unable to write $env_name file $path: $!";
     truncate( $fh, tell($fh) ) or die "Unable to truncate $env_name file $path: $!";
     seek( $fh, 0, SEEK_SET ) or die "Unable to rewind $env_name file $path: $!";
@@ -339,6 +387,7 @@ sub _set_channel {
     _clear_channel_file($file_env_name);
     $CHANNEL_FILE_HANDLE{$file_env_name} = $fh;
     $CHANNEL_FILE_PATH{$file_env_name}   = $path;
+    $CHANNEL_FILE_TEMP_PATH{$file_env_name} = $temp_path;
     delete $ENV{$env_name};
     $ENV{$file_env_name} = $path;
     return 'file';
@@ -357,16 +406,53 @@ sub _clear_channel {
 }
 
 # _clear_channel_file($file_env_name)
-# Releases one inherited file-backed payload handle.
+# Closes and unlinks one owned file-backed payload tempfile.
 # Input: file-backed env var name.
 # Output: none.
 sub _clear_channel_file {
     my ($file_env_name) = @_;
-    return if !$CHANNEL_FILE_HANDLE{$file_env_name};
-    close $CHANNEL_FILE_HANDLE{$file_env_name}
-      or die "Unable to close result file handle for $CHANNEL_FILE_PATH{$file_env_name}: $!";
-    delete $CHANNEL_FILE_HANDLE{$file_env_name};
-    delete $CHANNEL_FILE_PATH{$file_env_name};
+    my $fh = delete $CHANNEL_FILE_HANDLE{$file_env_name};
+    my $path = delete $CHANNEL_FILE_PATH{$file_env_name};
+    my $temp_path = delete $CHANNEL_FILE_TEMP_PATH{$file_env_name};
+    $temp_path = $path if !defined $temp_path;
+    return if !$fh && !defined $temp_path;
+
+    my @errors;
+    if ($fh) {
+        close $fh
+          or push @errors, "Unable to close result file handle for $path: $!";
+    }
+    if ( defined $temp_path ) {
+        eval { _unlink_channel_tempfile($temp_path); 1 }
+          or push @errors, $@;
+    }
+    die join '', @errors if @errors;
+}
+
+# _take_channel_file($file_env_name)
+# Detaches one file-backed channel from process-wide replacement cleanup while
+# keeping its open descriptor and backing path alive for a command producer.
+# Input: file-backed environment variable name.
+# Output: owned handle/path record, or undef when no file is registered.
+sub _take_channel_file {
+    my ($file_env_name) = @_;
+    my $fh = delete $CHANNEL_FILE_HANDLE{$file_env_name};
+    my $path = delete $CHANNEL_FILE_PATH{$file_env_name};
+    my $temp_path = delete $CHANNEL_FILE_TEMP_PATH{$file_env_name};
+    return if !$fh && !defined $path && !defined $temp_path;
+    return { handle => $fh, path => $path, temp_path => $temp_path };
+}
+
+# _unlink_channel_tempfile($path)
+# Removes one owned file-backed result tempfile when it still exists.
+# Input: the filesystem path returned by File::Temp.
+# Output: true when the file is gone; throws on any unlink error other than ENOENT.
+sub _unlink_channel_tempfile {
+    my ($path) = @_;
+    return 1 if !defined $path;
+    return 1 if unlink $path;
+    return 1 if $! == ENOENT;
+    die "Unable to remove result tempfile $path: $!";
 }
 
 # _command_name()
@@ -424,6 +510,8 @@ Developer::Dashboard::Runtime::Result - helper accessors for dashboard hook RESU
   my $last   = Developer::Dashboard::Runtime::Result::last_entry();
   Developer::Dashboard::Runtime::Result::clear_current();
   Developer::Dashboard::Runtime::Result::clear_last_result();
+  my $files  = Developer::Dashboard::Runtime::Result::take_channel_files();
+  Developer::Dashboard::Runtime::Result::release_channel_files($files);
 
 =head1 DESCRIPTION
 
@@ -435,9 +523,13 @@ consistent way to read per-hook stdout, stderr, exit codes, the immediate
 previous hook result in C<LAST_RESULT>, and the explicit C<[[STOP]]> marker
 contract from Perl hook scripts.
 
+The WebSocket producer can take ownership of file-backed result handles so a
+later command preflight cannot remove a file that a running command still
+needs. The producer releases those handles and backing tempfiles at teardown.
+
 =head1 FUNCTIONS
 
-=head2 current, set_current, clear_current, last_result, set_last_result, clear_last_result, stop_requested, names, has, entry, stdout, stderr, exit_code, last_name, last_entry, report
+=head2 current, set_current, clear_current, take_channel_files, release_channel_files, last_result, set_last_result, clear_last_result, stop_requested, names, has, entry, stdout, stderr, exit_code, last_name, last_entry, report
 
 Decode, write, clear, and report the current hook-result payload, whether it is
 stored inline in C<RESULT> or spilled into C<RESULT_FILE>. The same helpers
@@ -478,6 +570,9 @@ C<ENV{RESULT}> or C<ENV{LAST_RESULT}> by hand. Hook scripts should read
 structured state through this module instead of parsing JSON blobs
 themselves, and they should use C<stop_requested> when they need to react to
 the explicit stop marker.
+C<take_channel_files> transfers file-backed RESULT and LAST_RESULT handles to
+their WebSocket producer; C<release_channel_files> closes and removes them at
+producer teardown.
 
 =head1 WHAT USES IT
 

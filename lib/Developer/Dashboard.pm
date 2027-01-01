@@ -936,6 +936,75 @@ such as C<layered-tool>, single-level skill commands such as
 C<example-skill.somecmd>, and multi-level nested skill commands such as
 C<nest.level1.level2.here>.
 
+Command names are string identities, so C<0> is valid when a runnable command
+exists at that name. A skill command at C<cli/0> can be invoked as
+C<d2 example-skill.0>; a top-level custom command at C<cli/0> can be invoked as
+C<d2 0>. Hooks in C<cli/0.d> run before their matching command, including on
+the WebSocket command road. C<d2 which 0> and C<d2 which example-skill.0>
+report the resolved file and hook paths. Empty or missing command names remain
+invalid, and custom command lookup rejects path traversal outside its CLI root.
+
+WebSocket command hooks run in an owned worker process, so a slow hook chain
+does not block the serving loop. The service polls completion without waiting,
+starts the command only after hooks finish, and retains the service environment
+for the hook and command without putting that snapshot in the worker argument
+vector. Result-channel variables are reset for each command so stale inline
+values cannot override a fresh file-backed result. A pending subscription
+keeps its command identity while hooks run. When its last subscriber leaves
+and the idle period expires, the worker and its subprocesses are stopped and
+reaped before that identity can be reused. Failed hook results refuse the
+subscription explicitly. Same-command replacements are queued in arrival
+order, so only one replacement hook worker runs at a time; subscribers move
+from the existing command only after the replacement has started successfully.
+A repeat of a pending replacement joins it directly only when no later
+replacement is queued; otherwise the repeat stays at its arrival position. A
+terminating exact-identity run also queues behind the active replacement
+instead of starting a competing producer.
+A failed replacement leaves the last running command and its subscribers
+intact. If cancellation stops a producer that owns queued replacements, each
+connected queued client receives an explicit refusal before that producer is
+released, including when TERM collects the worker immediately. While cancelled
+hook descendants are still terminating, queued replay refuses a competing
+producer for the same named command. A listener may still join the already-running
+replacement during that teardown. Queue replay only
+starts for the same client record while it remains
+registered and is not draining. Only adjacent live requests for the same
+identity coalesce, so intervening replacements retain their position. Duplicate
+adjacent declarations share a producer while each keeps its own declaration
+acknowledgement. Replay reuses a live matching producer and moves a terminating
+producer out of the identity slot before starting its replacement. Producer
+cleanup removes an identity slot only while it still points to that producer.
+Unsubscribing a queued replacement removes only that queued request. A standing
+command subscription the client already holds remains attached and keeps its
+idle clock unchanged. The producer PID remains owned until non-blocking
+collection lands; a pending collection cannot release its identity.
+Worker requests preserve valid UTF-8 filesystem paths as JSON text; paths
+containing bytes that are not valid UTF-8 use a validated hexadecimal byte
+envelope, so the worker can reconstruct the exact filesystem bytes before hook
+lookup. The request is limited to 8 MiB and stored in a private temp file
+rather than passed as one process argument. It uses mode 0600 on POSIX; bounded
+worker reads and both cleanup paths remove it. Oversized requests are refused
+after removing their temporary output and result files. File-backed hook result
+channels retain the owned tempfile path separately from the child-readable
+descriptor path; clearing a channel drops registry ownership before close and
+unlink, tolerates a file already removed, and reports other cleanup errors
+without wedging later channel updates. A running command producer takes
+ownership of its file-backed RESULT and LAST_RESULT channels, keeping their
+descriptors and named files alive through another command's preflight. Producer
+teardown closes and removes those files. A channel release failure remains
+visible as an explicit warning and does not prevent queued input cleanup. The
+ended producer leaves its active identity slot and stays retained for a later
+cleanup retry through idle termination and replacement; shutdown reports a
+cleanup failure and keeps its producer ownership state. A result handle whose
+close fails is not closed a second time, while remaining tempfile cleanup can
+still be retried. Failure to allocate either command tempfile returns an
+explicit subscription refusal; if hook-result allocation fails after the
+output tempfile was created, that output tempfile is removed. A replacement
+marks a pending-hook producer cancelled. Its completed hook result is drained
+without starting the retired command, and the command identity stays reserved
+until worker descendants finish terminating. Invalid WebSocket text remains
+rejected by the frame decoder.
+
 If you add C<--edit>, C<d2 which> skips the
 inspection output and re-enters C<d2 open-file> with the resolved
 command file path so the normal editor-selection behaviour is reused.

@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+- Issue 766: WebSocket hook execution blocked the serving loop, and hook
+  results with repeated basenames could overwrite earlier layers. Hooks now
+  run in an owned worker process with nonblocking completion polling, WebSocket
+  output follows layer order, and duplicate result keys remain unique across
+  all layers. Idle cancellation stops and reaps the worker and its subprocesses
+  before releasing the command identity. Hook failures refuse subscriptions,
+  service environment is kept out of worker argv, stale result channels are
+  reset, and UTF-8 filesystem paths survive the worker request. Same-command
+  replacements are queued in arrival order, preserve the last running command
+  on failure, and transfer subscribers only after the new command starts
+  successfully. A repeat of a pending replacement remains behind intervening
+  queued replacements, including when its exact-identity run is terminating.
+  Connected requests left in a cancelled replacement
+  queue receive an explicit refusal before the producer is released, including
+  when TERM collects the worker immediately. Oversized worker request refusals
+  clean up their temporary output and result files. Queue replay
+  ignores disconnected or draining clients, coalesces adjacent duplicate
+  declarations without losing their acknowledgement IDs, reuses matching live
+  producers, and displaces terminating records before reuse. Producer cleanup
+  removes an identity slot only when that exact record still owns it.
+  Unsubscribing a queued replacement now removes only that request and
+  preserves the client's held standing subscription and its idle clock. A
+  pending non-blocking child collection retains its PID and producer identity
+  until collection lands. Valid UTF-8 filesystem paths cross the
+  hook worker request as text; non-UTF-8 filesystem bytes cross in a validated
+  hexadecimal envelope and are reconstructed exactly. Invalid WebSocket text
+  remains rejected by the frame decoder. The request is limited to 8 MiB, uses
+  a private temp file with mode 0600 on POSIX and bounded worker reads, and is
+  removed by worker-result and producer cleanup. File-backed hook result
+  channels retain their owned tempfile path separately from the child-readable
+  descriptor path, drop registry ownership before cleanup, tolerate a file
+  already removed, and report other cleanup errors without wedging later
+  channel updates. A running command producer now owns file-backed RESULT and
+  LAST_RESULT channels until teardown, so another command preflight cannot
+  unlink a result file the first command still needs. A channel release failure
+  during producer teardown stays visible as a warning and does not prevent
+  queued input cleanup. The ended producer leaves its active identity slot but
+  remains retained for a later cleanup retry before it is forgotten. Idle
+  termination and replacement now preserve that ownership until cleanup
+  succeeds, and shutdown reports false cleanup results instead of publishing a
+  clean stop. A failed result-handle close is reported once and is not retried
+  on the invalid handle while tempfile removal continues. Failure to allocate
+  either command tempfile now returns an explicit subscription refusal; a
+  hook-result allocation failure also removes the output tempfile already
+  created. A replaced hook-pending producer is marked cancelled, drains its
+  completed hook result without starting its retired command, and reserves its
+  command identity until worker descendants finish terminating. Queued replay
+  checks that reservation before starting another worker, while listeners may
+  still join the already-running replacement during old-worker teardown.
 - Issue 742: Broad print selectors for the product navigation and live-update
   notice could hide user-authored content from page body or direct CODE output
   when it reused the product class or notice ID. Product markup now carries

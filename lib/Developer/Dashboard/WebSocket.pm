@@ -18,6 +18,7 @@ use File::Temp qw(tempfile);
 use IO::Select;
 use IO::Socket::INET;
 use MIME::Base64 qw(encode_base64);
+use JSON::XS qw(encode_json decode_json);
 use Scalar::Util qw(refaddr);
 use Time::HiRes ();
 
@@ -74,6 +75,7 @@ use constant CERTIFICATE_DEATH => 'DD-WS-CERTIFICATE-DEATH: ';
 
 my $NEXT_SERVER_ID = 0;
 my $NEXT_PRODUCER_RUN_ID = 0;
+my $NEXT_HOOK_JOB_ID = 0;
 my $WEBSOCKET_PROCESS_NONCE = join '-', $$, sprintf( '%.9f', Time::HiRes::time() );
 
 # _monotonic_now()
@@ -880,7 +882,7 @@ sub _handle_send {
         _send_refusal( $state, $client, $form, "Send refused: '$form' takes no input" );
         return;
     }
-    if ( !$producer->{pid} || $producer->{terminating_at} ) {
+    if ( ( !$producer->{pid} && !$producer->{hook_pending} ) || $producer->{terminating_at} ) {
         _send_refusal( $state, $client, $form,
             "Send refused: the command for '$form' has ended" );
         return;
@@ -1101,15 +1103,20 @@ sub _cmd_identity {
 # Output: the standing producer record, or undef.
 sub _id_run_for {
     my ( $state, $parsed ) = @_;
+    my $pending_fallback;
     for my $candidate ( values %{ $state->{producers} } ) {
         next if $candidate->{kind} ne 'cmd' || $candidate->{internal_status};
         next if ( $candidate->{form} // '' ) ne 'colon';
         next if $candidate->{terminating_at};
         next if $candidate->{name} ne $parsed->{name};
         next if $candidate->{command} ne $parsed->{command};
+        if ( $candidate->{hook_pending} ) {
+            $pending_fallback ||= $candidate;
+            next;
+        }
         return $candidate;
     }
-    return undef;
+    return $pending_fallback;
 }
 
 # _replace_id_run($state, $old, $new)
@@ -1125,7 +1132,9 @@ sub _id_run_for {
 # record freeing as they fall due), never at the idle grace. The
 # new run is already
 # created and registered when this runs, so a creation failure
-# leaves the old run standing untouched.
+# leaves the old run standing untouched. Retiring a hook-pending old run marks
+# it cancelled so a completed hook result is drained without starting its
+# command, and its identity stays reserved until its termination targets end.
 # Input: serving state, the old and new producer records.
 # Output: nothing.
 sub _replace_id_run {
@@ -1141,12 +1150,11 @@ sub _replace_id_run {
     _warn_table_absent() if $absent;
     _termination_term_step( $table, $rows, $old );
     $old->{terminating_at} = time();
+    $old->{hook_cancelled} = 1 if $old->{hook_pending};
     if ( !$old->{pid} && !$old->{escape_warned}
         && !keys %{ $old->{termination_targets} || {} } )
     {
-        _close_producer_files($old);
-        delete $state->{producers}{ $old->{identity} };
-        $state->{dirty} = 1;
+        _finish_ended_producer( $state, $old );
     }
     return;
 }
@@ -1161,6 +1169,28 @@ sub _replace_id_run {
 sub _all_producers {
     my ($state) = @_;
     return ( values %{ $state->{producers} }, @{ $state->{dying} || [] } );
+}
+
+# _cancelled_named_command_run($state, $parsed)
+# Finds a cancelled colon-form command whose hook descendants are still
+# terminating for the parsed named command.
+# Input: serving state and parsed command subscription.
+# Output: the matching cancelled producer, or undef when no reservation applies.
+sub _cancelled_named_command_run {
+    my ( $state, $parsed ) = @_;
+    return undef if ref $parsed ne 'HASH'
+      || $parsed->{kind} ne 'cmd'
+      || ( $parsed->{form} // '' ) ne 'colon';
+    for my $candidate ( _all_producers($state) ) {
+        next if $candidate->{kind} ne 'cmd'
+          || !$candidate->{hook_cancelled}
+          || !$candidate->{terminating_at}
+          || ( $candidate->{form} // '' ) ne 'colon'
+          || $candidate->{name} ne $parsed->{name}
+          || $candidate->{command} ne $parsed->{command};
+        return $candidate;
+    }
+    return undef;
 }
 
 # _displace_terminating($state, $producer)
@@ -1185,6 +1215,24 @@ sub _displace_terminating {
       if !grep { $_ == $producer } @{ $state->{dying} || [] };
     $state->{dirty} = 1;
     return;
+}
+
+# _finish_ended_producer($state, $producer)
+# Releases an ended producer or retains it for a later result-file cleanup
+# retry while freeing its identity for a replacement producer.
+# Input: serving state and ended producer record.
+# Output: true when the producer was forgotten, false while cleanup is pending.
+sub _finish_ended_producer {
+    my ( $state, $producer ) = @_;
+    if ( !_close_producer_files($producer) ) {
+        _displace_terminating( $state, $producer );
+        $producer->{files_cleanup_pending} = 1;
+        $state->{dirty} = 1;
+        return 0;
+    }
+    _forget_producer( $state, $producer );
+    $state->{dirty} = 1;
+    return 1;
 }
 
 # _forget_producer($state, $producer)
@@ -1587,10 +1635,12 @@ sub _serve_loop {
         chomp $error;
         @failures = ("the producer teardown threw: $error");
     }
-    _report_stop_failure( $cfg, $_ ) for @failures;
     for my $producer ( _all_producers($state) ) {
-        _close_producer_files($producer);
+        if ( !_close_producer_files($producer) ) {
+            push @failures, 'producer result channel file cleanup remains pending';
+        }
     }
+    _report_stop_failure( $cfg, $_ ) for @failures;
     for my $client ( values %{ $state->{clients} } ) {
         _close_client_socket( $client->{sock} );
     }
@@ -1637,9 +1687,11 @@ sub _teardown_serving_state {
         @failures = ("the producer teardown threw: $error");
     }
     for my $producer ( _all_producers($state) ) {
-        my $closed = eval { _close_producer_files($producer); 1 };
-        if (!$closed) {
+        my $released;
+        my $closed = eval { $released = _close_producer_files($producer); 1 };
+        if ( !$closed || !$released ) {
             my $error = $@ || 'unknown producer file cleanup error';
+            $error = 'result channel file cleanup remains pending' if $closed && !$released;
             chomp $error;
             push @failures, "the producer files could not be closed: $error";
         }
@@ -3059,6 +3111,9 @@ sub _leave_subscriptions {
 # starts. A collector producer tails the collector's combined log; a
 # command producer runs the dotted command once through spawn() with
 # its output redirected to a file the producer tails the same way.
+# A cancelled hook producer holds its named identity until its worker and
+# descendant termination targets settle, so a new argument set cannot start a
+# competing hook worker in that window.
 # ---------------------------------------------------------------------
 
 # _route_subscription($cfg, $state, $client, $raw, $collectors, $sessions, $dispatcher)
@@ -3119,6 +3174,7 @@ sub _route_subscription {
     if ( defined $raw && $raw =~ /\Aunsubscribe (.+)\z/s ) {
         my $target   = $1;
         my $identity = $target;
+        my ($parsed) = _parse_subscription($target);
         if ( !$client->{subs}{$identity} ) {
             # The verb names the identity in the subscription
             # grammar the client used, but a command's held
@@ -3128,7 +3184,6 @@ sub _route_subscription {
             # connection holds it. Without this, leaving a command
             # subscription was refused by name and no idle clock
             # ever started for it while the connection stayed open.
-            my ($parsed) = _parse_subscription($target);
             $identity = $parsed->{identity} if $parsed;
             if ( !$client->{subs}{$identity}
                 && $parsed
@@ -3149,6 +3204,28 @@ sub _route_subscription {
                     last;
                 }
             }
+        }
+        if ( $parsed && $parsed->{kind} eq 'cmd' && ( $parsed->{form} // '' ) eq 'colon' ) {
+            my $withdrawn = 0;
+            for my $pending ( values %{ $state->{producers} || {} } ) {
+                next if ref $pending->{replacement_queue} ne 'ARRAY';
+                my @keep;
+                for my $request ( @{ $pending->{replacement_queue} } ) {
+                    if ( $request->{client} && $request->{client} == $client
+                        && $request->{parsed}
+                        && $request->{parsed}{identity} eq $parsed->{identity} )
+                    {
+                        $withdrawn = 1;
+                        next;
+                    }
+                    push @keep, $request;
+                }
+                $pending->{replacement_queue} = \@keep;
+            }
+            # A queued replacement is a separate request from any run
+            # the client already holds. Withdrawing that queue entry must
+            # not detach the standing subscription as a side effect.
+            return if $withdrawn;
         }
         if ( $client->{subs}{$identity} ) {
             my $producer = $state->{producers}{$identity};
@@ -3277,6 +3354,49 @@ sub _route_subscription {
         $identity = $standing->{identity};
     }
     my $producer = $state->{producers}{$identity};
+    if ( $producer
+        && $producer->{kind} eq 'cmd'
+        && $producer->{hook_pending}
+        && $producer->{replacement_for}
+        && ref $producer->{replacement_queue} eq 'ARRAY'
+        && @{ $producer->{replacement_queue} }
+        && ( $parsed->{form} // '' ) eq 'colon' )
+    {
+        push @{ $producer->{replacement_queue} },
+          { parsed => { %{$parsed} }, raw => $raw, client => $client,
+            ( defined $declaration_id ? ( declaration_id => $declaration_id ) : () ) };
+        return;
+    }
+    if ( $parsed->{kind} eq 'cmd'
+        && ( $parsed->{form} // '' ) eq 'colon' )
+    {
+        my ($pending_replacement) = grep {
+            $_->{kind} eq 'cmd'
+              && ( !defined($producer) || $_ != $producer )
+              && $_->{hook_pending}
+              && $_->{replacement_for}
+              && !$_->{terminating_at}
+              && ( $_->{form} // '' ) eq 'colon'
+              && $_->{name} eq $parsed->{name}
+              && $_->{command} eq $parsed->{command}
+        } values %{ $state->{producers} };
+        if ($pending_replacement) {
+            push @{ $pending_replacement->{replacement_queue} },
+              { parsed => { %{$parsed} }, raw => $raw, client => $client,
+                ( defined $declaration_id ? ( declaration_id => $declaration_id ) : () ) };
+            return;
+        }
+    }
+    if ( $producer && $producer->{kind} eq 'cmd'
+        && ( ( $producer->{hook_pending}
+                && ( $producer->{hook_cancelled} || $producer->{terminating_at} ) )
+            || ( $producer->{hook_cancelled} && $producer->{terminating_at} ) ) )
+    {
+        _queue_subscription_refusal( $client, $raw,
+            "Subscription refused: command '$producer->{command}' hooks are stopping" );
+        _flush_client( $state, $client );
+        return;
+    }
     if ( $producer && $producer->{terminating_at} ) {
         # Issue 342: a subscribe landing in the record's
         # terminating window does not join the dying run. The
@@ -3286,6 +3406,15 @@ sub _route_subscription {
         # under the identity for this client.
         _displace_terminating( $state, $producer );
         $producer = undef;
+    }
+    if ( !$producer && $parsed->{kind} eq 'cmd' && ( $parsed->{form} // '' ) eq 'colon' ) {
+        my $cancelled_run = _cancelled_named_command_run( $state, $parsed );
+        if ($cancelled_run) {
+            _queue_subscription_refusal( $client, $raw,
+                "Subscription refused: command '$cancelled_run->{command}' hooks are stopping" );
+            _flush_client( $state, $client );
+            return;
+        }
     }
     my $replaced;
     if ( !$producer
@@ -3341,7 +3470,12 @@ sub _route_subscription {
         $state->{producers}{$identity} = $producer;
         $state->{dirty} = 1;
         if ($replaced) {
-            _replace_id_run( $state, $replaced, $producer );
+            if ( $producer->{hook_pending} ) {
+                $producer->{replacement_for} = $replaced;
+            }
+            else {
+                _replace_id_run( $state, $replaced, $producer );
+            }
             $replaced = undef;
         }
         # Publish the new producer at once, not only at the end of
@@ -3355,7 +3489,9 @@ sub _route_subscription {
     my $fd = $client->{fd};
     $producer->{subscribers}{$fd} = $client;
     $producer->{last_empty_at} = undef;
+    delete $producer->{hook_cancelled};
     $client->{subs}{$identity} = 1;
+    $producer->{pending_attempts}{$fd} = $raw if $producer->{hook_pending};
     delete $client->{ended_subs}{$identity};
     if ( defined $declaration_id && $parsed->{kind} eq 'cmd' ) {
         _queue_envelope( $client, $parsed->{identity}, '',
@@ -3967,14 +4103,15 @@ sub _new_collector_producer {
 # the companion's bootstrap environment is deliberately scrubbed
 # and cannot supply unchanged parent values. No environment value is placed in
 # the subscription identity or the status stream.
-# Input: configuration, the dispatcher, the skill name, and the
-# dispatcher's command spec for the command.
+# Input: configuration, the dispatcher, skill name, command spec, and optional
+# hook-result state to expose through RESULT channels, plus an optional command
+# producer that takes ownership of any file-backed result channels.
 # Output: overlay hash reference, or undef when the environment
 # could not be loaded (the caller then does not spawn at all; the
 # underlying error is deliberately not propagated, because it can
 # carry values from the failing environment file).
 sub _command_env_overlay {
-    my ( $cfg, $dispatcher, $skill, $spec ) = @_;
+    my ( $cfg, $dispatcher, $skill, $spec, $hook_result, $producer ) = @_;
     my @env_layers = @{ $spec->{env_skill_layers} || $spec->{skill_layers} || [] };
     my $overlay = eval {
         my %base = $dispatcher->skill_env(
@@ -3982,6 +4119,7 @@ sub _command_env_overlay {
             skill_path   => $spec->{skill_path},
             skill_layers => \@env_layers,
             command      => $spec->{command_name},
+            result_state => ref($hook_result) eq 'HASH' ? $hook_result->{result_state} : undef,
         );
         my %server_environment = ref $cfg->{command_environment} eq 'HASH'
           ? %{ $cfg->{command_environment} }
@@ -3992,6 +4130,16 @@ sub _command_env_overlay {
             local $ENV{DEVELOPER_DASHBOARD_ENV_AUDIT};
             local %Developer::Dashboard::EnvAudit::AUDIT;
             local @INC = @INC;
+            Developer::Dashboard::Runtime::Result::set_current(
+                ref($hook_result) eq 'HASH' && ref($hook_result->{result_state}) eq 'HASH'
+                  ? $hook_result->{result_state} : {}
+            );
+            if ( ref($hook_result) eq 'HASH' && ref($hook_result->{last_result}) eq 'HASH' ) {
+                Developer::Dashboard::Runtime::Result::set_last_result( $hook_result->{last_result} );
+            }
+            else {
+                Developer::Dashboard::Runtime::Result::clear_last_result();
+            }
             Developer::Dashboard::EnvLoader->load_skill_runtime_layers(
                 paths        => $cfg->{paths},
                 skill_layers => \@env_layers,
@@ -4008,6 +4156,16 @@ sub _command_env_overlay {
             next if $key eq 'DEVELOPER_DASHBOARD_ENV_AUDIT';
             next if !defined $merged{$key};
             $out{$key} = $merged{$key};
+        }
+        # A service environment may contain channels left by a prior
+        # command. Send an explicit value for every result channel so a
+        # child cannot prefer stale inline data over a new file-backed result.
+        for my $key (qw(RESULT RESULT_FILE LAST_RESULT LAST_RESULT_FILE)) {
+            $out{$key} = defined $merged{$key} ? $merged{$key} : '';
+        }
+        if ( ref($producer) eq 'HASH' ) {
+            my $owned_files = Developer::Dashboard::Runtime::Result::take_channel_files();
+            push @{ $producer->{result_channel_files} ||= [] }, @{$owned_files};
         }
         \%out;
     };
@@ -4035,19 +4193,21 @@ sub _capture_root_token {
 }
 
 # _new_command_producer($cfg, $parsed, $dispatcher)
-# Resolves the dotted command through the skill dispatcher and
-# starts it once through spawn(), its merged output redirected to a
-# fresh file the producer tails. The command is spawned with the
-# merged skill environment overlay the normal dispatcher would
-# give it (see _command_env_overlay), scoped to the child through
-# spawn's env option; when that environment cannot be loaded the
-# command is not spawned at all and the subscription is refused
-# with a terminal line naming the failure in general words.
+# Resolves the dotted command, preflights its environment, and starts an
+# owned hook worker with a bounded JSON request in a private file. Valid UTF-8
+# paths stay text; other filesystem bytes use a validated hexadecimal envelope.
+# The worker runs the hook chain before the command; command output is
+# redirected to a fresh file the producer tails. Service environment values
+# are passed through spawn's env option, never in argv. When preflight or worker
+# setup fails, the producer is not started and the subscription receives a
+# terminal refusal.
 # Input: configuration, the parsed subscription, and the dispatcher.
 # Output: (producer record, undef) or (undef, refusal string).
 sub _new_command_producer {
     my ( $cfg, $parsed, $dispatcher ) = @_;
     my ( $skill, $command ) = split /\./, $parsed->{command}, 2;
+    my $worker_skill = $skill;
+    my $worker_command = $command;
     # Issue 549: the dispatcher joins these names to roots
     # read from the process as bytes - a UTF-8 home above
     # all - and a decoded name joined to a byte root makes
@@ -4058,13 +4218,14 @@ sub _new_command_producer {
     # keep the decoded command.
     $skill   = _disk_name($skill)   if defined $skill;
     $command = _disk_name($command) if defined $command;
-    my $spec = $command ? $dispatcher->command_spec( $skill, $command ) : undef;
+    my $spec = defined $command && $command ne ''
+      ? $dispatcher->command_spec( $skill, $command ) : undef;
     my $path = $spec ? $spec->{cmd_path} : undef;
     return ( undef, "Subscription refused: unknown command '$parsed->{command}'" )
       if !$path;
-    my $env_overlay = _command_env_overlay( $cfg, $dispatcher, $skill, $spec );
+    my $preflight_env_overlay = _command_env_overlay( $cfg, $dispatcher, $skill, $spec );
     return ( undef, "Subscription refused: the skill environment could not be loaded for command '$parsed->{command}'" )
-      if !$env_overlay;
+      if !$preflight_env_overlay;
     # Issue 549: the frame was decoded once, and decoding
     # must not re-tokenise it. Only the ASCII separators the
     # byte road always split on may split, so a nonbreaking
@@ -4077,9 +4238,248 @@ sub _new_command_producer {
     # tokens above are matched the same way for the same
     # reason.
     my @args = defined $parsed->{args} ? $parsed->{args} =~ /([^ \t\n\f\r\x0B]+)/g : ();
-    my $tmp  = File::Temp->new( UNLINK => 0, SUFFIX => '.wslog' );
+    my $tmp = eval { File::Temp->new( UNLINK => 0, SUFFIX => '.wslog' ) };
+    if ( !$tmp ) {
+        my $allocation_error = $@ || 'unknown tempfile allocation failure';
+        warn "Unable to prepare command output tempfile for '$parsed->{command}': $allocation_error";
+        return ( undef, "Subscription refused: command '$parsed->{command}' output could not be prepared" );
+    }
     my $file = $tmp->filename;
-    close $tmp;
+    close $tmp or do { unlink $file; return ( undef, "Subscription refused: command '$parsed->{command}' output could not be prepared" ); };
+    my $hook_result_tmp = eval { File::Temp->new( UNLINK => 0, SUFFIX => '.hook.json' ) };
+    if ( !$hook_result_tmp ) {
+        my $allocation_error = $@ || 'unknown tempfile allocation failure';
+        if ( !unlink($file) && -e $file ) {
+            warn "Unable to remove command output tempfile after hook-result allocation failed: $!\n";
+        }
+        warn "Unable to prepare hook-result tempfile for '$parsed->{command}': $allocation_error";
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook result could not be prepared" );
+    }
+    my $hook_result_file = $hook_result_tmp->filename;
+    close $hook_result_tmp or do {
+        unlink $file;
+        unlink $hook_result_file;
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook result could not be prepared" );
+    };
+    my $producer = {
+        kind          => 'cmd',
+        form          => $parsed->{form},
+        name          => $parsed->{name},
+        command       => $parsed->{command},
+        args          => $parsed->{args},
+        identity      => $parsed->{identity},
+        hook_pending  => 1,
+        hook_dispatcher => $dispatcher,
+        hook_skill    => $skill,
+        hook_spec     => $spec,
+        hook_preflight_env => $preflight_env_overlay,
+        hook_path     => $path,
+        hook_args     => \@args,
+        pending_attempts => {},
+        hook_command_environment => ref( $cfg->{command_environment} ) eq 'HASH'
+          ? { %{ $cfg->{command_environment} } } : { %ENV },
+        subscribers   => {},
+        last_empty_at => undef,
+        terminating_at => undef,
+        killed        => 0,
+        file          => $file,
+        hook_result_file => $hook_result_file,
+        offset        => 0,
+        partial       => '',
+        in_queue      => '',
+    };
+    my $command_environment = ref( $cfg->{command_environment} ) eq 'HASH'
+      ? { %{ $cfg->{command_environment} } } : {};
+    my $paths = $dispatcher->{manager}{paths};
+    my $payload = eval {
+        my $json_path_text = sub {
+            my ($value) = @_;
+            return $value if !defined $value || ref $value || utf8::is_utf8($value);
+            my $bytes = $value;
+            my $text = eval { Encode::decode( 'UTF-8', $bytes, Encode::FB_CROAK() ) };
+            return $text if !$@;
+            return { __dd_path_bytes_hex => unpack( 'H*', $value ) };
+        };
+        my $named_paths = $paths->named_paths;
+        encode_json( {
+            paths => {
+                home => $json_path_text->( $paths->home ),
+                app_name => $paths->app_name,
+                cwd => $json_path_text->( $paths->cwd ),
+                workspace_roots => [ map { $json_path_text->($_) } $paths->workspace_roots ],
+                project_roots => [ map { $json_path_text->($_) } $paths->project_roots ],
+                named_paths => {
+                    map { $_ => $json_path_text->( $named_paths->{$_} ) } keys %{$named_paths}
+                },
+            },
+            skill => $worker_skill, command => $worker_command, args => \@args,
+        } );
+    };
+    if ( !defined $payload || $@ ) {
+        my $payload_error = $@ || 'JSON encoder returned no payload';
+        _close_producer_files($producer);
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook request could not be encoded: $payload_error" );
+    }
+    if ( length($payload) > 8 * 1024 * 1024 ) {
+        _close_producer_files($producer);
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook request exceeds the size limit" );
+    }
+    my $hook_request_tmp = eval { File::Temp->new( UNLINK => 0, SUFFIX => '.hook.request.json' ) };
+    if ( !$hook_request_tmp ) {
+        _close_producer_files($producer);
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook request could not be prepared" );
+    }
+    my $hook_request_file = $hook_request_tmp->filename;
+    $producer->{hook_request_file} = $hook_request_file;
+    if ( !chmod 0600, $hook_request_file ) {
+        _close_producer_files($producer);
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook request permissions could not be set" );
+    }
+    my $request_write_ok = binmode($hook_request_tmp) && print {$hook_request_tmp} $payload;
+    my $request_close_ok = close $hook_request_tmp;
+    if ( !$request_write_ok || !$request_close_ok ) {
+        _close_producer_files($producer);
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook request could not be recorded" );
+    }
+    my $lib_root = dirname( dirname( dirname( $INC{'Developer/Dashboard/WebSocket.pm'} || '' ) ) );
+    if ( !length $lib_root || !-d $lib_root ) {
+        _close_producer_files($producer);
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook runtime could not be located" );
+    }
+    my $hook_runner = <<'HOOK_RUNNER';
+use strict;
+use warnings;
+use Encode qw(encode_utf8);
+use JSON::XS qw(encode_json decode_json);
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SkillDispatcher;
+my ( $request_path, $result_path ) = @ARGV;
+my $response;
+my $ok = eval {
+    my $request_size = -s $request_path;
+    die "hook request is missing or exceeds the size limit\n"
+      if !defined $request_size || $request_size > 8 * 1024 * 1024;
+    open my $request_fh, '<', $request_path or die "Unable to open hook request: $!\n";
+    binmode $request_fh;
+    my $request = '';
+    while ( length($request) <= 8 * 1024 * 1024 ) {
+        my $chunk;
+        my $remaining = 8 * 1024 * 1024 + 1 - length($request);
+        my $read_size = $remaining < 65_536 ? $remaining : 65_536;
+        my $read_count = read( $request_fh, $chunk, $read_size );
+        die "Unable to read hook request: $!\n" if !defined $read_count;
+        last if !$read_count;
+        $request .= $chunk;
+    }
+    close $request_fh or die "Unable to close hook request: $!\n";
+    die "hook request is malformed or exceeds the size limit\n"
+      if length($request) > 8 * 1024 * 1024 || length($request) != $request_size;
+    my $payload = decode_json($request);
+    my $path_spec = $payload->{paths};
+    my $path_bytes = sub {
+        my ($value) = @_;
+        return undef if !defined $value;
+        if ( ref $value eq 'HASH' ) {
+            die "invalid encoded filesystem path payload\n"
+              if keys(%{$value}) != 1
+                || !defined $value->{__dd_path_bytes_hex}
+                || ref $value->{__dd_path_bytes_hex}
+                || $value->{__dd_path_bytes_hex} !~ /\A(?:[0-9a-f]{2})*\z/;
+            return pack( 'H*', $value->{__dd_path_bytes_hex} );
+        }
+        die "invalid filesystem path payload type\n" if ref $value;
+        return encode_utf8($value);
+    };
+    for my $key (qw(home cwd)) {
+        $path_spec->{$key} = $path_bytes->( $path_spec->{$key} );
+    }
+    for my $key (qw(workspace_roots project_roots)) {
+        die "invalid filesystem path array payload\n"
+          if ref( $path_spec->{$key} ) ne 'ARRAY';
+        $path_spec->{$key} = [ map { $path_bytes->($_) } @{ $path_spec->{$key} } ];
+    }
+    if ( ref $path_spec->{named_paths} eq 'HASH' ) {
+        $path_spec->{named_paths} = {
+            map { $_ => $path_bytes->( $path_spec->{named_paths}{$_} ) }
+              keys %{ $path_spec->{named_paths} }
+        };
+    }
+    my $paths = Developer::Dashboard::PathRegistry->new(%{$path_spec});
+    my $dispatcher = Developer::Dashboard::SkillDispatcher->new( paths => $paths );
+    my $hook_result = $dispatcher->execute_hooks(
+        encode_utf8( $payload->{skill} ), encode_utf8( $payload->{command} ),
+        @{ $payload->{args} || [] } );
+    $response = { ok => 1, hook_result => $hook_result };
+    1;
+};
+$response = { ok => 0, failure => "hook execution failed: $@" } if !$ok;
+my $encoded = encode_json($response);
+die "hook result exceeds the 8 MiB limit\n" if length($encoded) > 8 * 1024 * 1024;
+open my $fh, '>', $result_path or die "Unable to write hook result: $!\n";
+binmode $fh;
+print {$fh} $encoded or die "Unable to write hook result: $!\n";
+close $fh or die "Unable to close hook result: $!\n";
+HOOK_RUNNER
+    my %hook_spawn_options = (
+        stdout => File::Spec->devnull(),
+        stderr => _spawn_bytes($file),
+        process_group => 1,
+        env => { map { _spawn_bytes($_) => _spawn_bytes( $command_environment->{$_} ) }
+            keys %{$command_environment} },
+    );
+    $hook_spawn_options{job_object} = 1 if $cfg->{windows};
+    my @hook_include_args = map { ( '-I', _spawn_bytes($_) ) }
+      grep { defined $_ && !ref $_ && -d $_ } @INC;
+    my $hook_pid = eval {
+        spawn( [ _spawn_bytes($^X), @hook_include_args, '-I', _spawn_bytes($lib_root), '-e', $hook_runner,
+                _spawn_bytes($hook_request_file), _spawn_bytes($hook_result_file) ],
+            \%hook_spawn_options );
+    };
+    if ( !$hook_pid ) {
+        my $hook_error = $@ || 'unknown hook worker start failure';
+        _close_producer_files($producer);
+        warn "Unable to start hook worker for '$parsed->{command}': $hook_error";
+        return ( undef, "Subscription refused: command '$parsed->{command}' hooks could not be started" );
+    }
+    $producer->{pid} = $hook_pid;
+    $producer->{root_token} = _capture_root_token($hook_pid);
+    $producer->{census} = {};
+    return ( $producer, undef );
+}
+
+# _execute_command_hooks($command_environment, $dispatcher, $skill, $command, $args)
+# Runs a command's hooks against the original service command environment,
+# allowing the dispatcher to apply skill runtime layers over that snapshot.
+# Input: command environment hash reference, skill dispatcher, skill name,
+# command name, and an array reference of command arguments.
+# Output: the hook result hash returned by execute_hooks.
+sub _execute_command_hooks {
+    my ( $command_environment, $dispatcher, $skill, $command, $args ) = @_;
+    local %ENV = %{ $command_environment || {} };
+    return $dispatcher->execute_hooks( $skill, $command, @{$args} );
+}
+
+# _start_command_after_hooks($cfg, $producer, $hook_result)
+# Applies the completed hook state, records ordered hook output, and starts the
+# command only after the serving loop has received the worker result.
+# Input: serving configuration, pending command producer, and hook result.
+# Output: true on spawn, false plus a safe refusal string on failure.
+sub _start_command_after_hooks {
+    my ( $cfg, $producer, $hook_result, $worker_env_overlay ) = @_;
+    my $env_overlay = ref $worker_env_overlay eq 'HASH' ? $worker_env_overlay
+      : ref( $hook_result->{hooks} ) eq 'HASH' && keys %{ $hook_result->{hooks} }
+      ? _command_env_overlay(
+        $cfg, $producer->{hook_dispatcher}, $producer->{hook_skill}, $producer->{hook_spec}, $hook_result,
+        $producer )
+      : $producer->{hook_preflight_env};
+    return ( 0, "Subscription refused: the skill environment could not be loaded for command '$producer->{command}'" )
+      if !$env_overlay;
+    if ( !_write_command_hook_output( $producer->{file}, $hook_result ) ) {
+        return ( 0, "Subscription refused: command '$producer->{command}' hook output could not be recorded" );
+    }
+    my $path = $producer->{hook_path};
+    my @args = @{ $producer->{hook_args} || [] };
+    my $queued_input = $producer->{in_queue} // '';
     # The spawned pid must BE the command's pid - the pid the stream
     # names and the idle rule terminates - so the command runs inside
     # one wrapper process, never behind a second exec'd parent. The
@@ -4118,7 +4518,7 @@ sub _new_command_producer {
     # writes through it under the same contract.
     my ( $fifo, $keeper );
     if ( !$cfg->{windows} ) {
-        my $candidate = "$file.fifo";
+        my $candidate = "$producer->{file}.fifo";
         if ( POSIX::mkfifo( $candidate, 0600 )
             && sysopen( $keeper, $candidate, O_RDWR ) )
         {
@@ -4135,7 +4535,7 @@ sub _new_command_producer {
     # skill path or environment value is encoded once and a
     # byte string from disk or the process is left as it stands.
     my %spawn_options = (
-        stdout        => _spawn_bytes($file),
+        stdout        => _spawn_bytes( $producer->{file} ),
         stderr        => File::Spec->devnull(),
         process_group => 1,
         env           => {
@@ -4160,39 +4560,48 @@ sub _new_command_producer {
     if ( !$pid ) {
         close $keeper if $keeper;
         unlink $fifo  if $fifo;
-        return ( undef, "Subscription refused: command '$parsed->{command}' could not be started" );
+        return ( 0, "Subscription refused: command '$producer->{command}' could not be started" );
     }
-    return (
-        {
-            kind          => 'cmd',
-            form          => $parsed->{form},
-            name          => $parsed->{name},
-            command       => $parsed->{command},
-            args          => $parsed->{args},
-            identity      => $parsed->{identity},
-            pid           => $pid,
-            root_token    => _capture_root_token($pid),
-            census        => {},
-            file          => $file,
-            offset        => 0,
-            partial       => '',
-            subscribers   => {},
-            last_empty_at => undef,
-            terminating_at => undef,
-            killed        => 0,
-            exit_seen_at  => undef,
-            output_moved_at => undef,
-            escape_warned => 0,
-            read_failed   => 0,
-            content_observed => 0,
-            in_fifo       => $fifo,
-            in_keeper     => $keeper,
-            in_pipe_pid   => $cfg->{windows} ? $pid : undef,
-            in_fh         => undef,
-            in_queue      => '',
-        },
-        undef
-    );
+    @{$producer}{qw(pid root_token census terminating_at killed
+      exit_seen_at output_moved_at escape_warned read_failed content_observed
+      in_fifo in_keeper in_pipe_pid in_fh in_queue)} =
+      ( $pid, _capture_root_token($pid), {}, undef, 0,
+        undef, undef, 0, 0, 0, $fifo, $keeper,
+        $cfg->{windows} ? $pid : undef, undef, $queued_input );
+    delete $producer->{exit_status};
+    delete @{$producer}{qw(hook_pending hook_slot hook_dispatcher hook_skill
+      hook_spec hook_preflight_env hook_path hook_args pending_attempts)};
+    return ( 1, undef );
+}
+
+# _write_command_hook_output($file, $hook_result)
+# Appends the captured skill-hook stdout and stderr to the WebSocket producer
+# log before the command starts.
+# Input: producer log file path and the dispatcher's hook-result hash.
+# Output: true when all hook output was written and the file closed cleanly,
+# false when the caller must refuse the subscription and remove the log.
+sub _write_command_hook_output {
+    my ( $file, $hook_result ) = @_;
+    return 1 if ref($hook_result) ne 'HASH' || ref($hook_result->{hooks}) ne 'HASH';
+    open my $hook_log, '>>:raw', $file or return 0;
+    my $write_ok = 1;
+    my @entries = ref( $hook_result->{hook_order} ) eq 'ARRAY'
+      ? @{ $hook_result->{hook_order} }
+      : sort keys %{ $hook_result->{hooks} };
+    for my $entry (@entries) {
+        my $result = $hook_result->{hooks}{$entry};
+        next if ref($result) ne 'HASH';
+        if ( defined $result->{stdout} && $result->{stdout} ne '' ) {
+            $write_ok = 0 if !print {$hook_log} $result->{stdout};
+            last if !$write_ok;
+        }
+        if ( defined $result->{stderr} && $result->{stderr} ne '' ) {
+            $write_ok = 0 if !print {$hook_log} $result->{stderr};
+            last if !$write_ok;
+        }
+    }
+    my $close_ok = close $hook_log;
+    return $write_ok && $close_ok ? 1 : 0;
 }
 
 # _is_perl_script($path)
@@ -4742,10 +5151,10 @@ sub _tick_collector {
 # true through its no-longer-ours fallback - and 0 when the
 # collection is still pending, the exit confirmed but the
 # child not yet in a state the non-blocking calls can close
-# out. The distinction is the callers': the tick completes
-# its finalise on any answer, while the idle reaper frees
-# its record on a landed or a moot collection and stands
-# only on a pending one.
+# out. The distinction is the callers': the worker tick and
+# termination steps retain ownership on a pending result, while
+# the idle reaper frees its record only on a landed or moot
+# collection and stands on a pending one for another sweep.
 sub _collect_ended_producer {
     my ($producer) = @_;
     my $pid = $producer->{pid} or return 0;
@@ -4841,11 +5250,99 @@ sub _capture_command_status {
 # window. A producer whose output stays quiet completes after a
 # short confirmation window: drained once more, its subscribers
 # told the stream ended and detached, and the identity freed.
+# Failed producer-file cleanup is retried on a later tick after the ended
+# record leaves the active identity slot.
 # Input: configuration, serving state, producer record.
 # Output: nothing.
 my $EXIT_CONFIRM_SECONDS = 2;
 sub _tick_command {
     my ( $cfg, $state, $producer ) = @_;
+    if ( $producer->{files_cleanup_pending} ) {
+        if ( _close_producer_files($producer) ) {
+            delete $producer->{files_cleanup_pending};
+            _forget_producer( $state, $producer );
+            $state->{dirty} = 1;
+        }
+        return;
+    }
+    return if $producer->{hook_cancelled} && $producer->{terminating_at}
+      && !$producer->{hook_pending};
+    if ( $producer->{hook_pending} ) {
+        my $outcome;
+        if ( $producer->{hook_result_file} ) {
+            return if $producer->{pid} && !process_exited( $producer->{pid} );
+            if ( $producer->{pid} ) {
+                $producer->{hook_worker_status} = _capture_command_status($producer);
+                if ( !is_windows()
+                    && ( defined $producer->{hook_worker_status}{exit_code}
+                        || defined $producer->{hook_worker_status}{signal} ) )
+                {
+                    $producer->{pid} = undef;
+                }
+                else {
+                    return if _collect_ended_producer($producer) == 0;
+                }
+            }
+            $outcome = _read_command_hook_result($producer);
+        }
+        else {
+            if ( !defined $producer->{hook_slot} ) {
+                _refuse_pending_command( $cfg, $state, $producer,
+                    "Subscription refused: command '$producer->{command}' hook worker state is missing" );
+                return;
+            }
+            my $which = choose(
+                { receive => $producer->{hook_slot}, into => \$outcome },
+                { default => 1 },
+            );
+            return if $which < 0;
+        }
+        if ( $producer->{hook_cancelled} ) {
+            delete $producer->{hook_pending};
+            _close_producer_files($producer);
+            $state->{dirty} = 1;
+            return;
+        }
+        if ( ref $outcome ne 'HASH' || !$outcome->{ok}
+            || ref $outcome->{hook_result} ne 'HASH' )
+        {
+            my $failure = ref $outcome eq 'HASH' && defined $outcome->{failure}
+              ? $outcome->{failure} : 'hook worker returned no usable result';
+            my $worker_status = $producer->{hook_worker_status};
+            if ( ref $worker_status eq 'HASH' && defined $worker_status->{exit_code} ) {
+                $failure .= " (worker exit code $worker_status->{exit_code})";
+            }
+            elsif ( ref $worker_status eq 'HASH' && defined $worker_status->{signal} ) {
+                $failure .= " (worker terminated by signal $worker_status->{signal})";
+            }
+            warn "websocket command hook worker failed for '$producer->{command}': $failure";
+            delete $producer->{hook_pending};
+            _refuse_pending_command( $cfg, $state, $producer,
+                "Subscription refused: command '$producer->{command}' hooks could not be completed" );
+            return;
+        }
+        my $replacement_for = $producer->{replacement_for};
+        my $replacement_dispatcher = $producer->{hook_dispatcher};
+        my %hook_cfg = ref $cfg eq 'HASH' ? %{$cfg} : ();
+        $hook_cfg{paths} = $producer->{hook_dispatcher}{manager}{paths}
+          if !ref $hook_cfg{paths};
+        $hook_cfg{command_environment} = $producer->{hook_command_environment};
+        my ( $started, $error ) = _start_command_after_hooks(
+            \%hook_cfg, $producer, $outcome->{hook_result}, undef );
+        if ( !$started ) {
+            warn "websocket command after-hook start failed for '$producer->{command}': $error";
+            delete $producer->{hook_pending};
+            _refuse_pending_command( $cfg, $state, $producer, $error );
+            return;
+        }
+        if ($replacement_for) {
+            _replace_id_run( $state, $replacement_for, $producer );
+            delete $producer->{replacement_for};
+        }
+        delete $producer->{pending_attempts};
+        _start_queued_id_replacement( $cfg, $state, $producer, $producer, $replacement_dispatcher )
+          if @{ $producer->{replacement_queue} || [] };
+    }
     if ( $producer->{internal_status} ) {
         _tick_status( $cfg, $state, $producer );
         return;
@@ -4928,9 +5425,243 @@ sub _tick_command {
     _collect_ended_producer($producer);
     $producer->{pid} = undef;
     _detach_all( $state, $producer );
-    _close_producer_files($producer);
+    if ( !_close_producer_files($producer) ) {
+        _displace_terminating( $state, $producer );
+        $producer->{files_cleanup_pending} = 1;
+        return;
+    }
     _forget_producer( $state, $producer );
     $state->{dirty} = 1;
+    return;
+}
+
+# _read_command_hook_result($producer)
+# Reads and removes a completed hook worker's private JSON result file. The
+# file is bounded before decoding, and malformed, missing, or oversized data
+# becomes an explicit failed hook outcome for the subscription path.
+# Input: pending command producer with a hook_result_file path.
+# Output: decoded result hash or a failed result hash.
+sub _read_command_hook_result {
+    my ($producer) = @_;
+    if ( $producer->{hook_request_file} ) {
+        my $request_path = $producer->{hook_request_file};
+        if ( !unlink($request_path) && -e $request_path ) {
+            return { ok => 0, failure => 'hook request file could not be removed' };
+        }
+        $producer->{hook_request_file} = undef;
+    }
+    my $path = $producer->{hook_result_file};
+    return { ok => 0, failure => 'hook result file is missing' } if !defined $path || !-f $path;
+    my $size = -s $path;
+    if ( !defined $size || $size > 8 * 1024 * 1024 ) {
+        unlink $path;
+        $producer->{hook_result_file} = undef;
+        return { ok => 0, failure => 'hook result file exceeds the size limit' };
+    }
+    my $text;
+    my $fh;
+    if ( !open $fh, '<', $path ) {
+        unlink $path;
+        $producer->{hook_result_file} = undef;
+        return { ok => 0, failure => 'hook result file could not be opened' };
+    }
+    binmode $fh;
+    {
+        local $/;
+        $text = <$fh>;
+    }
+    my $closed = close $fh;
+    unlink $path;
+    $producer->{hook_result_file} = undef;
+    return { ok => 0, failure => 'hook result file could not be read' }
+      if !defined $text || !$closed;
+    my $outcome = eval { decode_json($text) };
+    my $decode_error = $@;
+    return { ok => 0, failure => 'hook result file is malformed: ' . ( $decode_error || 'top-level JSON value is not an object' ) }
+      if $decode_error || ref $outcome ne 'HASH';
+    return $outcome;
+}
+
+# _start_queued_id_replacement($cfg, $state, $completed, $replacement_for, $dispatcher)
+# Starts the next queued replacement only after the current hook worker has
+# succeeded or failed. It coalesces adjacent identical live requests, reuses a
+# matching producer, preserves each declaration acknowledgement, and skips
+# disconnected or draining clients. Intervening replacements retain their
+# position. A terminating producer is moved out of the identity slot before a
+# replacement starts. Failed starts are refused individually and the queue
+# continues against the same last successfully running producer.
+# Input: serving configuration and state, completed pending producer, and the
+# producer that must remain standing until the queued replacement starts.
+# Output: the newly pending producer, or undef when no queued request starts.
+sub _start_queued_id_replacement {
+    my ( $cfg, $state, $completed, $replacement_for, $dispatcher ) = @_;
+    my @queued = @{ delete $completed->{replacement_queue} || [] };
+    while (@queued) {
+        my $request = shift @queued;
+        my $client = $request->{client};
+        next if !_queued_client_is_live( $state, $client );
+        my $identity = $request->{parsed}{identity};
+        my @same_identity = ($request);
+        my @remaining;
+        my $coalescing = 1;
+        for my $queued_request (@queued) {
+            next if !_queued_client_is_live( $state, $queued_request->{client} );
+            if ( $coalescing && $queued_request->{parsed}
+                && $queued_request->{parsed}{identity} eq $identity ) {
+                push @same_identity, $queued_request;
+                next;
+            }
+            $coalescing = 0;
+            push @remaining, $queued_request;
+        }
+        my $existing = $state->{producers}{$identity};
+        if ($existing) {
+            if ( !$existing->{terminating_at} && !$existing->{hook_cancelled} ) {
+                for my $accepted (@same_identity) {
+                    my $accepted_client = $accepted->{client};
+                    my $fd = $accepted_client->{fd};
+                    $existing->{subscribers}{$fd} = $accepted_client;
+                    $existing->{last_empty_at} = undef;
+                    $accepted_client->{subs}{$identity} = 1;
+                    delete $accepted_client->{ended_subs}{$identity};
+                    if ( $existing->{hook_pending} ) {
+                        $existing->{pending_attempts} ||= {};
+                        $existing->{pending_attempts}{$fd} = $accepted->{raw};
+                    }
+                    if ( defined $accepted->{declaration_id} ) {
+                        _queue_envelope( $accepted_client, $identity, '',
+                            kind => 'declaration', declaration_id => $accepted->{declaration_id},
+                            run_id => $existing->{run_id} );
+                    }
+                }
+                my @next_queue = ( @{ $existing->{replacement_queue} || [] }, @remaining );
+                $existing->{replacement_queue} = \@next_queue if @next_queue;
+                _publish_registry( $cfg, $state );
+                return $existing if $existing->{hook_pending} || !@next_queue;
+                return _start_queued_id_replacement(
+                    $cfg, $state, $existing, $existing, $dispatcher );
+            }
+            if ( $existing->{terminating_at} ) {
+                _displace_terminating( $state, $existing );
+            }
+            else {
+                for my $refused (@same_identity) {
+                    _queue_subscription_refusal( $refused->{client}, $refused->{raw},
+                        'Subscription refused: the matching command is stopping',
+                        ( defined $refused->{declaration_id}
+                            ? ( declaration_id => $refused->{declaration_id} ) : () ) );
+                    _flush_client( $state, $refused->{client} );
+                }
+                @queued = @remaining;
+                next;
+            }
+        }
+        my $cancelled_run = _cancelled_named_command_run( $state, $request->{parsed} );
+        if ($cancelled_run) {
+            for my $refused (@same_identity) {
+                _queue_subscription_refusal( $refused->{client}, $refused->{raw},
+                    "Subscription refused: command '$cancelled_run->{command}' hooks are stopping",
+                    ( defined $refused->{declaration_id}
+                        ? ( declaration_id => $refused->{declaration_id} ) : () ) );
+                _flush_client( $state, $refused->{client} );
+            }
+            @queued = @remaining;
+            next;
+        }
+        my ( $created, $error ) = _new_command_producer(
+            $cfg, $request->{parsed}, $dispatcher );
+        if ( !$created ) {
+            for my $failed_request (@same_identity) {
+                my $failed_client = $failed_request->{client};
+                _queue_subscription_refusal( $failed_client, $failed_request->{raw}, $error,
+                    ( defined $failed_request->{declaration_id}
+                        ? ( declaration_id => $failed_request->{declaration_id} ) : () ) );
+                _flush_client( $state, $failed_client );
+            }
+            @queued = @remaining;
+            next;
+        }
+        $created->{run_id} = _producer_run_id($cfg);
+        $created->{started_at} = time();
+        $created->{owner} = _owner_label($client);
+        $created->{replacement_for} = $replacement_for;
+        $created->{replacement_queue} = \@remaining if @remaining;
+        $state->{producers}{ $created->{identity} } = $created;
+        for my $accepted (@same_identity) {
+            my $accepted_client = $accepted->{client};
+            my $fd = $accepted_client->{fd};
+            $created->{subscribers}{$fd} = $accepted_client;
+            $created->{pending_attempts}{$fd} = $accepted->{raw};
+            $accepted_client->{subs}{ $created->{identity} } = 1;
+            delete $accepted_client->{ended_subs}{ $created->{identity} };
+            if ( defined $accepted->{declaration_id} ) {
+                _queue_envelope( $accepted_client, $accepted->{parsed}{identity}, '',
+                    kind => 'declaration', declaration_id => $accepted->{declaration_id},
+                    run_id => $created->{run_id} );
+            }
+        }
+        _publish_registry( $cfg, $state );
+        return $created;
+    }
+    return undef;
+}
+
+# _queued_client_is_live($state, $client)
+# Confirms that a queued request still belongs to the exact connected client
+# record currently registered under its file descriptor.
+# Input: serving state and a candidate client record.
+# Output: true only when the same client record remains registered.
+sub _queued_client_is_live {
+    my ( $state, $client ) = @_;
+    return 0 if ref $client ne 'HASH' || !defined $client->{fd};
+    return 0 if ( $client->{phase} // '' ) =~ /\A(?:closed|draining)\z/;
+    return 0 if ref $state->{clients} ne 'HASH';
+    return 0 if !$state->{clients}{ $client->{fd} };
+    return $state->{clients}{ $client->{fd} } == $client ? 1 : 0;
+}
+
+# _refuse_cancelled_replacements($state, $producer)
+# Refuses queued named replacements when cancellation ends the producer that
+# owned their queue, so connected clients never wait on requests that cannot
+# be started. Closed clients are ignored because they cannot receive a reply.
+# Input: serving state and the cancelled command producer.
+# Output: nothing.
+sub _refuse_cancelled_replacements {
+    my ( $state, $producer ) = @_;
+    my @queued = @{ delete $producer->{replacement_queue} || [] };
+    for my $request (@queued) {
+        my $client = $request->{client};
+        next if !_queued_client_is_live( $state, $client );
+        _queue_subscription_refusal( $client, $request->{raw},
+            'Subscription refused: pending replacement was cancelled before it could start',
+            ( defined $request->{declaration_id}
+                ? ( declaration_id => $request->{declaration_id} ) : () ) );
+        _flush_client( $state, $client );
+    }
+    return;
+}
+
+# _refuse_pending_command($cfg, $state, $producer, $message)
+# Refuses every subscriber attached while a command's hooks were pending,
+# removes its identity, and closes its temporary output resources.
+# Input: serving configuration and state, pending command producer, and safe
+# refusal text.
+# Output: nothing.
+sub _refuse_pending_command {
+    my ( $cfg, $state, $producer, $message ) = @_;
+    my $replacement_for = delete $producer->{replacement_for};
+    my $dispatcher = $producer->{hook_dispatcher};
+    $producer->{hook_failure_reason} = $message;
+    for my $fd ( keys %{ $producer->{pending_attempts} || {} } ) {
+        my $client = $producer->{subscribers}{$fd} or next;
+        my $raw = $producer->{pending_attempts}{$fd};
+        _queue_subscription_refusal( $client, $raw, $message );
+        delete $client->{subs}{ $producer->{identity} };
+        delete $producer->{subscribers}{$fd};
+    }
+    _finish_ended_producer( $state, $producer );
+    _start_queued_id_replacement( $cfg, $state, $producer, $replacement_for, $dispatcher )
+      if $replacement_for && @{ $producer->{replacement_queue} || [] };
     return;
 }
 
@@ -5059,24 +5790,40 @@ sub _reap_idle {
                 # stored set is still owed its KILL.
                 if ( _collect_ended_producer($producer) != 0 && $set_gone )
                 {
-                    _close_producer_files($producer);
-                    _forget_producer( $state, $producer );
-                    $state->{dirty} = 1;
+                    _refuse_cancelled_replacements( $state, $producer )
+                      if $producer->{hook_cancelled};
+                    _finish_ended_producer( $state, $producer );
                 }
             }
             elsif ( !$producer->{pid} && $set_gone ) {
                 # Collected by an earlier step, the completion
                 # has run and its set is gone: nothing stands
                 # to keep the record.
-                _close_producer_files($producer);
-                _forget_producer( $state, $producer );
-                $state->{dirty} = 1;
+                _refuse_cancelled_replacements( $state, $producer )
+                  if $producer->{hook_cancelled};
+                _finish_ended_producer( $state, $producer );
             }
             next;
         }
         next if keys %{ $producer->{subscribers} };
         next if !defined $producer->{last_empty_at};
         next if $now - $producer->{last_empty_at} < $cfg->{idle_seconds};
+        if ( $producer->{kind} eq 'cmd' && $producer->{hook_pending} ) {
+            # Hook execution runs in an owned process group, so the ordinary
+            # TERM/KILL census can stop every hook child before the identity
+            # is released or a replacement chain is accepted.
+            $producer->{hook_cancelled} = 1;
+            my ( $table, $rows, $absent ) = _table_snapshot();
+            _warn_table_absent() if $absent;
+            _termination_term_step( $table, $rows, $producer );
+            $producer->{terminating_at} = $now;
+            if ( !$producer->{pid} && !$producer->{termination_targets} ) {
+                _refuse_cancelled_replacements( $state, $producer );
+                _finish_ended_producer( $state, $producer );
+            }
+            $state->{dirty} = 1;
+            next;
+        }
         if ( $producer->{kind} eq 'collector' ) {
             _close_producer_files($producer);
             _forget_producer( $state, $producer );
@@ -5104,9 +5851,7 @@ sub _reap_idle {
             if ( !$producer->{pid} && !$producer->{escape_warned}
                 && !$producer->{termination_targets} )
             {
-                _close_producer_files($producer);
-                _forget_producer( $state, $producer );
-                $state->{dirty} = 1;
+                _finish_ended_producer( $state, $producer );
             }
         }
     }
@@ -5322,15 +6067,11 @@ sub _terminate_command {
         # quiet-output rule for an escaped producer). The
         # collection itself is the non-blocking one (issue 291),
         # and it is not a lesser collection for that: on the
-        # shutdown path this call is the last chance to collect
-        # the pid, and the non-blocking collection lands wherever
-        # the platform lets it land without waiting - a zombie is
-        # collected by the WNOHANG wait, and a terminated Windows
-        # child is closed out by releasing its kept handle - so
-        # no exited pid is left standing for want of a wait this
-        # path may not perform.
-        _collect_ended_producer($producer);
-        $producer->{pid} = undef;
+        # shutdown path this call is part of a bounded escalation.
+        # A collection that remains pending keeps the pid recorded so
+        # the owner can retry; only a landed or moot collection frees it.
+        my $collected = _collect_ended_producer($producer);
+        $producer->{pid} = undef if $collected != 0;
         return;
     }
     _forget_unproven_leader($producer)
@@ -5584,8 +6325,11 @@ sub _termination_completion_step {
     my $table_lost = 0;
     if ( $producer->{pid} ) {
         if ( process_exited( $producer->{pid} ) ) {
-            _collect_ended_producer($producer);
-            $producer->{pid} = undef;
+            my $collected = _collect_ended_producer($producer);
+            # A confirmed exit is not proof that a non-blocking wait has
+            # collected the child. Keep its pid and ownership record when
+            # collection is still pending; the idle reaper will retry.
+            $producer->{pid} = undef if $collected != 0;
         }
         else {
             my ( $table, $rows, $absent ) = _table_snapshot();
@@ -5726,16 +6470,26 @@ sub _detach_all {
 }
 
 # _close_producer_files($producer)
-# Removes a command producer's output file and its input channel
-# (the write and keeper handles and the FIFO itself, item 85).
+# Removes command producer request, result and output files and its input
+# channel (the write and keeper handles and the FIFO itself, item 85).
 # Collector producers own no files (the log is the collector's).
 # Input: producer record.
-# Output: nothing.
+# Output: true when all owned files are released, false when producer-owned
+# result-file cleanup is still pending and has been reported.
 sub _close_producer_files {
     my ($producer) = @_;
+    my $result_files_released = 1;
     if ( $producer->{kind} eq 'cmd' && $producer->{file} ) {
         unlink $producer->{file};
         $producer->{file} = undef;
+    }
+    if ( $producer->{hook_result_file} ) {
+        unlink $producer->{hook_result_file};
+        $producer->{hook_result_file} = undef;
+    }
+    if ( $producer->{hook_request_file} ) {
+        unlink $producer->{hook_request_file};
+        $producer->{hook_request_file} = undef;
     }
     if ( $producer->{in_fh} ) {
         close $producer->{in_fh};
@@ -5753,8 +6507,27 @@ sub _close_producer_files {
         close_stdin( $producer->{in_pipe_pid} );
         $producer->{in_pipe_pid} = undef;
     }
+    if ( ref( $producer->{result_channel_files} ) eq 'ARRAY'
+        && @{ $producer->{result_channel_files} } )
+    {
+        my $released = eval {
+            Developer::Dashboard::Runtime::Result::release_channel_files(
+                $producer->{result_channel_files} );
+            1;
+        };
+        if (!$released) {
+            my $error = $@ || 'unknown cleanup error';
+            $error =~ s/\s+\z//;
+            warn "Unable to release result channel files: $error\n";
+            $result_files_released = 0;
+        }
+        else {
+            delete $producer->{files_cleanup_pending};
+        }
+    }
     $producer->{in_queue} = '';
-    return;
+    $producer->{files_cleanup_pending} = 1 if !$result_files_released;
+    return $result_files_released ? 1 : 0;
 }
 
 # _publish_registry($cfg, $state)
