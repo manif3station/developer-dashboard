@@ -2418,6 +2418,26 @@ ok(
     'traversal-shaped command cannot resolve outside its skill root',
 );
 
+my $teardown_warning = '';
+my $teardown_error = '';
+my $teardown_producer = {
+    kind => 'cmd',
+    in_queue => 'queued input',
+    result_channel_files => [ { path => 'fixture-result', temp_path => 'fixture-temp' } ],
+};
+{
+    local *Developer::Dashboard::Runtime::Result::release_channel_files = sub {
+        die "synthetic producer result cleanup failure\n";
+    };
+    local $SIG{__WARN__} = sub { $teardown_warning .= join '', @_ };
+    eval { Developer::Dashboard::WebSocket::_close_producer_files($teardown_producer); 1 }
+      or $teardown_error = $@;
+}
+is( $teardown_error, '', 'producer result cleanup failure does not abort producer teardown' );
+like( $teardown_warning, qr/Unable to release result channel files: synthetic producer result cleanup failure/,
+    'producer result cleanup failure remains visible as a teardown warning' );
+is( $teardown_producer->{in_queue}, '', 'producer input queue is cleared after result cleanup failure' );
+
 {
     local %ENV = %ENV;
     local $Developer::Dashboard::Runtime::Result::CHANNEL_USE_NAMED_PATH = 1;
@@ -2552,6 +2572,7 @@ Keep the live-producer result ownership case separate: a second command
 preflight must not remove the first command's file-backed result, and producer
 teardown must remove it after the command no longer needs it.
 Keep the injected unlink failure case separate so cleanup errors stay visible
-while a later result-channel update remains usable.
+while a later result-channel update remains usable. Keep the producer teardown
+failure case pinning its explicit warning and queue cleanup.
 
 =cut

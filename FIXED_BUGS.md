@@ -36,7 +36,9 @@
   already removed, and report other cleanup errors without wedging later
   channel updates. A running command producer now owns file-backed RESULT and
   LAST_RESULT channels until teardown, so another command preflight cannot
-  unlink a result file the first command still needs.
+  unlink a result file the first command still needs. A channel release failure
+  during producer teardown stays visible as a warning and does not prevent
+  queued input cleanup.
 
 - Issue 595: Windows owner-only ACL requests encoded unflagged native path and
   account bytes as Latin-1, changing characters outside ASCII before

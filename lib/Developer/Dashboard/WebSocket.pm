@@ -6419,8 +6419,16 @@ sub _close_producer_files {
     if ( ref( $producer->{result_channel_files} ) eq 'ARRAY'
         && @{ $producer->{result_channel_files} } )
     {
-        Developer::Dashboard::Runtime::Result::release_channel_files(
-            $producer->{result_channel_files} );
+        my $released = eval {
+            Developer::Dashboard::Runtime::Result::release_channel_files(
+                $producer->{result_channel_files} );
+            1;
+        };
+        if (!$released) {
+            my $error = $@ || 'unknown cleanup error';
+            $error =~ s/\s+\z//;
+            warn "Unable to release result channel files: $error\n";
+        }
     }
     $producer->{in_queue} = '';
     return;
