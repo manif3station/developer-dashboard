@@ -626,6 +626,17 @@ $runtime->_write_web_state({
         %identity, pid => $$, status => 'running', host => '127.0.0.1',
     port => $port, workers => 1, ssl => 0, generation => $generation,
 });
+open my $path_diag_fh, '>', "$ready_file.paths"
+  or die "write fixture path diagnostic: $!\n";
+print {$path_diag_fh} encode_json({
+    home => $paths->home,
+    runtime_root => $paths->runtime_root,
+    state_root => $paths->state_root,
+    web_state => $files->web_state,
+    runtime_layers => [ $paths->runtime_layers ],
+    web_state_record => $runtime->web_state,
+}) or die "write fixture path diagnostic: $!\n";
+close $path_diag_fh or die "close fixture path diagnostic: $!\n";
 open my $ready_fh, '>', $ready_file or die "write fixture ready file: $!\n";
 print {$ready_fh} "$$ $helper_pid\n" or die "write fixture ready file: $!\n";
 close $ready_fh or die "close fixture ready file: $!\n";
@@ -735,9 +746,18 @@ SERVICE_FIXTURE
           ? $result->{web}{status} : undef;
         if ( !defined $web_status || $web_status ne 'stopped' ) {
             my $current_state = $census_runtime->web_state;
+            my $path_diag = '';
+            if ( open my $path_diag_fh, '<', "$fixture/$generation.ready.paths" ) {
+                local $/;
+                $path_diag = <$path_diag_fh> // '';
+                close $path_diag_fh;
+            }
             diag "Issue 574 d2 stop result: $json";
             diag "Issue 574 fixture web state: "
               . ( ref($current_state) eq 'HASH' ? encode_json($current_state) : 'unavailable' );
+            diag "Issue 574 service path and state: "
+              . ( $path_diag ne '' ? $path_diag : 'unavailable' );
+            diag "Issue 574 controller state path: " . $files->web_state;
         }
         if ( open my $err_fh, '<', $err ) {
             local $/;
