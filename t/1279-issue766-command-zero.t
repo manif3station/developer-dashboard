@@ -1197,6 +1197,33 @@ delete $successful_replacement_state->{producers}{ $replacement_competing_parsed
 Developer::Dashboard::WebSocket::_close_producer_files($successful_replacement_new_producer);
 unlink $successful_replacement_log_path if -e $successful_replacement_log_path;
 
+my $cancelled_queue_state = { producers => {}, dying => [], clients => {} };
+my $cancelled_queue_client = {
+    fd => 914, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $cancelled_queue_identity = 'cmd:named:zero-skill.0?cancelled';
+my $cancelled_queue_producer = {
+    kind => 'cmd', identity => $replacement_new_identity, hook_cancelled => 1,
+    terminating_at => time() - 5, killed => 1, termination_targets => {},
+    subscribers => {}, replacement_queue => [
+        {
+            parsed => $replacement_competing_parsed,
+            raw => $cancelled_queue_identity,
+            client => $cancelled_queue_client,
+        },
+    ],
+};
+$cancelled_queue_state->{clients}{914} = $cancelled_queue_client;
+$cancelled_queue_state->{producers}{ $cancelled_queue_producer->{identity} } = $cancelled_queue_producer;
+{
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+    Developer::Dashboard::WebSocket::_reap_idle( { idle_seconds => 1 }, $cancelled_queue_state );
+}
+like( $cancelled_queue_client->{out}, qr/Subscription refused.*cancel/i,
+    'cancellation explicitly refuses queued replacement requests' );
+ok( !exists $cancelled_queue_state->{producers}{ $cancelled_queue_producer->{identity} },
+    'cancelled pending producer is released after its queued clients are refused' );
+
 my $ordered_hook_log = File::Temp->new( UNLINK => 1, SUFFIX => '.wslog' );
 my $ordered_hook_log_path = $ordered_hook_log->filename;
 close $ordered_hook_log or die "Unable to close $ordered_hook_log_path: $!";

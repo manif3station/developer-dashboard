@@ -957,7 +957,9 @@ subscription explicitly. Same-command replacements are queued in arrival
 order, so only one replacement hook worker runs at a time; subscribers move
 from the existing command only after the replacement has started successfully.
 A failed replacement leaves the last running command and its subscribers
-intact.
+intact. If cancellation stops a producer that owns queued replacements, each
+connected queued client receives an explicit refusal before that producer is
+released.
 
 If you add C<--edit>, C<d2 which> skips the
 inspection output and re-enters C<d2 open-file> with the resolved

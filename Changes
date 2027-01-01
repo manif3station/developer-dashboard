@@ -9,7 +9,8 @@ Unreleased
     not argv. Result channels are reset to prevent stale inline values from
     overriding file-backed results. Same-command replacements are queued in
     arrival order, preserve the last running command when a replacement fails,
-    and transfer subscribers only after a replacement starts. Hook output
+    and transfer subscribers only after a replacement starts. Cancellation
+    refuses connected requests still in a discarded replacement queue. Hook output
     retains layer execution order, including multiple same-named hooks across
     three layers. Command-zero coverage also verifies UTF-8 worker paths,
     inherited runtime isolation and traversal refusal.

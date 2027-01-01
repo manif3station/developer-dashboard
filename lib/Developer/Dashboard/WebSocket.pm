@@ -5294,6 +5294,25 @@ sub _start_queued_id_replacement {
     return undef;
 }
 
+# _refuse_cancelled_replacements($state, $producer)
+# Refuses queued named replacements when cancellation ends the producer that
+# owned their queue, so connected clients never wait on requests that cannot
+# be started. Closed clients are ignored because they cannot receive a reply.
+# Input: serving state and the cancelled command producer.
+# Output: nothing.
+sub _refuse_cancelled_replacements {
+    my ( $state, $producer ) = @_;
+    my @queued = @{ delete $producer->{replacement_queue} || [] };
+    for my $request (@queued) {
+        my $client = $request->{client};
+        next if ref $client ne 'HASH' || ( $client->{phase} // '' ) eq 'closed';
+        _queue_subscription_refusal( $client, $request->{raw},
+            'Subscription refused: pending replacement was cancelled before it could start' );
+        _flush_client( $state, $client );
+    }
+    return;
+}
+
 # _refuse_pending_command($cfg, $state, $producer, $message)
 # Refuses every subscriber attached while a command's hooks were pending,
 # removes its identity, and closes its temporary output resources.
@@ -5445,6 +5464,8 @@ sub _reap_idle {
                 # stored set is still owed its KILL.
                 if ( _collect_ended_producer($producer) != 0 && $set_gone )
                 {
+                    _refuse_cancelled_replacements( $state, $producer )
+                      if $producer->{hook_cancelled};
                     _close_producer_files($producer);
                     _forget_producer( $state, $producer );
                     $state->{dirty} = 1;
@@ -5454,6 +5475,8 @@ sub _reap_idle {
                 # Collected by an earlier step, the completion
                 # has run and its set is gone: nothing stands
                 # to keep the record.
+                _refuse_cancelled_replacements( $state, $producer )
+                  if $producer->{hook_cancelled};
                 _close_producer_files($producer);
                 _forget_producer( $state, $producer );
                 $state->{dirty} = 1;

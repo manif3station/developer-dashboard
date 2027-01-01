@@ -21,7 +21,9 @@ confused with an absent or empty name.
   does not take subscribers from the existing command until the new command
   has started successfully. Same-command replacements are queued in arrival
   order, so only one replacement hook worker runs at a time. A failed
-  replacement leaves the last running command and its subscribers intact.
+  replacement leaves the last running command and its subscribers intact. If
+  cancellation stops a producer that owns queued replacements, each connected
+  queued client receives an explicit refusal before that producer is released.
 - Lookup and discovery: `d2 which 0`, `d2 which example-skill.0`, skill usage,
   suggestions and shell completion include the command.
 
