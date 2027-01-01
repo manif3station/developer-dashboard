@@ -63,7 +63,7 @@ like( $html, qr{<nav class="dashboard-nav-items" id="user-nav-collision">.*?User
 like( $html, qr{<div id="bridge-disconnected" data-user-content="yes">User-authored connection text</div>}, 'user-authored connection text that reuses the product id remains in rendered content' );
 like( $html, qr{<main id="user-main" style="box-shadow: 0 4px 8px #456">User main</main>}, 'user main element and its shadow are present in rendered content' );
 like( $html, qr{<div id="user-shadow" style="box-shadow: 0 4px 8px #123">User card</div>}, 'user shadowed content is present in rendered content' );
-like( $html, qr{id="bridge-disconnected"[^>]*data-dd-print-owned="live-update-notice"}, 'product live-update disconnection notice carries its ownership marker' );
+like( $html, qr{id="bridge-disconnected"[^>]*data-dd-print-owned="live-update-notice"[^>]*role="status"[^>]*hidden}, 'product live-update notice carries its ownership marker and accessible hidden status' );
 like( $html, qr{<section class="dashboard-nav-items"[^>]*data-dd-print-owned="navigation">.*?product-nav-link.*?</section>}s, 'product navigation carries its ownership marker' );
 
 my $runtime_page = Developer::Dashboard::PageDocument->new(
