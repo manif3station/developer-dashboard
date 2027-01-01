@@ -283,7 +283,17 @@ is( $init_rc, 0, 'premise: d2 init succeeds in the staged home' )
 }
 
 # ---------------------------------------------------------------- D4
-# On Windows the configured workers must reach the server runner.
+# On Windows the configured workers must take real effect or be
+# refused loudly. The Windows runner is Plack's Standalone server,
+# which accepts a --workers option and silently ignores it (probed
+# against the installed Plack in the hostile read of Daniel's first
+# implementation head): passing the option alone would move the
+# silence one seat downstream. The contract, strengthened on the
+# Gitar finding upheld by Ryan: with the platform stubbed to
+# Windows, a worker count above 1 dies in _build_runner with a
+# message naming the count and the platform limit, before any
+# listener stands; a count of 1 is honourable on Standalone and
+# reaches the runner; off Windows the count reaches the runner.
 {
     package Issue862FakeDaemon;
     sub new { my ( $class, %args ) = @_; return bless \%args, $class }
@@ -291,43 +301,56 @@ is( $init_rc, 0, 'premise: d2 init succeeds in the staged home' )
     sub sockport { return 7899 }
 }
 
+sub _d4_options {
+    my ( $server, $daemon, $windows ) = @_;
+    my @captured;
+    my $err = do {
+        local $@;
+        eval {
+            no warnings 'redefine';
+            local *Plack::Runner::parse_options = sub { my ( $self, @options ) = @_; @captured = @options; return };
+            local *Developer::Dashboard::Web::Server::is_windows = sub { return $windows };
+            $server->_build_runner($daemon);
+            1;
+        } ? '' : $@;
+    };
+    my %opt;
+    while (@captured) {
+        my $key = shift @captured;
+        $opt{$key} = @captured ? shift @captured : 1;
+    }
+    return ( \%opt, $err );
+}
+
 {
-    my $server = Developer::Dashboard::Web::Server->new(
+    my $daemon = Issue862FakeDaemon->new;
+    my $server3 = Developer::Dashboard::Web::Server->new(
         app     => sub { return [ 200, [], [] ] },
         host    => '127.0.0.1',
         port    => 7899,
         workers => 3,
         ssl     => 0,
     );
-    my $daemon = Issue862FakeDaemon->new;
+    my ( $opt3, $err3 ) = _d4_options( $server3, $daemon, 1 );
+    ok( $err3 ne '', 'D4: on Windows a worker count above 1 is refused, not silently served' );
+    like( $err3, qr/worker/i, 'D4: the Windows refusal names the worker count' );
+    like( $err3, qr/3/, 'D4: the Windows refusal names the refused count 3' );
+    like( $err3, qr/windows/i, 'D4: the Windows refusal names the platform limit' );
 
-    my @captured;
-    {
-        no warnings 'redefine';
-        local *Plack::Runner::parse_options = sub { my ( $self, @options ) = @_; @captured = @options; return };
-        local *Developer::Dashboard::Web::Server::is_windows = sub { return 1 };
-        $server->_build_runner($daemon);
-    }
-    my %opt;
-    while (@captured) {
-        my $key = shift @captured;
-        $opt{$key} = @captured ? shift @captured : 1;
-    }
-    is( $opt{'--workers'}, 3, 'D4: on Windows the configured worker count is passed to the server runner' );
+    my $server1 = Developer::Dashboard::Web::Server->new(
+        app     => sub { return [ 200, [], [] ] },
+        host    => '127.0.0.1',
+        port    => 7899,
+        workers => 1,
+        ssl     => 0,
+    );
+    my ( $opt1, $err1 ) = _d4_options( $server1, $daemon, 1 );
+    is( $err1, '', 'D4 control: on Windows a single worker is not refused' );
+    is( $opt1->{'--workers'}, 1, 'D4 control: on Windows the single worker count reaches the runner' );
 
-    @captured = ();
-    {
-        no warnings 'redefine';
-        local *Plack::Runner::parse_options = sub { my ( $self, @options ) = @_; @captured = @options; return };
-        local *Developer::Dashboard::Web::Server::is_windows = sub { return 0 };
-        $server->_build_runner($daemon);
-    }
-    %opt = ();
-    while (@captured) {
-        my $key = shift @captured;
-        $opt{$key} = @captured ? shift @captured : 1;
-    }
-    is( $opt{'--workers'}, 3, 'D4 control: off Windows the configured worker count is passed to the server runner' );
+    my ( $opt_off, $err_off ) = _d4_options( $server3, $daemon, 0 );
+    is( $err_off, '', 'D4 control: off Windows a worker count above 1 is not refused' );
+    is( $opt_off->{'--workers'}, 3, 'D4 control: off Windows the configured worker count is passed to the server runner' );
 }
 
 done_testing();
@@ -394,8 +417,11 @@ D3 block serves inside a staged project whose config carries a
 wildcard host and its own port, workers, SSL, editor and indicator
 values, proves the project layer steered the session, and requires
 none of the six values in the global store afterwards. The D4 block
-captures the options the web server hands its runner with the
-platform stubbed to Windows and requires the configured worker
-count among them, with the off-Windows capture as its control.
+stubs the platform to Windows and requires a worker count above 1
+to be refused in the runner build with a message naming the count
+and the platform limit - the Windows Standalone runner accepts a
+workers option and silently ignores it, so passing the option
+alone would not fix anything - while a single worker reaches the
+runner, with the off-Windows capture as its control.
 
 =cut

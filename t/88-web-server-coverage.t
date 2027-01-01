@@ -1814,7 +1814,12 @@ sub Local::CompletedRoutine::kill { return 1 }
     $ssl_server->_build_runner($ssl_daemon);
     my @options = @{ $runner->{parsed} };
     is( $options[1], 'Standalone', 'Windows runner uses the standalone Plack server' );
-    ok( !( grep { $_ eq '--workers' } @options ), 'Windows runner leaves worker selection to the standalone server' );
+    my %windows_option;
+    while (@options) {
+        my ( $key, $value ) = splice @options, 0, 2;
+        $windows_option{$key} = $value;
+    }
+    is( $windows_option{'--workers'}, 1, 'Windows runner receives the configured single worker count' );
 }
 
 {

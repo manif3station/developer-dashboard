@@ -915,7 +915,7 @@ if ( !$UNDER_COVER ) {
     open my $readonly_config_fh, '<', $readonly_config_file or die "Unable to read $readonly_config_file: $!";
     my $readonly_config = do { local $/; <$readonly_config_fh> };
     close $readonly_config_fh;
-    like( $readonly_config, qr/"web"\s*:\s*\{[\s\S]*"no_editor"\s*:\s*1/s, 'd2 serve --no-endit persists no_editor in config' );
+    unlike( $readonly_config, qr/"no_editor"\s*:\s*1/, 'd2 serve --no-endit does not persist no_editor in config' );
     my $readonly_restart = json_decode( _run_in_home( $readonly_home, "$perl -I'$lib' '$dashboard' restart -o json --host 127.0.0.1 --port $readonly_port" ) );
     ok( $readonly_restart->{web_pid}, 'd2 restart keeps managing the no-editor web service' );
     for ( 1 .. _startup_probe_attempts() ) {
@@ -924,7 +924,7 @@ if ( !$UNDER_COVER ) {
         sleep 0.25;
     }
     my $source_response = $readonly_ua->get("http://127.0.0.1:$readonly_port/app/readonly/source");
-    is( $source_response->code, 403, 'd2 restart preserves the saved no-editor source block' );
+    is( $source_response->code, 403, 'd2 restart preserves the session no-editor source block' );
     my $readonly_stop = json_decode( _run_in_home( $readonly_home, "$perl -I'$lib' '$dashboard' stop -o json" ) );
     ok( ref( $readonly_stop->{collectors} ) eq 'ARRAY', 'd2 stop still works after a no-editor lifecycle run' );
 }
@@ -979,7 +979,7 @@ if ( !$UNDER_COVER ) {
     open my $noind_config_fh, '<', $noind_config_file or die "Unable to read $noind_config_file: $!";
     my $noind_config = do { local $/; <$noind_config_fh> };
     close $noind_config_fh;
-    like( $noind_config, qr/"web"\s*:\s*\{[\s\S]*"no_indicators"\s*:\s*1/s, 'd2 serve --no-indicator persists no_indicators in config' );
+    unlike( $noind_config, qr/"no_indicators"\s*:\s*1/, 'd2 serve --no-indicator does not persist no_indicators in config' );
     my $noind_restart = json_decode( _run_in_home( $noind_home, "$perl -I'$lib' '$dashboard' restart -o json --host 127.0.0.1 --port $noind_port" ) );
     ok( $noind_restart->{web_pid}, 'd2 restart keeps managing the no-indicators web service' );
     my $post_restart_render;
