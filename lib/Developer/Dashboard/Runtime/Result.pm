@@ -7,6 +7,7 @@ use utf8;
 our $VERSION = '6.59';
 
 use Encode qw(encode);
+use Errno qw(ENOENT);
 use File::Basename qw(basename dirname);
 use File::Temp qw(tempfile);
 use Fcntl qw(F_GETFD F_SETFD FD_CLOEXEC SEEK_SET);
@@ -364,18 +365,34 @@ sub _clear_channel {
 # Output: none.
 sub _clear_channel_file {
     my ($file_env_name) = @_;
-    return if !$CHANNEL_FILE_HANDLE{$file_env_name};
-    close $CHANNEL_FILE_HANDLE{$file_env_name}
-      or die "Unable to close result file handle for $CHANNEL_FILE_PATH{$file_env_name}: $!";
-    my $temp_path = $CHANNEL_FILE_TEMP_PATH{$file_env_name}
-      || $CHANNEL_FILE_PATH{$file_env_name};
-    if ( defined $temp_path && -e $temp_path ) {
-        unlink $temp_path
-          or die "Unable to remove result tempfile $temp_path: $!";
+    my $fh = delete $CHANNEL_FILE_HANDLE{$file_env_name};
+    my $path = delete $CHANNEL_FILE_PATH{$file_env_name};
+    my $temp_path = delete $CHANNEL_FILE_TEMP_PATH{$file_env_name};
+    $temp_path = $path if !defined $temp_path;
+    return if !$fh && !defined $temp_path;
+
+    my @errors;
+    if ($fh) {
+        close $fh
+          or push @errors, "Unable to close result file handle for $path: $!";
     }
-    delete $CHANNEL_FILE_HANDLE{$file_env_name};
-    delete $CHANNEL_FILE_PATH{$file_env_name};
-    delete $CHANNEL_FILE_TEMP_PATH{$file_env_name};
+    if ( defined $temp_path ) {
+        eval { _unlink_channel_tempfile($temp_path); 1 }
+          or push @errors, $@;
+    }
+    die join '', @errors if @errors;
+}
+
+# _unlink_channel_tempfile($path)
+# Removes one owned file-backed result tempfile when it still exists.
+# Input: the filesystem path returned by File::Temp.
+# Output: true when the file is gone; throws on any unlink error other than ENOENT.
+sub _unlink_channel_tempfile {
+    my ($path) = @_;
+    return 1 if !defined $path;
+    return 1 if unlink $path;
+    return 1 if $! == ENOENT;
+    die "Unable to remove result tempfile $path: $!";
 }
 
 # _command_name()

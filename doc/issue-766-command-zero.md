@@ -47,7 +47,9 @@ confused with an absent or empty name.
   Oversized requests are refused after removing their temporary output and
   result files. File-backed hook result channels retain their owned tempfile
   path separately from the child-readable descriptor path; clearing a channel
-  closes and unlinks that tempfile.
+  drops registry ownership before close and unlink, tolerates a file already
+  removed, and reports other cleanup errors without wedging later channel
+  updates.
   Invalid WebSocket frame text remains rejected by the frame decoder.
 - Unsubscribing a queued replacement removes only that queued request. Any
   standing command subscription the client already holds remains attached and

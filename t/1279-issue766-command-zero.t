@@ -2355,6 +2355,46 @@ ok(
     !$traversal_spec || index( abs_path( $traversal_spec->{cmd_path} ) // '', $resolved_skill . File::Spec->catfile( '', '' ) ) == 0,
     'traversal-shaped command cannot resolve outside its skill root',
 );
+
+{
+    local %ENV = %ENV;
+    local $Developer::Dashboard::Runtime::Result::CHANNEL_USE_NAMED_PATH = 1;
+    is(
+        Developer::Dashboard::Runtime::Result::set_current(
+            { 'cleanup-probe' => { stdout => ( 'x' x 70000 ), stderr => '', exit_code => 0 } }
+        ),
+        'file',
+        'cleanup failure fixture creates a named result tempfile',
+    );
+    my $cleanup_probe_path = $ENV{RESULT_FILE};
+    my $cleanup_probe_calls = 0;
+    my $cleanup_probe_error = '';
+    {
+        local *Developer::Dashboard::Runtime::Result::_unlink_channel_tempfile = sub {
+            $cleanup_probe_calls++;
+            die "synthetic result tempfile unlink failure\n";
+        };
+        eval { Developer::Dashboard::Runtime::Result::clear_current(); 1 }
+          or $cleanup_probe_error = $@;
+    }
+    like( $cleanup_probe_error, qr/synthetic result tempfile unlink failure/,
+        'real tempfile cleanup failure stays visible to the caller' );
+    is( $cleanup_probe_calls, 1, 'result tempfile cleanup was attempted once' );
+    my $cleanup_replacement_mode = '';
+    my $cleanup_replacement_error = '';
+    eval {
+        $cleanup_replacement_mode = Developer::Dashboard::Runtime::Result::set_current(
+            { replacement => { stdout => 'next', stderr => '', exit_code => 0 } }
+        );
+        1;
+    } or $cleanup_replacement_error = $@;
+    is( $cleanup_replacement_error, '',
+        'failed tempfile cleanup does not wedge later result-channel updates' );
+    is( $cleanup_replacement_mode, 'inline',
+        'a later inline result can replace a channel after cleanup failure' );
+    unlink $cleanup_probe_path or die "Unable to remove cleanup probe tempfile $cleanup_probe_path: $!";
+}
+
 ok( !$dispatch->command_spec( 'zero-skill', '' ), 'empty command does not resolve' );
 ok( !$dispatch->command_spec( 'zero-skill', undef ), 'undefined command does not resolve' );
 
@@ -2446,5 +2486,7 @@ Keep the direct pending-producer join separate from a terminating identity
 that must queue behind a different active replacement.
 Keep the file-backed result test in named-path mode so it proves channel clear
 unlinks the owned tempfile, not only that a descriptor alias stops resolving.
+Keep the injected unlink failure case separate so cleanup errors stay visible
+while a later result-channel update remains usable.
 
 =cut

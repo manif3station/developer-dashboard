@@ -32,7 +32,9 @@
   a private temp file with mode 0600 on POSIX and bounded worker reads, and is
   removed by worker-result and producer cleanup. File-backed hook result
   channels retain their owned tempfile path separately from the child-readable
-  descriptor path and unlink it after the channel handle closes.
+  descriptor path, drop registry ownership before cleanup, tolerate a file
+  already removed, and report other cleanup errors without wedging later
+  channel updates.
 
 - Issue 595: Windows owner-only ACL requests encoded unflagged native path and
   account bytes as Latin-1, changing characters outside ASCII before

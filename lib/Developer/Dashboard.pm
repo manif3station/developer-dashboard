@@ -983,8 +983,10 @@ rather than passed as one process argument. It uses mode 0600 on POSIX; bounded
 worker reads and both cleanup paths remove it. Oversized requests are refused
 after removing their temporary output and result files. File-backed hook result
 channels retain the owned tempfile path separately from the child-readable
-descriptor path; clearing a channel closes and unlinks that tempfile. Invalid
-WebSocket text remains rejected by the frame decoder.
+descriptor path; clearing a channel drops registry ownership before close and
+unlink, tolerates a file already removed, and reports other cleanup errors
+without wedging later channel updates. Invalid WebSocket text remains rejected
+by the frame decoder.
 
 If you add C<--edit>, C<d2 which> skips the
 inspection output and re-enters C<d2 open-file> with the resolved

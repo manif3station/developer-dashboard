@@ -29,7 +29,9 @@ Unreleased
     request uses a private temp file with mode 0600 on POSIX, bounded worker
     reads, and worker and producer cleanup. Invalid WebSocket text remains
     rejected. File-backed hook result channels retain their owned tempfile
-    path and unlink the file after closing it. Command-zero coverage verifies
+    path and unlink the file after closing it. They drop registry ownership
+    before cleanup, tolerate a file already removed, and report other cleanup
+    errors without wedging later updates. Command-zero coverage verifies
     that a terminating exact-identity run queues behind its active replacement,
     both path encodings, request-file transport, inherited runtime isolation
     and traversal refusal.
