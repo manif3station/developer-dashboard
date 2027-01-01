@@ -291,6 +291,28 @@ sub _migrate_saved_pages {
     return 1;
 }
 
+# _refuse_explicit_windows_workers($workers)
+# Issue 862, narrowed contract (proof 1622 ruling): a worker
+# count the user explicitly named in the command - the serve
+# workers subcommand's count, or a plain serve's --workers
+# flag - above 1 on Windows is refused loudly and promptly,
+# naming the count and the platform, before anything is
+# started or saved: the Standalone server ignores --workers,
+# so the count could never take effect. A count that arrives
+# only from saved or project settings is not judged here; that
+# serve proceeds and its web record reports the effective
+# count for the platform.
+# Input: the explicitly named worker count, or undef.
+# Output: true when the count may proceed; dies on a refusal.
+sub _refuse_explicit_windows_workers {
+    my ($workers) = @_;
+    return 1 if !is_windows();
+    return 1 if !defined $workers || $workers !~ /\A\d+\z/ || $workers <= 1;
+    die "Dashboard web server refuses workers=$workers on Windows: "
+      . "the Standalone server ignores --workers, so the explicitly requested "
+      . "worker count would not take effect on this platform\n";
+}
+
 sub _collector_jobs {
     return $config->collectors;
 }
@@ -1409,6 +1431,10 @@ elsif ( $cmd eq 'serve' ) {
             'port=i' => \$port,
             'ssl!'   => \$ssl,
         );
+        # Issue 862: the subcommand's count is explicit - on
+        # Windows a count above 1 is refused before it can be
+        # saved or started.
+        _refuse_explicit_windows_workers($workers);
         my $saved = $config->save_global_web_workers($workers);
         my $running = $runtime->running_web;
         my $pid;
@@ -1444,6 +1470,9 @@ elsif ( $cmd eq 'serve' ) {
     my $editor_enabled = $settings->{no_editor} ? 0 : 1;
     my $indicators_enabled = $settings->{no_indicators} ? 0 : 1;
     my $foreground = 0;
+    # Issue 862: a --workers flag in this command is an explicit
+    # count, judged apart from the saved value it overrides.
+    my $workers_named = grep { /\A--?workers(?:=|\z)/ } @ARGV;
     GetOptionsFromArray(
         \@ARGV,
         'host=s'        => \$host,
@@ -1456,6 +1485,11 @@ elsif ( $cmd eq 'serve' ) {
         'indicators!'   => \$indicators_enabled,
         'foreground!'   => \$foreground,
     );
+    # Issue 862, narrowed contract: an explicit count above 1
+    # on Windows is refused before anything starts; a count
+    # from the saved or project settings alone proceeds, and
+    # the web record reports the platform's effective count.
+    _refuse_explicit_windows_workers($workers) if $workers_named;
     # Issue 862: the session's editor and indicators values ride
     # into serve_all, which records them in the serve's own web
     # record; they are never saved back to the global settings.

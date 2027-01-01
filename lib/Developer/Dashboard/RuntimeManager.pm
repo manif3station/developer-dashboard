@@ -176,6 +176,24 @@ sub _web_session_flags {
     return %flags;
 }
 
+# _effective_web_workers($workers)
+# Issue 862, narrowed contract (proof 1622 ruling): the
+# Standalone server Plack uses on Windows serves a single
+# process whatever count it is handed, so on Windows the
+# effective worker count of any serve is 1. The web record
+# reports the effective count, and the satisfies comparison
+# is made effective-to-effective, so a standing Windows serve
+# is never churned for carrying the count it truly serves.
+# Off Windows the configured count is the effective count.
+# Input: a configured worker count.
+# Output: the effective worker count for this platform.
+sub _effective_web_workers {
+    my ( $self, $workers ) = @_;
+    return $workers if !defined $workers;
+    return 1 if is_windows() && $workers > 1;
+    return $workers + 0;
+}
+
 # _adopt_running_session_flags(%args)
 # Issue 862: a restart of a live session adopts the running
 # record's editor and indicators values unless the caller named
@@ -1867,7 +1885,12 @@ sub _running_web_satisfies_request {
     return 0 if !defined $running->{host} || !defined $running->{port};
     return 0 if $running->{host} ne $host;
     return 0 if $running->{port} != $port;
-    return 0 if defined $running->{workers} && $running->{workers} != $workers;
+    # Issue 862, narrowed contract: the worker comparison is
+    # effective-to-effective - on Windows the record carries
+    # the count the serve truly runs (1), and a request naming
+    # a saved or project count above one is satisfied by it.
+    return 0 if defined $running->{workers}
+      && $self->_effective_web_workers( $running->{workers} ) != $self->_effective_web_workers($workers);
     return 0 if defined $running->{ssl} && $running->{ssl} != $ssl;
     # Issue 862: a session flag the request names must match the
     # running record's, on the same terms as workers and ssl - a
@@ -11272,6 +11295,16 @@ sub _write_web_state {
             }
         }
     }
+    # Issue 862, narrowed contract: the web record reports the
+    # effective worker count for this platform - on Windows a
+    # serve proceeds single-process whatever saved or project
+    # count it was handed, and the record says so, never the
+    # configured count it cannot honour.
+    if ( defined $payload->{workers} ) {
+        my $effective = $self->_effective_web_workers( $payload->{workers} );
+        $payload = { %$payload, workers => $effective }
+          if $effective != $payload->{workers};
+    }
     $payload = $self->_complete_record_or_no_pid( $payload, 'serve' );
     my $tmp = $self->_pending_web_state_file($file);
     open my $fh, '>:raw', $tmp or die "Unable to write $tmp: $!";
@@ -13555,7 +13588,12 @@ sub _restart_web_with_retry {
         # whatever else its wording carries - one spawn, both
         # generations named, no silent re-run onto the new
         # one. Ordinary transient failures still retry.
+        # Issue 862, narrowed contract: a workers refusal is
+        # deterministic, not a transient start failure - it
+        # reaches the caller as itself at once and is never
+        # retried into a restart-budget burn (proof 1622).
         my $retryable_error = $error !~ /generation changed/
+          && $error !~ /refuses workers=/
           && $error =~ /Address already in use|Unable to confirm dashboard web service stayed running|Unable to start dashboard web service/;
         $self->_progress_emit(
             $progress,
