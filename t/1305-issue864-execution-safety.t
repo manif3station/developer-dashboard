@@ -299,6 +299,60 @@ ok( !defined $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS},
     );
 }
 
+# D4a repo layer (attack F3-R): the same hand-written _real
+# staged through the repo-local layer (.developer-dashboard.json,
+# read by merged(), the production path) must project nothing
+# either. Same full-projection assertion.
+{
+    my $repo_dir = File::Spec->catdir( $home, 'project864' );
+    File::Path::make_path($repo_dir) if !-d $repo_dir;
+    my $repo_config = Developer::Dashboard::Config->new(
+        files     => $files,
+        paths     => $paths,
+        repo_root => $repo_dir,
+    );
+    $repo_config->save_global( {} );
+    my $repo_file = File::Spec->catfile( $repo_dir, '.developer-dashboard.json' );
+    open my $rfh, '>:raw', $repo_file or die "open $repo_file: $!";
+    print {$rfh} JSON::PP->new->canonical(1)->encode(
+        {
+            _real => {
+                collectors => [
+                    {
+                        name      => 'good',
+                        interval  => 999,
+                        indicator => { icon => 'X', macmenu => 1 },
+                        command   => 'ATTACK-CMD',
+                        label     => 'ATTACK-LABEL',
+                    },
+                    { name => 'extra', interval => 5 },
+                ],
+            },
+        }
+    );
+    close $rfh or die "close $repo_file: $!";
+    my @entries = (
+        {
+            skill_name => 'real',
+            config     => {
+                collectors => [
+                    { name => 'good', interval => 60 },
+                ],
+            },
+        }
+    );
+    my $merged = $repo_config->merged( skill_config_entries => \@entries );
+    my $menu   = Developer::Dashboard::SystemMenu::_menu_collectors($merged);
+    is( scalar( @{$menu} ), 1,
+        'D4a: the repo-layer _real run projects exactly one collector, the genuine one' );
+    is_deeply(
+        $menu,
+        [ { name => 'real.good', interval => 60 } ],
+        'D4a: the repo-layer projection is the genuine real.good field for field, nothing ridden through from the repo-local _real'
+    );
+    unlink $repo_file;
+}
+
 # ----------------------------------------------------------------
 # D4b: indicator spread
 # ----------------------------------------------------------------
