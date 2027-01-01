@@ -1710,7 +1710,7 @@ sub Local::CompletedRoutine::kill { return 1 }
 
     my $server_name = Developer::Dashboard::Web::Server::is_windows() ? 'Standalone' : '+Developer::Dashboard::Web::StarmanHandler';
     my @plain_expected = ( '--server', $server_name, '--host', '127.0.0.1', '--port', 17920, '--env', 'deployment' );
-    push @plain_expected, '--workers', 1 if !Developer::Dashboard::Web::Server::is_windows();
+    push @plain_expected, '--workers', 1;
 
     my $plain_runner = $plain->_build_runner($plain_daemon);
     is_deeply(
@@ -1719,7 +1719,7 @@ sub Local::CompletedRoutine::kill { return 1 }
         'runner uses the public listener and omits SSL options for a plain server',
     );
     my @ssl_expected = ( '--server', $server_name, '--host', '127.0.0.1', '--port', 17922, '--env', 'deployment' );
-    push @ssl_expected, '--workers', 1 if !Developer::Dashboard::Web::Server::is_windows();
+    push @ssl_expected, '--workers', 1;
     push @ssl_expected, '--ssl', 1;
     if ( Developer::Dashboard::Web::Server::is_windows() ) {
         push @ssl_expected, '--ssl-key-file', 'server.key', '--ssl-cert-file', 'server.crt';

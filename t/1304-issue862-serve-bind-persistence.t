@@ -50,7 +50,8 @@ my $perl      = $^X;
 local $ENV{HOME} = tempdir( CLEANUP => 1 );
 local $ENV{DEVELOPER_DASHBOARD_LIFETIME_PID} = $$;
 my @built_perl_libs = grep { -d $_ } map { File::Spec->catdir( $repo, 'blib', $_ ) } qw(arch lib);
-local $ENV{PERL5LIB} = join( ':', grep { defined && $_ ne '' } ( @built_perl_libs, $lib, $ENV{PERL5LIB} || () ) );
+require Config;
+local $ENV{PERL5LIB} = join( $Config::Config{path_sep}, grep { defined && $_ ne '' } ( @built_perl_libs, $lib, $ENV{PERL5LIB} || () ) );
 
 my $paths  = Developer::Dashboard::PathRegistry->new;
 my $files  = Developer::Dashboard::FileRegistry->new( paths => $paths );
@@ -150,11 +151,13 @@ sub _wait_record {
 }
 
 sub _stop_and_wait_down {
-    my ($port) = @_;
-    _run_cli( $home_cwd, 'stop', '-o', 'json' );
+    my ( $port, $host ) = @_;
+    $host = '127.0.0.1' if !defined $host;
+    my ( undef, undef, $stop_rc ) = _run_cli( $home_cwd, 'stop', '-o', 'json' );
+    return 0 if $stop_rc != 0;
     my $deadline = time + 60;
     while ( time <= $deadline ) {
-        return 1 if !_connectable( '127.0.0.1', $port );
+        return 1 if !_connectable( $host, $port );
         sleep 1;
     }
     return 0;
@@ -264,7 +267,7 @@ is( $init_rc, 0, 'premise: d2 init succeeds in the staged home' )
         ok( $record && ( $record->{port} || 0 ) == $oneoff_port && ( $record->{host} || '' ) eq '127.0.0.2',
             'D2 premise: the one-off flags did take effect for this serve session' )
           or diag 'last web record: ' . json_encode( $record || {} );
-        ok( _stop_and_wait_down($oneoff_port), 'D2 cleanup: d2 stop brings the one-off serve down' );
+        ok( _stop_and_wait_down( $oneoff_port, '127.0.0.2' ), 'D2 cleanup: d2 stop brings the one-off serve down' );
     }
 
     my $saved = _global_web();

@@ -915,7 +915,8 @@ if ( !$UNDER_COVER ) {
     open my $readonly_config_fh, '<', $readonly_config_file or die "Unable to read $readonly_config_file: $!";
     my $readonly_config = do { local $/; <$readonly_config_fh> };
     close $readonly_config_fh;
-    unlike( $readonly_config, qr/"no_editor"\s*:\s*1/, 'd2 serve --no-endit does not persist no_editor in config' );
+    my $readonly_config_data = json_decode($readonly_config);
+    ok( !exists $readonly_config_data->{web}{no_editor}, 'd2 serve --no-endit does not persist no_editor in config' );
     my $readonly_restart = json_decode( _run_in_home( $readonly_home, "$perl -I'$lib' '$dashboard' restart -o json --host 127.0.0.1 --port $readonly_port" ) );
     ok( $readonly_restart->{web_pid}, 'd2 restart keeps managing the no-editor web service' );
     for ( 1 .. _startup_probe_attempts() ) {
@@ -979,7 +980,8 @@ if ( !$UNDER_COVER ) {
     open my $noind_config_fh, '<', $noind_config_file or die "Unable to read $noind_config_file: $!";
     my $noind_config = do { local $/; <$noind_config_fh> };
     close $noind_config_fh;
-    unlike( $noind_config, qr/"no_indicators"\s*:\s*1/, 'd2 serve --no-indicator does not persist no_indicators in config' );
+    my $noind_config_data = json_decode($noind_config);
+    ok( !exists $noind_config_data->{web}{no_indicators}, 'd2 serve --no-indicator does not persist no_indicators in config' );
     my $noind_restart = json_decode( _run_in_home( $noind_home, "$perl -I'$lib' '$dashboard' restart -o json --host 127.0.0.1 --port $noind_port" ) );
     ok( $noind_restart->{web_pid}, 'd2 restart keeps managing the no-indicators web service' );
     my $post_restart_render;
