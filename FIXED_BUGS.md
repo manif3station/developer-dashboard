@@ -2,10 +2,12 @@
 
 ## Unreleased
 
-- Issue 742: A broad print rule for `.dashboard-nav-items` could hide
-  user-authored navigation that reused that class. The rule now matches only
-  the direct product navigation under `body > main`; a focused regression
-  checks that a colliding user navigation element remains outside the rule.
+- Issue 742: Broad print selectors for the product navigation and live-update
+  notice could hide user-authored content from page body or direct CODE output
+  when it reused the product class or notice ID. Product markup now carries
+  `data-dd-print-owned` markers, and the print rules target only those marked
+  direct children of `body > main`. The focused regression covers body and
+  CODE output collisions.
 
 - Issue 595: Windows owner-only ACL requests encoded unflagged native path and
   account bytes as Latin-1, changing characters outside ASCII before

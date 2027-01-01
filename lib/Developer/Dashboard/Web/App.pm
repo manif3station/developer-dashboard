@@ -6595,7 +6595,7 @@ sub _effective_current_page {
 # skipping runtime preparation only for literal raw fragments with no TT opener
 # and no CODE blocks; dynamic fragments retain normal request-context handling.
 # Input: page document object and runtime context hash reference.
-# Output: HTML fragment string.
+# Output: HTML fragment string in a product-owned wrapper marked for print CSS.
 sub _nav_items_html {
     my ( $self, %args ) = @_;
     my $page = $args{page} || return '';
@@ -6737,7 +6737,7 @@ sub _nav_items_html {
     }
 
     return '' if $items_html eq '';
-    return qq{<section class="dashboard-nav-items"><ul>} . $items_html . qq{</ul></section>};
+    return qq{<section class="dashboard-nav-items" data-dd-print-owned="navigation"><ul>} . $items_html . qq{</ul></section>};
 }
 
 # _saved_nav_items_snapshot_state($dashboards_roots)
@@ -8407,7 +8407,7 @@ sub _top_chrome_html {
       );
     my $ws_port = $self->_web_settings->{websocket_port} || 7531;
     my $script_html = $hide_indicators ? q{} : <<'HTML';
-<div id="bridge-disconnected" role="status" hidden style="margin:0 0 12px;padding:8px 12px;border:1px solid #b3261e;color:#b3261e">Live updates disconnected - reconnecting. The page may be showing stale data.</div>
+<div id="bridge-disconnected" data-dd-print-owned="live-update-notice" role="status" hidden style="margin:0 0 12px;padding:8px 12px;border:1px solid #b3261e;color:#b3261e">Live updates disconnected - reconnecting. The page may be showing stale data.</div>
 <script src="/js/websocket.js"></script>
 <script>
 (function() {

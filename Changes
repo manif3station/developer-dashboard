@@ -168,12 +168,13 @@ Unreleased
     measured bar height keeps the rail and focused fields clear at phone and
     desktop widths, while print restores both elements to normal flow.
   - Rendered-page printing uses a zero-margin Letter sheet and a white
-    product background. It hides product chrome, only direct product
-    navigation, and the live-update notice, and applies measured typography
-    and card geometry. Only the product card shadow is removed; user-authored
-    content, the editor route, and screen styling remain unchanged. The
-    focused regression and a 110-DPI Letter PDF comparison cover the reference
-    layout and long-content page flow.
+    product background. It hides product chrome and hides the product
+    navigation and live-update notice only through explicit ownership markers.
+    It applies measured typography and card geometry, removing only the
+    product card shadow. User-authored content, including direct CODE output,
+    the editor route, and screen styling remain unchanged. The focused
+    regression and a 110-DPI Letter PDF comparison cover the reference layout
+    and long-content page flow.
 
   - Collector loop children now wait for their committed identity before the
     first worker tick. Stale loop cleanup serialises with successor
