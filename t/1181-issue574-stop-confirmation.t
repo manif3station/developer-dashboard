@@ -542,6 +542,8 @@ SKIP: {
     my $configs = File::Spec->catdir( $fixture, 'configs' );
     make_path($configs);
     local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = '';
+    my $state_base = File::Spec->catdir( $fixture, 'state-base' );
+    local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $state_base;
     my $paths = Developer::Dashboard::PathRegistry->new(
         home => $fixture, cwd => $fixture );
     my $files = Developer::Dashboard::FileRegistry->new(paths => $paths);
@@ -669,6 +671,7 @@ SERVICE_FIXTURE
             { cwd => $fixture,
               env => { HOME => $fixture,
                 DEVELOPER_DASHBOARD_CONFIGS => $configs,
+                DEVELOPER_DASHBOARD_STATE_ROOT => $state_base,
                 DEVELOPER_DASHBOARD_WEB_SERVICE => 1,
                 DEVELOPER_DASHBOARD_RUNTIME_ROOT => $state_root,
                 DEVELOPER_DASHBOARD_RUNTIME_LAYERS => $runtime_layers },
@@ -708,6 +711,7 @@ SERVICE_FIXTURE
         my ( $generation, $service_pid, $helper_pid ) = @_;
         local $ENV{HOME} = $fixture;
         local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $configs;
+        local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $state_base;
         local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $state_root;
         local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = $runtime_layers;
         my $out = File::Spec->catfile( $fixture, "$generation.stop.out" );
@@ -758,6 +762,14 @@ SERVICE_FIXTURE
             diag "Issue 574 service path and state: "
               . ( $path_diag ne '' ? $path_diag : 'unavailable' );
             diag "Issue 574 controller state path: " . $files->web_state;
+            my $raw_state = '';
+            if ( open my $raw_state_fh, '<', $files->web_state ) {
+                local $/;
+                $raw_state = <$raw_state_fh> // '';
+                close $raw_state_fh;
+            }
+            diag "Issue 574 raw state after stop: "
+              . ( $raw_state ne '' ? $raw_state : 'unavailable' );
         }
         if ( open my $err_fh, '<', $err ) {
             local $/;
