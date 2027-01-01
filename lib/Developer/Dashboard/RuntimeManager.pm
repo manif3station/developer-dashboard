@@ -143,7 +143,7 @@ sub new {
 # Input: host, port, workers, ssl, and optional status.
 # Output: the state writer's true value or a propagated error.
 sub _write_web_starting_record {
-    my ( $self, $host, $port, $workers, $ssl, $status ) = @_;
+    my ( $self, $host, $port, $workers, $ssl, $status, $session ) = @_;
     $status = 'starting' if !defined $status;
     my %identity = $self->_record_identity_fields( $$, 'serve' );
     return 0 if !defined $identity{startticks} && !defined $identity{starttime};
@@ -154,9 +154,44 @@ sub _write_web_starting_record {
             started_at => _now_iso8601( tz => 'utc' ),
             status => $status, workers => $workers + 0,
             ssl => $ssl + 0,
+            %{ $session || {} },
             %identity,
         }
     );
+}
+
+# _web_session_flags(%args)
+# Issue 862: the serve session's editor and indicators values,
+# normalised for the web record. A key is carried only when the
+# caller defined it, so a start that never named the flags leaves
+# the record without them and the web app falls back to the
+# standing config for those keys, exactly as before.
+# Input: optional no_editor and no_indicators values.
+# Output: hash of the defined keys as 0 or 1 numbers.
+sub _web_session_flags {
+    my ( $self, %args ) = @_;
+    my %flags;
+    $flags{no_editor}     = $args{no_editor} ? 1 : 0     if defined $args{no_editor};
+    $flags{no_indicators} = $args{no_indicators} ? 1 : 0 if defined $args{no_indicators};
+    return %flags;
+}
+
+# _adopt_running_session_flags(%args)
+# Issue 862: a restart of a live session adopts the running
+# record's editor and indicators values unless the caller named
+# them itself - the flags were the session's, never the saved
+# config's, so the config cannot supply them on a restart.
+# Input: optional no_editor and no_indicators values.
+# Output: the input hash with any undefined key filled from the
+# current web record when that record carries it.
+sub _adopt_running_session_flags {
+    my ( $self, %args ) = @_;
+    return %args if defined $args{no_editor} && defined $args{no_indicators};
+    my $record = eval { $self->web_state } || {};
+    return %args if ref($record) ne 'HASH';
+    $args{no_editor}     = $record->{no_editor}     if !defined $args{no_editor}     && defined $record->{no_editor};
+    $args{no_indicators} = $record->{no_indicators} if !defined $args{no_indicators} && defined $record->{no_indicators};
+    return %args;
 }
 
 # _clear_own_web_starting_record()
@@ -197,6 +232,7 @@ sub start_web {
     my $ssl = $args{ssl} ? 1 : 0;
     die 'Worker count must be a positive integer' if $workers !~ /^\d+$/ || $workers < 1;
     my $foreground = $args{foreground} ? 1 : 0;
+    my %session = $self->_web_session_flags(%args);
 
     if ($foreground) {
         # Issue 479 hostile eight: a foreground serve is a
@@ -224,7 +260,7 @@ sub start_web {
         # running record itself, written early enough that a
         # stop during the build proves it; a failed build
         # clears it below. No second write replaces it.
-        $self->_write_web_starting_record( $host, $port, $workers, $ssl, 'running' )
+        $self->_write_web_starting_record( $host, $port, $workers, $ssl, 'running', \%session )
           or die "Dashboard foreground serve has no readable start token; no service was started\n";
         local $0 = $self->_web_process_title( $host, $port );
         my $server = eval { $self->{app_builder}->( host => $host, port => $port, workers => $workers, ssl => $ssl ) };
@@ -267,7 +303,7 @@ sub start_web {
     $running = undef if $running && ( $running->{pid} // 0 ) == $$;
     return $running->{pid}
       if $running
-      && $self->_running_web_satisfies_request( $running, $host, $port, $workers, $ssl );
+      && $self->_running_web_satisfies_request( $running, $host, $port, $workers, $ssl, %session );
 
     # Refuse over a standing service before SSL preparation can
     # rewrite the certificate files that service is using.
@@ -331,6 +367,7 @@ sub start_web {
             port    => $port,
             workers => $workers,
             ssl     => $ssl,
+            %session,
             starter_pid => $args{starter_pid},
         );
     }
@@ -340,6 +377,7 @@ sub start_web {
         port    => $port,
         workers => $workers,
         ssl     => $ssl,
+        %session,
         starter_pid => $args{starter_pid},
     );
 }
@@ -1345,6 +1383,7 @@ sub _start_web_background {
         port    => $port,
         workers => $workers,
         ssl     => $ssl,
+        $self->_web_session_flags(%args),
         starter_pid => $args{starter_pid},
     );
     require Developer::Dashboard::GoRoutine;
@@ -1563,6 +1602,7 @@ sub _start_web_background {
                     status       => 'running',
                     workers      => $workers + 0,
                     ssl          => $ssl + 0,
+                    $self->_web_session_flags(%args),
                     %{$identity},
                 };
                 return $self->_publish_spawned_web_state( $state, $pid, $anchor );
@@ -1634,6 +1674,7 @@ sub _start_web_windows_background {
         port    => $port,
         workers => $workers,
         ssl     => $ssl,
+        $self->_web_session_flags(%args),
         starter_pid => $args{starter_pid},
     );
     my $pid;
@@ -1787,6 +1828,7 @@ sub _start_web_windows_background {
             status       => 'running',
             workers      => $workers + 0,
             ssl          => $ssl + 0,
+            $self->_web_session_flags(%args),
             %{$identity},
         };
         return $self->_publish_spawned_web_state( $state, $pid, $anchor );
@@ -1821,12 +1863,20 @@ sub _start_web_windows_background {
 # and ssl flag.
 # Output: boolean true when the running service already satisfies the request.
 sub _running_web_satisfies_request {
-    my ( $self, $running, $host, $port, $workers, $ssl ) = @_;
+    my ( $self, $running, $host, $port, $workers, $ssl, %session ) = @_;
     return 0 if !defined $running->{host} || !defined $running->{port};
     return 0 if $running->{host} ne $host;
     return 0 if $running->{port} != $port;
     return 0 if defined $running->{workers} && $running->{workers} != $workers;
     return 0 if defined $running->{ssl} && $running->{ssl} != $ssl;
+    # Issue 862: a session flag the request names must match the
+    # running record's, on the same terms as workers and ssl - a
+    # serve asking for a different editor or indicators mode is
+    # not satisfied by the standing session.
+    return 0 if defined $session{no_editor} && defined $running->{no_editor}
+      && $running->{no_editor} != $session{no_editor};
+    return 0 if defined $session{no_indicators} && defined $running->{no_indicators}
+      && $running->{no_indicators} != $session{no_indicators};
     return 1;
 }
 
@@ -7602,6 +7652,7 @@ sub serve_all {
                 port       => $port,
                 workers    => $workers,
                 ssl        => $ssl,
+                $self->_web_session_flags(%args),
                 starter_pid => $args{starter_pid},
             );
         };
@@ -7625,6 +7676,7 @@ sub serve_all {
         port     => $port,
         workers  => $workers,
         ssl      => $ssl,
+        $self->_web_session_flags(%args),
         starter_pid => $args{starter_pid},
     );
     my @collectors = $self->start_collectors;
@@ -8243,6 +8295,10 @@ sub restart_all {
         $workers = $args{workers};
     }
     my $ssl = $args{ssl} ? 1 : 0;
+    # Issue 862: adopt the running record's session flags before
+    # the stop takes the record down, unless the caller named them.
+    my %session = $self->_adopt_running_session_flags(
+        $self->_web_session_flags(%args) );
     my %progress_args = defined $args{progress} ? ( progress => $args{progress} ) : ();
     my $stopped = $self->stop_all(%progress_args);
     my @collector_results = @{ $stopped->{collector_results} || [] };
@@ -8305,6 +8361,7 @@ sub restart_all {
         port     => $port,
         workers  => $workers,
         ssl      => $ssl,
+        %session,
         %progress_args,
     );
     return {
@@ -8416,6 +8473,10 @@ sub restart_target {
     );
 
     if ( $scope eq 'web' ) {
+        # Issue 862: as restart_all - the running record's session
+        # flags are adopted before the stop, unless named here.
+        my %session = $self->_adopt_running_session_flags(
+            $self->_web_session_flags(%args) );
         my $pid = $self->stop_web( progress => $args{progress} );
 
         # Issue 479 hostile nine A2, as restart_all: 0 left a
@@ -8449,6 +8510,7 @@ sub restart_target {
             port     => $port,
             workers  => $workers,
             ssl      => $ssl,
+            %session,
             progress => $args{progress},
         );
         $result{stopped_web_pid} = $pid;
@@ -10766,7 +10828,8 @@ sub _run_web_child {
     $ENV{DEVELOPER_DASHBOARD_WEB_SSL}     = $ssl;
     my $prepared_state = eval { $self->web_state } || {};
     my $preserve_prepared = $self->_valid_prepared_serve_record( $prepared_state, $host, $port );
-    my $child_record_written = $self->_write_web_starting_record( $host, $port, $workers, $ssl );
+    my %session = $self->_web_session_flags(%args);
+    my $child_record_written = $self->_write_web_starting_record( $host, $port, $workers, $ssl, undef, \%session );
     # A child that can prove its own token has replaced the handoff with its
     # own starting record. Subsequent status writes must follow that identity,
     # not the now-obsolete starter snapshot.
@@ -11514,6 +11577,13 @@ sub _background_web_command {
         $args{workers},
     );
     push @command, '--ssl' if $args{ssl};
+    # Issue 862: the session's editor and indicators values ride
+    # the same command line as host, port, workers and ssl, so the
+    # foreground child writes them into its own web record.
+    push @command, '--no-editor' if $args{no_editor};
+    push @command, '--editor' if defined $args{no_editor} && !$args{no_editor};
+    push @command, '--no-indicators' if $args{no_indicators};
+    push @command, '--indicators' if defined $args{no_indicators} && !$args{no_indicators};
     push @command, '--starter-pid', $args{starter_pid}
       if defined $args{starter_pid} && $args{starter_pid} =~ /\A\d+\z/;
     return @command;
@@ -13452,6 +13522,7 @@ sub _restart_web_with_retry {
     for my $attempt ( 1 .. $attempts ) {
         my $pid = eval { $self->start_web(
             host => $host, port => $port, workers => $workers, ssl => $ssl,
+            $self->_web_session_flags(%args),
             starter_pid => $args{starter_pid} ) };
         my $error = $@;
         if ( defined $pid ) {

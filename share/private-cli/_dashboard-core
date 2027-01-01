@@ -1456,12 +1456,17 @@ elsif ( $cmd eq 'serve' ) {
         'indicators!'   => \$indicators_enabled,
         'foreground!'   => \$foreground,
     );
+    # Issue 862: the session's editor and indicators values ride
+    # into serve_all, which records them in the serve's own web
+    # record; they are never saved back to the global settings.
     my $result = $runtime->serve_all(
-        foreground => $foreground,
-        host       => $host,
-        port       => $port,
-        workers    => $workers,
-        ssl        => $ssl,
+        foreground    => $foreground,
+        host          => $host,
+        port          => $port,
+        workers       => $workers,
+        ssl           => $ssl,
+        no_editor     => $editor_enabled ? 0 : 1,
+        no_indicators => $indicators_enabled ? 0 : 1,
     );
     if (!$foreground) {
         print json_encode($result);
@@ -1477,15 +1482,21 @@ elsif ( $cmd eq 'web-foreground' ) {
     my $workers = $settings->{workers};
     my $ssl = $settings->{ssl};
     my $starter_pid;
+    my $editor_enabled;
+    my $indicators_enabled;
     GetOptionsFromArray(
         \@ARGV,
         'host=s'    => \$host,
         'port=i'    => \$port,
         'workers=i' => \$workers,
         'ssl!'      => \$ssl,
+        'editor!'   => \$editor_enabled,
+        'endit!'    => \$editor_enabled,
+        'indicator!'  => \$indicators_enabled,
+        'indicators!' => \$indicators_enabled,
         'starter-pid=i' => \$starter_pid,
     );
-    die "Usage: d2 web-foreground [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl] [--starter-pid PID]\n" if @ARGV;
+    die "Usage: d2 web-foreground [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl] [--editor|--no-editor] [--indicators|--no-indicators] [--starter-pid PID]\n" if @ARGV;
     require Developer::Dashboard::SystemMenu::Runner;
     my $menu_platform = $^O eq 'darwin' ? 'macos'
       : $^O eq 'MSWin32' ? 'windows'
@@ -1503,6 +1514,8 @@ elsif ( $cmd eq 'web-foreground' ) {
             port       => $port,
             workers    => $workers,
             ssl        => $ssl,
+            ( defined $editor_enabled     ? ( no_editor     => $editor_enabled ? 0 : 1 )     : () ),
+            ( defined $indicators_enabled ? ( no_indicators => $indicators_enabled ? 0 : 1 ) : () ),
             starter_pid => $starter_pid,
         );
     } );

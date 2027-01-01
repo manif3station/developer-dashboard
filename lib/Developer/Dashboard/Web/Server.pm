@@ -287,6 +287,20 @@ sub _build_runner {
         '--env',    'deployment',
     );
 
+    if ( is_windows() && $self->{workers} > 1 ) {
+        # Issue 862, Gitar finding 2 upheld: the Standalone
+        # server Plack uses on Windows silently ignores
+        # --workers, so passing a configured count above one
+        # would claim an effect it never takes. The count is
+        # refused loudly here, before the runner runs and any
+        # listener stands, naming the count and the platform.
+        # A count of one is exactly what Standalone serves, so
+        # the single count below takes real effect and stands.
+        die "Dashboard web server refuses workers=$self->{workers} on Windows: "
+          . "the Standalone server ignores --workers, so the configured worker count "
+          . "would not take effect on this platform\n";
+    }
+
     push @options, '--workers', $self->{workers};
 
     if ( $self->{ssl} ) {
