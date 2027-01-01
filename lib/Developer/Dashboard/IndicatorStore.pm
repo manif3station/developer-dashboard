@@ -351,8 +351,7 @@ sub sync_collectors {
                 next if ref($job) ne 'HASH';
                 next if ref( $job->{indicator} ) ne 'HASH';
                 next if !defined $job->{name} || $job->{name} eq '' || $job->{disable};
-                my $name = $job->{indicator}{name};
-                $name = $job->{name} if !$name;
+                my $name = $job->{name};
                 if ( !$present{$name} ) {
                     $all_active_indicators_present = 0;
                     last;
@@ -552,8 +551,7 @@ sub _collector_sync_files_unchanged {
         next if ref($job) ne 'HASH';
         next if ref( $job->{indicator} ) ne 'HASH';
         next if !defined $job->{name} || $job->{name} eq '' || $job->{disable};
-        my $name = $job->{indicator}{name};
-        $name = $job->{name} if !$name;
+        my $name = $job->{name};
         return 0 if !$status_file_exists_by_name{$name};
     }
 
@@ -698,7 +696,14 @@ sub collector_indicator_candidate {
       if !defined $job->{name} || $job->{name} eq '';
 
     my $indicator = ref( $job->{indicator} ) eq 'HASH' ? $job->{indicator} : {};
-    my $name = $indicator->{name} ? $indicator->{name} : $job->{name};
+    # Issue 864, D4b name key (hostile-read loop-back): the
+    # write target's name is the indicator's own identity, the
+    # collector job's name - never the name key inside the
+    # config indicator object. A staged name there redirected
+    # the write onto another indicator's record; the key is
+    # ignored as an identity at every call site, this one
+    # included.
+    my $name = $job->{name};
     my $existing = ref( $opts{existing} ) eq 'HASH'
       ? $opts{existing}
       : eval { $self->get_indicator($name) } || {};
@@ -1199,7 +1204,10 @@ sub _indicator_matches {
 # Output: hash reference with needs_write, candidate, and comparison fields.
 sub _collector_sync_plan {
     my ( $self, $job, %opts ) = @_;
-    my $indicator_name = $job->{indicator}{name} || $job->{name};
+    # Issue 864, D4b name key: the sync plan resolves the
+    # indicator identity from the job's name alone, matching
+    # collector_indicator_candidate.
+    my $indicator_name = $job->{name};
     my $roots = ref( $opts{indicator_roots} ) eq 'ARRAY' ? $opts{indicator_roots} : undef;
     my $existing = $roots
       ? eval { $self->_get_indicator_from_roots( $indicator_name, $roots ) } || {}

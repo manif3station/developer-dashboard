@@ -177,7 +177,7 @@ sub run_once {
     # must never block or fake the run itself.
     if ( $self->{indicators} && ref( $job->{indicator} ) eq 'HASH' ) {
         my $existing_indicator = eval {
-            $self->{indicators}->get_indicator( $job->{indicator}{name} || $job->{name} );
+            $self->{indicators}->get_indicator( $job->{name} );
         } || {};
         my $running_payload = eval {
             $self->{indicators}->collector_indicator_candidate(
@@ -220,7 +220,7 @@ sub run_once {
 
         if ( $self->{indicators} && ref( $job->{indicator} ) eq 'HASH' ) {
             my $existing_indicator = eval {
-                $self->{indicators}->get_indicator( $job->{indicator}{name} || $job->{name} );
+                $self->{indicators}->get_indicator( $job->{name} );
             } || {};
             $indicator_payload = $self->{indicators}->collector_indicator_candidate(
                 $job,
