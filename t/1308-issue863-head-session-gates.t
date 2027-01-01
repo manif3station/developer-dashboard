@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 #
-# t/1305-issue863-head-session-gates.t
+# t/1308-issue863-head-session-gates.t
 #
 # Issue 863: HEAD/session/WebSocket gates (the 588 group 3 ticket),
 # as scoped by Ryan's ruling of 1 Jan 2027 on the ticket (comment
@@ -419,7 +419,7 @@ __END__
 
 =head1 NAME
 
-t/1305-issue863-head-session-gates.t - HEAD, session and skill-hook gates for issue 863
+t/1308-issue863-head-session-gates.t - HEAD, session and skill-hook gates for issue 863
 
 =head1 PURPOSE
 
@@ -444,7 +444,7 @@ transient action road, or the Dancer2 skill-hook loading changes.
 
 =head1 HOW TO USE
 
-  prove -lv t/1305-issue863-head-session-gates.t
+  prove -lv t/1308-issue863-head-session-gates.t
 
 =head1 WHAT USES IT
 
@@ -454,6 +454,6 @@ The repository test suite, through C<prove -lr t>.
 
 Run it together with the neighbouring session and route contracts:
 
-  prove -lv t/125-logout-login-tier-routing.t t/124-favicon-route.t t/1305-issue863-head-session-gates.t
+  prove -lv t/125-logout-login-tier-routing.t t/124-favicon-route.t t/1308-issue863-head-session-gates.t
 
 =cut
