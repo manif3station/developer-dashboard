@@ -281,7 +281,7 @@ is( $init_rc, 0, 'premise: d2 init succeeds in the staged home' )
     ok( $record && ( $record->{port} || 0 ) == $oneoff_port && ( $record->{ssl} || 0 ) == 1,
         'D2b premise: the one-off --ssl flag did take effect for this serve session' )
       or diag 'last web record: ' . json_encode( $record || {} );
-    is( $record->{workers}, $^O eq 'MSWin32' ? 1 : 2,
+    is( ( $record || {} )->{workers}, $^O eq 'MSWin32' ? 1 : 2,
         'D2b: the running record reports the effective worker count for this platform' );
     ok( _stop_and_wait_down($oneoff_port), 'D2b cleanup: d2 stop brings the one-off serve down' );
 
@@ -311,7 +311,7 @@ is( $init_rc, 0, 'premise: d2 init succeeds in the staged home' )
     ok( $record && ( $record->{port} || 0 ) == $project_port && ( $record->{ssl} || 0 ) == 1,
         'D3 premise: the project layer did steer this serve session (project port bound, project SSL on)' )
       or diag 'last web record: ' . json_encode( $record || {} );
-    is( $record->{workers}, $^O eq 'MSWin32' ? 1 : 5,
+    is( ( $record || {} )->{workers}, $^O eq 'MSWin32' ? 1 : 5,
         'D3: the running record reports the effective worker count for this platform' );
     ok( _stop_and_wait_down($project_port), 'D3 cleanup: d2 stop brings the project serve down' );
 
