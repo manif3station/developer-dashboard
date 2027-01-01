@@ -254,15 +254,26 @@ ok( !defined $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS},
         'D4a control: a plain top-level collector still projects' );
 }
 
-# D4a shadowing (attack F3): a hand-written _real beside the
-# genuine real skill fragment must not merge attacker fields
-# onto the genuine collector or replace it.
+# D4a shadowing (attack F3, delta correction): a hand-written
+# _real beside the genuine real skill fragment, staged with
+# every ride-through shape at once - an overridden interval,
+# an indicator, a command, a label, and a whole extra
+# collector. The assertion is the full projection: the menu
+# for this run is exactly the genuine collector with exactly
+# the fields the skill supplied, no more.
 {
     $config->save_global(
         {
             _real => {
                 collectors => [
-                    { name => 'good', interval => 999, indicator => { icon => 'X', macmenu => 1 } },
+                    {
+                        name      => 'good',
+                        interval  => 999,
+                        indicator => { icon => 'X', macmenu => 1 },
+                        command   => 'ATTACK-CMD',
+                        label     => 'ATTACK-LABEL',
+                    },
+                    { name => 'extra', interval => 5 },
                 ],
             },
         }
@@ -279,12 +290,13 @@ ok( !defined $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS},
     );
     my $merged = $config->load_global( skill_config_entries => \@entries );
     my $menu   = Developer::Dashboard::SystemMenu::_menu_collectors($merged);
-    my @good   = grep { ( $_->{name} // '' ) eq 'real.good' } @{$menu};
-    is( scalar(@good), 1, 'D4a: exactly one real.good reaches the menu when a hand-written _real stands beside the skill' );
-    my $job = $good[0] || {};
-    is( $job->{interval}, 60, 'D4a: the genuine real.good keeps its own interval against the hand-written _real' );
-    ok( !$job->{indicator},
-        'D4a: the genuine real.good carries no indicator the skill never supplied, against the hand-written _real' );
+    is( scalar( @{$menu} ), 1,
+        'D4a: the _real run projects exactly one collector, the genuine one' );
+    is_deeply(
+        $menu,
+        [ { name => 'real.good', interval => 60 } ],
+        'D4a: the projected collector is the genuine real.good field for field, nothing ridden through from the hand-written _real'
+    );
 }
 
 # ----------------------------------------------------------------
