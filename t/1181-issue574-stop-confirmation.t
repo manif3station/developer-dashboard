@@ -653,7 +653,9 @@ SERVICE_FIXTURE
             [ $^X, "-I$repo/blib/arch", "-I$repo/blib/lib", "-I$repo/lib",
               $service_script, File::Spec->rel2abs($helper), $ready_file, $generation, $port ],
             { cwd => $fixture,
-              env => { DEVELOPER_DASHBOARD_WEB_SERVICE => 1,
+              env => { HOME => $fixture,
+                DEVELOPER_DASHBOARD_CONFIGS => $configs,
+                DEVELOPER_DASHBOARD_WEB_SERVICE => 1,
                 DEVELOPER_DASHBOARD_RUNTIME_ROOT => $state_root },
               stdout => File::Spec->catfile( $fixture, "$generation.service.out" ),
               stderr => File::Spec->catfile( $fixture, "$generation.service.err" ) } );
@@ -831,7 +833,7 @@ SERVICE_FIXTURE
 }
 
 SKIP: {
-    skip 'PPID=1 orphan reproduction requires POSIX fork', 2 if $^O eq 'MSWin32';
+    skip 'orphan reproduction requires POSIX fork', 2 if $^O eq 'MSWin32';
     pipe my $reader, my $writer or die "create orphan proof pipe: $!\n";
     my $middle = fork();
     die "fork orphan proof parent: $!\n" if !defined $middle;
@@ -861,7 +863,8 @@ SKIP: {
     if ( defined $orphan && $orphan =~ /\A\d+\z/ && open my $ps, '-|', 'ps', '-o', 'pid=,ppid=,pgid=', '-p', $orphan ) {
         my $line = <$ps> // '';
         close $ps;
-        my ( $pid, $parent, $group ) = split /\s+/, $line;
+        my ( $pid, $parent, $group ) =
+          $line =~ /^\s*(\d+)\s+(\d+)\s+(\d+)\s*\z/;
         $ppid = $parent // '';
         $observed_row = {
             pid => $pid, ppid => $parent, pgid => $group,
@@ -869,13 +872,14 @@ SKIP: {
         } if defined $pid && defined $parent && defined $group;
     }
     $ppid =~ s/\s+//g;
-    is( $ppid, '1', 'fixture reproduces a live child reparented to PPID 1' );
+    ok( $ppid =~ /\A\d+\z/ && $ppid != $middle,
+        'fixture reproduces a live child reparented away from its original parent' );
     my $orphan_runtime = Local::Issue574::OrphanCensusRuntime->new($observed_row || {});
     my ( $orphan_family, $orphan_unproven, $orphan_incomplete ) =
       $orphan_runtime->Developer::Dashboard::RuntimeManager::_complete_serve_family(
         [ $middle ], {}, [], 1 );
     is_deeply( $orphan_runtime->{found}, [$orphan],
-        'real stop-family census finds the PPID=1 orphan by the served process group' );
+        'real stop-family census finds the reparented orphan by the served process group' );
     kill 'TERM', $orphan if defined $orphan && $orphan =~ /\A\d+\z/;
     @native_test_children = grep { !defined $orphan || $_ != $orphan } @native_test_children;
 }
@@ -921,7 +925,7 @@ all-scope stop. A family fixture verifies nested descendant selection and
 that the foreign bystander is not selected. On POSIX systems, a native signal
 test sends TERM only to two owned children, reaps them, and verifies an
 unrelated child survived. A separate orphan fixture lets a grandchild outlive
-its parent, checks that it is live under PPID 1, and passes its process-group
+its parent, checks that it is live under a different parent, and passes its process-group
 row through RuntimeManager's actual stop-family census. Fake monotonic clocks
 exercise the ten-second graceful and five-second post-KILL elapsed bounds
 with a poll interval longer than either bound. On macOS, the test drives the

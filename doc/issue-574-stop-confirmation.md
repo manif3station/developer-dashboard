@@ -30,7 +30,7 @@ that ticket test during implementation:
 d2 exec prove -j 10 -lv t/1181-issue574-stop-confirmation.t
 ```
 
-The ticket test reproduces a live PPID=1 orphan on POSIX hosts. On macOS it
+The ticket test reproduces a live reparented orphan on POSIX hosts. On macOS it
 drives the compiled helper through its JSON protocol and verifies a rendered
 detail window. A test-owned foreground process starts another native helper as
 its child, publishes the exact serve identity through FileRegistry, and opens
