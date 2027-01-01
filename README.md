@@ -1200,6 +1200,8 @@ mistaken for a quiet family census. The native macOS Issue 574 proof starts a
 detail-open helper as a child of a registered foreground fixture, invokes
 `d2 stop web`, checks that the service and helper are absent from the process
 census, then starts a fresh foreground and helper.
+The bounded POSIX census skips pid-zero or pgid-zero kernel rows; malformed
+ordinary process rows leave the census unavailable.
 Web-state and collector publication locks poll nonblocking against the shared
 stop deadline and retain state when the lock cannot be acquired in time.
 Collector status and log locks use the same deadline during stop operations and

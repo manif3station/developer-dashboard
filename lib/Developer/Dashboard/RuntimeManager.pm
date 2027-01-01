@@ -5648,13 +5648,15 @@ sub _proc_tree_rows {
 # Reads the POSIX process table when procfs is unavailable, including macOS.
 # Input: RuntimeManager object reference.
 # Output: an array reference of pid, parent pid, process group, state and UTC
-# start-time records, or undef when the listing cannot be trusted.
+# start-time records, or undef when the listing cannot be trusted. Kernel
+# rows with pid or process group zero are ignored before start-time parsing.
 sub _posix_process_tree_rows {
     my ($self) = @_;
     local $ENV{LC_ALL} = 'C';
     local $ENV{TZ} = 'UTC';
     my ( $stdout, $stderr, $exit ) = capture {
-        system 'ps', '-axo', 'pid=,ppid=,pgid=,stat=,lstart=';
+        _bounded_system 'ps', '-axo', 'pid=,ppid=,pgid=,stat=,lstart=';
+        return $? >> 8;
     };
     return if !defined $exit || $exit != 0 || !defined $stdout || $stdout eq '';
 
@@ -5665,6 +5667,9 @@ sub _posix_process_tree_rows {
     my @rows;
     for my $line ( split /\n/, $stdout ) {
         next if $line =~ /^\s*\z/;
+        my ( $row_pid, $row_pgid ) =
+          $line =~ /^\s*(\d+)\s+\d+\s+(\d+)\b/;
+        next if defined $row_pid && ( $row_pid < 1 || $row_pgid < 1 );
         my ( $pid, $ppid, $pgid, $state, $dow, $mon, $day, $hour, $minute, $second, $year ) =
           $line =~ /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})\s*\z/;
         return if !defined $year;
@@ -5679,7 +5684,6 @@ sub _posix_process_tree_rows {
           || $utc[1] != $minute
           || $utc[0] != $second
           || $weekday[ $utc[6] ] ne $dow;
-        return if $pid < 1 || $pgid < 1;
         push @rows, {
             pid     => $pid + 0,
             ppid    => $ppid + 0,

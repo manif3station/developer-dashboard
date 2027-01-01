@@ -8,6 +8,8 @@
   refuses failed or malformed output; the native macOS test opens detail in a
   service-owned helper, invokes public `d2 stop web`, confirms the family is
   absent from the census, and verifies a fresh foreground/helper can start.
+  The bounded census skips pid-zero and pgid-zero kernel rows while malformed
+  ordinary process rows remain an unavailable census.
 
 - Issue 766: WebSocket hook execution blocked the serving loop, and hook
   results with repeated basenames could overwrite earlier layers. Hooks now

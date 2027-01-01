@@ -17,9 +17,11 @@ All-scope stop also fails closed if that structured collector list is absent.
 
 On POSIX hosts without procfs, RuntimeManager reads a complete `ps` process
 listing with parent pid, process group, state, and UTC start time. A command
-failure or malformed row leaves the census unavailable, so it cannot be
-reported as an empty family. This supplies macOS with the process-family
-evidence needed for exact identity checks and bounded stop confirmation.
+failure or malformed ordinary process row leaves the census unavailable, so it
+cannot be reported as an empty family. Pid-zero or pgid-zero kernel rows are
+skipped even when they have no usable start token. This supplies macOS with the
+process-family evidence needed for exact identity checks and bounded stop
+confirmation.
 
 The regression coverage is in `t/1181-issue574-stop-confirmation.t`. Run only
 that ticket test during implementation:

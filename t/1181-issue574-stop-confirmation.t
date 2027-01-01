@@ -270,28 +270,50 @@ my $expected_ps_rows = [
 ];
 {
     no warnings qw(redefine once);
+    my $bounded_ps_called = 0;
     local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return 0; };
-    local *Developer::Dashboard::RuntimeManager::capture = sub {
-        return ( $ps_fixture, '', 0 );
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0; };
+    local *Developer::Dashboard::RuntimeManager::_bounded_system = sub {
+        $bounded_ps_called++;
+        print $ps_fixture;
+        $? = 0;
+        return 0;
     };
     my $ps_rows = $ps_runtime->_proc_tree_rows;
     is_deeply( $ps_rows, $expected_ps_rows,
         'a POSIX process listing supplies parent, group, state and exact start tokens without procfs' );
-    local *Developer::Dashboard::RuntimeManager::capture = sub {
-        return ( '', 'ps denied', 256 );
+    ok( $bounded_ps_called,
+        'the POSIX process census uses the bounded external-command path' );
+    local *Developer::Dashboard::RuntimeManager::_bounded_system = sub {
+        $? = 256;
+        return $?;
     };
     ok( !defined $ps_runtime->_proc_tree_rows,
         'a failed POSIX process listing remains unavailable rather than an empty census' );
-    local *Developer::Dashboard::RuntimeManager::capture = sub {
-        return ( "101 1 101 S not-a-start-time\n", '', 0 );
+    local *Developer::Dashboard::RuntimeManager::_bounded_system = sub {
+        print "101 1 101 S not-a-start-time\n";
+        $? = 0;
+        return 0;
     };
     ok( !defined $ps_runtime->_proc_tree_rows,
         'a malformed POSIX process row invalidates the census instead of being skipped' );
-    local *Developer::Dashboard::RuntimeManager::capture = sub {
-        return ( "101 1 101 S Mon Feb 31 10:11:12 2026\n", '', 0 );
+    local *Developer::Dashboard::RuntimeManager::_bounded_system = sub {
+        print "101 1 101 S Mon Feb 31 10:11:12 2026\n";
+        $? = 0;
+        return 0;
     };
     ok( !defined $ps_runtime->_proc_tree_rows,
         'a normalised invalid calendar date cannot become a process start token' );
+    local *Developer::Dashboard::RuntimeManager::_bounded_system = sub {
+        print
+          "0 0 0 S kernel-task-no-start-token\n"
+          . "101 1 101 S Mon Dec 21 10:11:12 2026\n"
+          . "102 1 0 S helper-no-start-token\n";
+        $? = 0;
+        return 0;
+    };
+    is_deeply( $ps_runtime->_proc_tree_rows, [ $expected_ps_rows->[0] ],
+        'pid-zero and pgid-zero kernel rows are skipped while valid rows remain judgeable' );
 }
 
 my ( $no_collectors_exit ) = run_lifecycle( 'stop', {
@@ -469,9 +491,9 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'native macOS helper integration requires macOS', 22 if $^O ne 'darwin';
+    skip 'native macOS helper integration requires macOS', 23 if $^O ne 'darwin';
     my $helper = File::Spec->catfile( 'blib', 'arch', 'auto', 'Developer', 'Dashboard', 'system_menu_helper' );
-    skip "native macOS helper was not built at $helper", 22 if !-x $helper;
+    skip "native macOS helper was not built at $helper", 23 if !-x $helper;
     my $start_helper = sub {
         my ( $out, $in );
         my $pid = open2( $out, $in, $helper );
@@ -596,9 +618,9 @@ die "native helper detail did not present\n" if !$presented;
 my $paths = Developer::Dashboard::PathRegistry->new;
 my $files = Developer::Dashboard::FileRegistry->new(paths => $paths);
 my $runtime = bless { files => $files, paths => $paths }, 'Developer::Dashboard::RuntimeManager';
-my $identity = $runtime->_record_identity_fields($$, 'serve');
+    my %identity = $runtime->_record_identity_fields($$, 'serve');
 $runtime->_write_web_state({
-    %{$identity}, pid => $$, status => 'running', host => '127.0.0.1',
+        %identity, pid => $$, status => 'running', host => '127.0.0.1',
     port => $port, workers => 1, ssl => 0, generation => $generation,
 });
 open my $ready_fh, '>', $ready_file or die "write fixture ready file: $!\n";
@@ -629,7 +651,7 @@ SERVICE_FIXTURE
         local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $configs;
         my $service = Developer::Dashboard::GoRoutine::spawn(
             [ $^X, "-I$repo/blib/arch", "-I$repo/blib/lib", "-I$repo/lib",
-              $service_script, $helper, $ready_file, $generation, $port ],
+              $service_script, File::Spec->rel2abs($helper), $ready_file, $generation, $port ],
             { cwd => $fixture,
               env => { DEVELOPER_DASHBOARD_WEB_SERVICE => 1,
                 DEVELOPER_DASHBOARD_RUNTIME_ROOT => $state_root },
@@ -685,7 +707,7 @@ SERVICE_FIXTURE
             }
             select undef, undef, undef, 0.1;
         }
-        if ( !$finished ) {
+        if ( !defined $finished ) {
             kill 'TERM', $stopper;
             my $term_deadline = time + 5;
             while ( time < $term_deadline && waitpid( $stopper, WNOHANG ) == 0 ) {
@@ -747,13 +769,14 @@ SERVICE_FIXTURE
       if !$service_two || !$helper_two;
     ok( $service_two != $service_one && $helper_two != $helper_one,
         'restart publishes new foreground and native helper process identities' );
-    my ( $stopped_two, $result_two, $service_gone_two, $helper_gone_two )
+    my ( $stopped_two, $result_two, $service_gone_two, $helper_gone_two,
+      $family_census_empty_two )
       = $stop_fixture->( 'second', $service_two, $helper_two );
     ok( $stopped_two && ref($result_two) eq 'HASH'
           && ref($result_two->{web}) eq 'HASH'
           && $result_two->{web}{status} eq 'stopped',
         'the restarted detail-open family also stops through public d2' );
-    ok( $service_gone_two && $helper_gone_two,
+    ok( $service_gone_two && $helper_gone_two && $family_census_empty_two,
         'the restarted foreground and helper are both gone after confirmation' );
     @native_test_children = grep {
         $_ != $service_one && $_ != $helper_one
@@ -787,6 +810,9 @@ SERVICE_FIXTURE
     ok( $reaped, 'native helper exits and is reaped inside the ten-second TERM bound' );
     close $in;
     @native_test_children = grep { $_ != $pid } @native_test_children;
+    my $post_stop_rows = $runtime->_identity_rows;
+    ok( defined $post_stop_rows,
+        'native post-stop family census is available before judging absence' );
     my ( $family_stopped, $family_unproven, $family_incomplete ) =
       $runtime->_complete_serve_family( [$pid], {}, [$pid], 1 );
     is_deeply( $family_stopped, [], 'native post-stop census finds no helper family survivor' );
