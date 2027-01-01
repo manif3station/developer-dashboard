@@ -1903,6 +1903,7 @@ my $immediate_cancel_client = {
 my $immediate_cancel_identity = 'cmd:named:zero-skill.0?immediate-cancel';
 my $immediate_cancel_producer = {
     kind => 'cmd', identity => $immediate_cancel_identity, hook_pending => 1,
+    pid => 9171, termination_targets => { 9171 => 1 },
     last_empty_at => time() - 2, subscribers => {}, replacement_queue => [
         {
             parsed => $replacement_competing_parsed,
@@ -1915,7 +1916,12 @@ $immediate_cancel_state->{clients}{917} = $immediate_cancel_client;
 $immediate_cancel_state->{producers}{$immediate_cancel_identity} = $immediate_cancel_producer;
 {
     local *Developer::Dashboard::WebSocket::_table_snapshot = sub { return ( [], [], 0 ) };
-    local *Developer::Dashboard::WebSocket::_termination_term_step = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_termination_term_step = sub {
+        my ( undef, undef, $producer ) = @_;
+        $producer->{pid} = undef;
+        delete $producer->{termination_targets};
+        return 1;
+    };
     local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
     Developer::Dashboard::WebSocket::_reap_idle( { idle_seconds => 1 }, $immediate_cancel_state );
 }
@@ -2487,6 +2493,136 @@ diag( 'Cleanup retry warnings: ' . join( ' | ', @retry_warnings ) )
   if @retry_warnings != 1;
 is( scalar @retry_warnings, 1, 'failed cleanup is reported once before successful retry' );
 
+my $idle_cleanup_calls = 0;
+my @idle_cleanup_warnings;
+my $idle_cleanup_identity = 'idle-cleanup-replacement';
+my $idle_cleanup_producer = {
+    kind => 'cmd', command => 'idle-cleanup-replacement', identity => $idle_cleanup_identity,
+    pid => 23456, terminating_at => time() - 10, killed => 1,
+    termination_targets => {}, subscribers => {}, result_channel_files => [ { path => 'idle-result' } ],
+};
+my $idle_cleanup_state = {
+    producers => { $idle_cleanup_identity => $idle_cleanup_producer }, dying => [], dirty => 0,
+};
+{
+    local *Developer::Dashboard::WebSocket::process_exited = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_collect_ended_producer = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_termination_standing = sub { return 0 };
+    local *Developer::Dashboard::Runtime::Result::release_channel_files = sub {
+        $idle_cleanup_calls++;
+        die "synthetic idle result cleanup failure\n" if $idle_cleanup_calls == 1;
+        return 1;
+    };
+    local $SIG{__WARN__} = sub { push @idle_cleanup_warnings, join '', @_ };
+    Developer::Dashboard::WebSocket::_reap_idle( { idle_seconds => 1 }, $idle_cleanup_state );
+    ok( !exists $idle_cleanup_state->{producers}{$idle_cleanup_identity},
+        'idle producer with failed file cleanup releases its active identity slot' );
+    is( scalar @{ $idle_cleanup_state->{dying} }, 1,
+        'idle producer stays in the dying list while result-file cleanup is pending' );
+    ok( $idle_cleanup_producer->{files_cleanup_pending},
+        'idle producer records pending result-file cleanup for the next tick' );
+    my $replacement_producer = {
+        kind => 'cmd', identity => $idle_cleanup_identity, subscribers => {},
+    };
+    $idle_cleanup_state->{producers}{$idle_cleanup_identity} = $replacement_producer;
+    Developer::Dashboard::WebSocket::_tick_command( { idle_seconds => 1 }, $idle_cleanup_state,
+        $idle_cleanup_producer );
+    is( $idle_cleanup_state->{producers}{$idle_cleanup_identity}, $replacement_producer,
+        'old producer cleanup retry does not remove a replacement under the same identity' );
+}
+is( $idle_cleanup_calls, 2, 'idle producer cleanup is retried after replacement' );
+is( scalar @{ $idle_cleanup_state->{dying} }, 0,
+    'idle producer leaves the dying list after cleanup retry succeeds' );
+is( scalar @idle_cleanup_warnings, 1,
+    'idle cleanup failure is reported once before the retry succeeds' );
+
+my $replace_cleanup_calls = 0;
+my @replace_cleanup_warnings;
+my $replace_cleanup_identity = 'replacement-cleanup';
+my $replace_cleanup_old = {
+    kind => 'cmd', command => 'old-command', identity => $replace_cleanup_identity,
+    subscribers => {}, termination_targets => {}, result_channel_files => [ { path => 'old-result' } ],
+};
+my $replace_cleanup_new = {
+    kind => 'cmd', command => 'new-command', identity => $replace_cleanup_identity,
+    subscribers => {},
+};
+my $replace_cleanup_state = {
+    producers => { $replace_cleanup_identity => $replace_cleanup_new }, dying => [], dirty => 0,
+};
+{
+    local *Developer::Dashboard::WebSocket::_table_snapshot = sub { return ( [], [], 0 ) };
+    local *Developer::Dashboard::WebSocket::_termination_term_step = sub { return 1 };
+    local *Developer::Dashboard::Runtime::Result::release_channel_files = sub {
+        $replace_cleanup_calls++;
+        die "synthetic replacement result cleanup failure\n" if $replace_cleanup_calls == 1;
+        return 1;
+    };
+    local $SIG{__WARN__} = sub { push @replace_cleanup_warnings, join '', @_ };
+    Developer::Dashboard::WebSocket::_replace_id_run(
+        $replace_cleanup_state, $replace_cleanup_old, $replace_cleanup_new );
+    is( $replace_cleanup_state->{producers}{$replace_cleanup_identity}, $replace_cleanup_new,
+        'replacement keeps the new producer in the active identity slot after old cleanup fails' );
+    is( scalar @{ $replace_cleanup_state->{dying} }, 1,
+        'replacement retains the old producer for a result-file cleanup retry' );
+    Developer::Dashboard::WebSocket::_tick_command( { idle_seconds => 1 }, $replace_cleanup_state,
+        $replace_cleanup_old );
+}
+is( $replace_cleanup_calls, 2, 'replaced producer retries result-file cleanup on its next tick' );
+is( scalar @{ $replace_cleanup_state->{dying} }, 0,
+    'replaced producer leaves the dying list after cleanup retry succeeds' );
+is( $replace_cleanup_state->{producers}{$replace_cleanup_identity}, $replace_cleanup_new,
+    'replaced producer cleanup cannot remove the new active producer' );
+is( scalar @replace_cleanup_warnings, 1,
+    'replacement cleanup failure is reported once before the retry succeeds' );
+
+my $shutdown_cleanup_producer = {
+    kind => 'cmd', identity => 'shutdown-cleanup-pending', result_channel_files => [ { path => 'shutdown-result' } ],
+};
+my $shutdown_cleanup_state = {
+    producers => { 'shutdown-cleanup-pending' => $shutdown_cleanup_producer },
+    dying => [], clients => {},
+};
+my $shutdown_cleanup_failures;
+{
+    local *Developer::Dashboard::WebSocket::_terminate_with_escalation = sub { return () };
+    local *Developer::Dashboard::WebSocket::_close_producer_files = sub { return 0 };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    $shutdown_cleanup_failures = Developer::Dashboard::WebSocket::_teardown_serving_state(
+        { stop_failure => 0 }, $shutdown_cleanup_state );
+}
+like( join( "\n", @{$shutdown_cleanup_failures} ), qr/result channel file cleanup remains pending/,
+    'shutdown reports false result-file cleanup instead of swallowing it' );
+ok( exists $shutdown_cleanup_state->{producers}{'shutdown-cleanup-pending'},
+    'shutdown retains producer ownership when result-file cleanup fails' );
+
+my $close_failure_path = File::Spec->catfile( $state, 'close-failure-result.tmp' );
+open my $close_failure_path_fh, '>', $close_failure_path
+  or die "Unable to create result close-failure fixture $close_failure_path: $!";
+close $close_failure_path_fh or die "Unable to close result close-failure fixture: $!";
+my $close_failure_handle = tie *Issue766CloseFailureFH, 'Issue766::CloseFailureHandle';
+my $close_failure_files = [ {
+    handle => \*Issue766CloseFailureFH,
+    path => $close_failure_path,
+    temp_path => $close_failure_path,
+} ];
+my $close_failure_error = '';
+eval { Developer::Dashboard::Runtime::Result::release_channel_files($close_failure_files); 1 }
+  or $close_failure_error = $@;
+like( $close_failure_error, qr/Unable to close result file handle/,
+    'result handle close failure remains visible' );
+ok( !defined $close_failure_files->[0]{handle},
+    'failed close is not retained for an invalid repeated close' );
+ok( !-e $close_failure_path, 'result tempfile unlink is attempted after its close fails' );
+my $close_retry_error = '';
+eval { Developer::Dashboard::Runtime::Result::release_channel_files($close_failure_files); 1 }
+  or $close_retry_error = $@;
+is( $close_retry_error, '', 'remaining result cleanup can complete after the close failure is reported' );
+is( $close_failure_handle->{close_count}, 1,
+    'result cleanup does not retry close on the already closed handle' );
+undef $close_failure_handle;
+untie *Issue766CloseFailureFH;
+
 {
     local %ENV = %ENV;
     local $Developer::Dashboard::Runtime::Result::CHANNEL_USE_NAMED_PATH = 1;
@@ -2530,6 +2666,17 @@ ok( !$dispatch->command_spec( 'zero-skill', '' ), 'empty command does not resolv
 ok( !$dispatch->command_spec( 'zero-skill', undef ), 'undefined command does not resolve' );
 
 done_testing();
+
+{
+    package Issue766::CloseFailureHandle;
+    sub TIEHANDLE { return bless { close_count => 0 }, shift }
+    sub CLOSE {
+        my ($self) = @_;
+        $self->{close_count}++;
+        return 0 if $self->{close_count} == 1;
+        return 1;
+    }
+}
 
 __END__
 
@@ -2624,6 +2771,9 @@ Keep the injected unlink failure case separate so cleanup errors stay visible
 while a later result-channel update remains usable. Keep the producer teardown
 failure case pinning its explicit warning and queue cleanup. Keep the
 finalization failure case proving the ended identity is free while the producer
-record remains retained until a later result-file cleanup retry succeeds.
+record remains retained until a later result-file cleanup retry succeeds. Keep
+the idle-termination and replacement retry cases separate, prove shutdown does
+not swallow a false cleanup result, and ensure a handle whose close fails is
+not closed a second time while its tempfile cleanup remains retryable.
 
 =cut

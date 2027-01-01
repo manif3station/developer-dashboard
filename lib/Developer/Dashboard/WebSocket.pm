@@ -1151,9 +1151,7 @@ sub _replace_id_run {
     if ( !$old->{pid} && !$old->{escape_warned}
         && !keys %{ $old->{termination_targets} || {} } )
     {
-        _close_producer_files($old);
-        delete $state->{producers}{ $old->{identity} };
-        $state->{dirty} = 1;
+        _finish_ended_producer( $state, $old );
     }
     return;
 }
@@ -1192,6 +1190,24 @@ sub _displace_terminating {
       if !grep { $_ == $producer } @{ $state->{dying} || [] };
     $state->{dirty} = 1;
     return;
+}
+
+# _finish_ended_producer($state, $producer)
+# Releases an ended producer or retains it for a later result-file cleanup
+# retry while freeing its identity for a replacement producer.
+# Input: serving state and ended producer record.
+# Output: true when the producer was forgotten, false while cleanup is pending.
+sub _finish_ended_producer {
+    my ( $state, $producer ) = @_;
+    if ( !_close_producer_files($producer) ) {
+        _displace_terminating( $state, $producer );
+        $producer->{files_cleanup_pending} = 1;
+        $state->{dirty} = 1;
+        return 0;
+    }
+    _forget_producer( $state, $producer );
+    $state->{dirty} = 1;
+    return 1;
 }
 
 # _forget_producer($state, $producer)
@@ -1594,10 +1610,12 @@ sub _serve_loop {
         chomp $error;
         @failures = ("the producer teardown threw: $error");
     }
-    _report_stop_failure( $cfg, $_ ) for @failures;
     for my $producer ( _all_producers($state) ) {
-        _close_producer_files($producer);
+        if ( !_close_producer_files($producer) ) {
+            push @failures, 'producer result channel file cleanup remains pending';
+        }
     }
+    _report_stop_failure( $cfg, $_ ) for @failures;
     for my $client ( values %{ $state->{clients} } ) {
         _close_client_socket( $client->{sock} );
     }
@@ -1644,9 +1662,11 @@ sub _teardown_serving_state {
         @failures = ("the producer teardown threw: $error");
     }
     for my $producer ( _all_producers($state) ) {
-        my $closed = eval { _close_producer_files($producer); 1 };
-        if (!$closed) {
+        my $released;
+        my $closed = eval { $released = _close_producer_files($producer); 1 };
+        if ( !$closed || !$released ) {
             my $error = $@ || 'unknown producer file cleanup error';
+            $error = 'result channel file cleanup remains pending' if $closed && !$released;
             chomp $error;
             push @failures, "the producer files could not be closed: $error";
         }
@@ -5575,11 +5595,9 @@ sub _refuse_pending_command {
         delete $client->{subs}{ $producer->{identity} };
         delete $producer->{subscribers}{$fd};
     }
-    _close_producer_files($producer);
-    _forget_producer( $state, $producer );
+    _finish_ended_producer( $state, $producer );
     _start_queued_id_replacement( $cfg, $state, $producer, $replacement_for, $dispatcher )
       if $replacement_for && @{ $producer->{replacement_queue} || [] };
-    $state->{dirty} = 1;
     return;
 }
 
@@ -5710,9 +5728,7 @@ sub _reap_idle {
                 {
                     _refuse_cancelled_replacements( $state, $producer )
                       if $producer->{hook_cancelled};
-                    _close_producer_files($producer);
-                    _forget_producer( $state, $producer );
-                    $state->{dirty} = 1;
+                    _finish_ended_producer( $state, $producer );
                 }
             }
             elsif ( !$producer->{pid} && $set_gone ) {
@@ -5721,9 +5737,7 @@ sub _reap_idle {
                 # to keep the record.
                 _refuse_cancelled_replacements( $state, $producer )
                   if $producer->{hook_cancelled};
-                _close_producer_files($producer);
-                _forget_producer( $state, $producer );
-                $state->{dirty} = 1;
+                _finish_ended_producer( $state, $producer );
             }
             next;
         }
@@ -5741,8 +5755,7 @@ sub _reap_idle {
             $producer->{terminating_at} = $now;
             if ( !$producer->{pid} && !$producer->{termination_targets} ) {
                 _refuse_cancelled_replacements( $state, $producer );
-                _close_producer_files($producer);
-                _forget_producer( $state, $producer );
+                _finish_ended_producer( $state, $producer );
             }
             $state->{dirty} = 1;
             next;
@@ -5774,9 +5787,7 @@ sub _reap_idle {
             if ( !$producer->{pid} && !$producer->{escape_warned}
                 && !$producer->{termination_targets} )
             {
-                _close_producer_files($producer);
-                _forget_producer( $state, $producer );
-                $state->{dirty} = 1;
+                _finish_ended_producer( $state, $producer );
             }
         }
     }

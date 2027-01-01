@@ -39,7 +39,11 @@
   unlink a result file the first command still needs. A channel release failure
   during producer teardown stays visible as a warning and does not prevent
   queued input cleanup. The ended producer leaves its active identity slot but
-  remains retained for a later cleanup retry before it is forgotten.
+  remains retained for a later cleanup retry before it is forgotten. Idle
+  termination and replacement now preserve that ownership until cleanup
+  succeeds, and shutdown reports false cleanup results instead of publishing a
+  clean stop. A failed result-handle close is reported once and is not retried
+  on the invalid handle while tempfile removal continues.
 
 - Issue 595: Windows owner-only ACL requests encoded unflagged native path and
   account bytes as Latin-1, changing characters outside ASCII before

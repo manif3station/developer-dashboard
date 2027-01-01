@@ -37,6 +37,9 @@ Unreleased
     Producer teardown reports a channel release failure as an explicit warning,
     clears queued input, leaves the ended producer out of the active identity
     slot, and retries owned file cleanup on a later tick before forgetting it.
+    Idle termination and replacement retain producer file ownership on cleanup
+    failure, shutdown reports false cleanup results, and a failed handle close
+    is not repeated while tempfile cleanup continues.
     Command-zero coverage verifies
     that a terminating exact-identity run queues behind its active replacement,
     both path encodings, request-file transport, inherited runtime isolation

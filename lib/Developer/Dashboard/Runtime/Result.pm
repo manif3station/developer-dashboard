@@ -94,10 +94,9 @@ sub release_channel_files {
     for my $file ( @{$files} ) {
         next if ref($file) ne 'HASH';
         if ( $file->{handle} ) {
-            if ( close $file->{handle} ) {
-                $file->{handle} = undef;
-            }
-            else {
+            my $handle = $file->{handle};
+            $file->{handle} = undef;
+            if ( !close $handle ) {
                 push @errors, "Unable to close result file handle for $file->{path}: $!";
             }
         }

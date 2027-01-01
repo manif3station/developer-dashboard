@@ -53,8 +53,11 @@ confused with an absent or empty name.
   LAST_RESULT channels until teardown, so another command preflight cannot
   remove files the running command still needs. A channel release failure
   remains visible as a warning and does not prevent queued input cleanup. The
-  ended producer leaves its active identity slot and stays retained until a
-  later cleanup retry succeeds.
+  ended producer leaves its active identity slot and stays retained for a
+  later cleanup retry through idle termination and replacement; shutdown
+  reports a cleanup failure and keeps its producer ownership state. A result
+  handle whose close fails is not closed a second time, while remaining
+  tempfile cleanup can still be retried.
   Invalid WebSocket frame text remains rejected by the frame decoder.
 - Unsubscribing a queued replacement removes only that queued request. Any
   standing command subscription the client already holds remains attached and
