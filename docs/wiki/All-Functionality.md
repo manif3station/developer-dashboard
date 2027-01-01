@@ -70,15 +70,15 @@ repository; no single summed feature number is claimed.
 | Local admin | Loopback origin with a loopback host, or a listed alias, needs no password | [Access](Access) |
 | Helper logins | Explicit accounts for shared or forwarded access; login keeps the requested path and query | [Access](Access) |
 | Outsider default | On an authorised route, `401` with an empty body and no login form until a helper user exists; not every path - the favicon, logout, a login POST, cross-site, machine API, framework 404 and 405 and the SSL redirect can each answer otherwise, with the qualifications in HTTP-API | [Access](Access) |
-| Helper sessions | File-backed, bound to the remote address, expiring; logout ends that one session and deletes the named account record; removal revokes no issued session | [Access](Access) |
+| Helper sessions | File-backed, bound to the remote address, and expiring; logout ends only the presented session and keeps the account; password rotation and account removal revoke issued sessions | [Access](Access) |
 | Password storage | PBKDF2-HMAC-SHA256, 210,000 iterations, native OpenSSL where available, same format either way | [Features](Features) |
 | Cross-site checks | Origin or Referer on state-changing requests, and `Sec-Fetch-Site` on every method the check reaches, before trust tiers; where a Host stands a trusted local alias counts only on its effective port, so another localhost port is foreign - not one choke point over everything: the SSL redirect, the framework 404 and 405 and the served GET favicon precede or bypass it | [Access](Access) |
 | HTTPS | `serve --ssl` with a generated self-signed certificate, SAN profile from host and config, HTTP redirected, older certs rotated; POSIX backend teardown bounded - TERM, five seconds grace, KILL, five seconds confirming, verified group only, survivor warned by id | [Features](Features) |
 | API keys | `d2 api` list, add and remove groups; raw secret hashed, exact routes, child-layer tombstones, `-o json` | [Access](Access) |
 | Machine auth | `X-DD-API-Key` and `X-DD-API-Secret` on registered Ajax routes; wrong credentials get `403` JSON | [Namespacing](Namespacing) |
 | Transient URL policy | Token and atoken browser execution `403` unless `DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS` is on | [Namespacing](Namespacing) |
-| Logout | `/logout` deletes the helper session and account, expires the cookie, and redirects by tier, cross-site checks first | [HTTP-API](HTTP-API) |
-| Password rotation | `d2 auth add-user` again under the same username rewrites the record with a fresh salt; an issued session is not ended by it | [Access](Access) |
+| Logout | `/logout` ends only the presented session, keeps the helper account and any other sessions, expires the cookie, and redirects by tier; refused deletion returns 500 | [HTTP-API](HTTP-API) |
+| Password rotation | `d2 auth add-user` again under the same username rewrites the record with a fresh salt and invalidates previously issued sessions | [Access](Access) |
 | Doctor | Audits runtime permissions, helper drift, shell bootstrap placement, certificate expiry, doctor hook results and, in the directories it can open, legacy Latin-1/CP1252 page names; `--fix` repairs managed content and bashrc bootstrap lines, and renames a rescuable legacy page to the UTF-8 spelling of its CP1252 reading in that same run, no audit required before it. No-clobber is not the whole gate: a collision after normalisation, a legacy directory component, a backslash in the relative path, a byte CP1252 does not define, a UTF-8 basename over 255 bytes, a target the page id rules reject and a refused hard link are each refused named, and a legacy spelling that will not unlink leaves both spellings standing. Listing never renames silently, and the check returns nothing where Perl reports Windows or macOS, a bare platform gate with no filesystem test | [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics) |
 | Security policy | Reporting, coordinated disclosure and supported releases | [Security](Security) |
 
@@ -172,13 +172,13 @@ repository; no single summed feature number is claimed.
 
 | Feature | What it does | Page |
 | --- | --- | --- |
-| Stream server | Built-in WebSocket listener, port 7531 by default, lifecycle follows the web. Nothing extra to install, but the Perl must be built with interpreter threads: without them the companion does not start and pages serve with no streams | [WebSocket](WebSocket) |
-| Collector log stream | `ws:collector:<name>`, up to 50 recent lines for the first subscriber only, then follow, resumes when the collector restarts | [WebSocket](WebSocket) |
-| Command stream | Named and short forms, arguments forwarded, replacement under a name, whole output delivered | [WebSocket](WebSocket) |
-| Command input | `send <identity> <payload>` to a held command's stdin, 64 KiB bounded queue, named refusals for not held, takes no input, ended and a full queue | [WebSocket](WebSocket) |
-| All-collectors status | `ws:collectors` snapshot then pushes on change; the page indicators run on it | [WebSocket](WebSocket) |
+| Stream server | Built-in WebSocket listener, port 7531 by default, lifecycle follows the web, nothing extra to install | [WebSocket](WebSocket) |
+| Collector log stream | `ws:collector:<name>`, recent lines go to the first subscriber only; later subscribers receive new lines only. The stream resumes when the collector restarts | [WebSocket](WebSocket) |
+| Command stream | Named and short forms, arguments forwarded, replacement under a name, whole output delivered; the closing carries `exit_code` and `signal`, so failure, signal death and an unreadable exit status never report success | [WebSocket](WebSocket) |
+| Command input | `send <identity> <payload>` to a held command's stdin, 64 KiB bounded queue, named refusals | [WebSocket](WebSocket) |
+| All-collectors status | `ws:collectors` snapshot then pushes on change; the page indicators run on it, and every tab converges on the tick - missed deltas, transient reverts, empty builder windows and deletions included | [WebSocket](WebSocket) |
 | Server status | `ws:cmd@d2.ws.status`, a snapshot every 2 seconds, one row per live identity | [WebSocket](WebSocket) |
-| Unsubscribe | Leaves one identity in silence; resubscribing re-primes the stream | [WebSocket](WebSocket) |
+| Unsubscribe | Leaves a held identity in silence; an unheld identity receives a named refusal. Resubscribing re-primes the stream | [WebSocket](WebSocket) |
 | Attach | `ws:attach:<name>:<dotted.command>` joins the standing run, claims no arguments, and never starts or replaces one | [WebSocket](WebSocket) |
 | Page bridge | `D2WS` connect, subscribe, unsubscribe, resubscribe, `unsubscribeAll`, send, onstate, `runCommand`, close, automatic reconnect | [WebSocket](WebSocket) |
 | Frames and routing | JSON envelopes, `kind` decides what a frame is, handlers hear only their own identity | [WebSocket](WebSocket) |

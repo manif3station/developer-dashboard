@@ -73,7 +73,7 @@ other classes and are not double-claimed here.
 | # | Methods served | Entry, in precedence order | Resolutions and limits, all in HTTP-API |
 | --- | --- | --- | --- |
 | 1 | POST | `/login` | Pre-authentication, direct Dancer route; cross-site check in the handler; validates whatever session stands; empty 401 where helpers are disabled. Handler `login_response`. |
-| 2 | GET, HEAD | `/logout` | Pre-authentication, direct Dancer route; HEAD deletes session and helper account too, a current defect; deletions unchecked; Origin wins over Referer. Handler `logout_response`. |
+| 2 | GET, HEAD | `/logout` | Pre-authentication, direct Dancer route; ends only the presented session, keeps the helper account and other sessions; a refused deletion returns 500; Origin wins over Referer. Handler `logout_response`. |
 | 3 | GET, HEAD | `/favicon.ico` | Pre-authentication, direct Dancer route, outside auth and cross-site; runtime, dashboards and home overrides; unreadable falls back to bundled. Handler `favicon_response`. |
 | 4 | GET, POST | `/` | Saved index 302; instruction (default edit, unnamed transient 403, no-editor 403); query-only token; mode rules; blank editor; no-editor 403. Handler `root_response`. |
 | 5 | GET | `/login` in dispatch | GET only as served: the direct `POST /login` declaration (row 1) takes every POST before the catch-all, so this branch never sees one. Authorised 302 to `/`; unauthenticated never reaches it (401 form, empty 401, or foreign 403). Handler `authorized_login_redirect_response`. |

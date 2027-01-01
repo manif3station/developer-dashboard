@@ -9,7 +9,10 @@ use Exporter 'import';
 use File::Basename qw(basename dirname);
 use File::Copy qw(copy);
 use File::Spec;
+use File::Spec::Win32 ();
 use File::Temp qw(tempdir tempfile);
+use Encode qw(decode encode FB_CROAK LEAVE_SRC);
+use MIME::Base64 qw(encode_base64);
 
 use Developer::Dashboard::Platform::TempSteward ();
 use Developer::Dashboard::PathIdentity qw(_ancestor_walk_at_bound _ancestor_walk_examinable);
@@ -39,8 +42,8 @@ our $OS_NAME = $^O;
 our $EXEC_LAUNCHER = sub { exec @_ };
 our $SYSTEM_LAUNCHER = sub { system @_ };
 
-# Issue 781: the one deadline the icacls read, the icacls set
-# and the whoami fallback share, in milliseconds. Short enough
+# Issue 781: the one deadline the icacls read, PowerShell ACL update,
+# and whoami fallback share, in milliseconds. Short enough
 # that a serial ensure_dir chain on a dead share is a delay,
 # long enough for a healthy icacls. A package variable so a
 # test can state the timeout it judges; the diagnostic names
@@ -333,7 +336,7 @@ sub _slurp_raw_file {
 }
 
 # _bounded_acl_capture(@argv)
-# Issue 781: runs one icacls or whoami spawn under
+# Issue 781: runs one icacls, PowerShell, or whoami spawn under
 # $WINDOWS_ACL_TIMEOUT_MS and captures its output through
 # _capture, so byte-exactness and handle restoration keep the
 # standing guarantees: the child inherits the redirected raw
@@ -375,9 +378,14 @@ sub _bounded_acl_capture {
         sub {
             my $pid = eval {
                 require Developer::Dashboard::GoRoutine;
+                my %spawn_options = ( process_group => 1, job_object => 1 );
+                if ( $^O eq 'MSWin32'
+                    && lc( $argv[0] // '' ) eq lc( _windows_system32_powershell() ) ) {
+                    $spawn_options{env} = _windows_powershell_environment();
+                }
                 Developer::Dashboard::GoRoutine::spawn(
                     \@argv,
-                    { process_group => 1, job_object => 1 } );
+                    \%spawn_options );
             };
             if ( !defined $pid || $pid < 1 ) {
                 my $reason = $@;
@@ -401,6 +409,165 @@ sub _bounded_acl_capture {
         }
     );
     return ( $out, $err, $rc, $timed_out, $ms );
+}
+
+# _windows_system32_icacls()
+# Resolves the Windows ACL utility from the operating system directory so a
+# Perl or toolchain directory earlier on PATH cannot select another program.
+# Input: none; uses the native SystemRoot environment value.
+# Output: absolute path to System32\\icacls.exe. Dies when SystemRoot is
+# missing or invalid rather than falling back to PATH lookup.
+sub _windows_system32_icacls {
+    my $system_root = $ENV{SystemRoot};
+    die "Missing Windows SystemRoot for icacls\n"
+      if !defined $system_root || $system_root eq '' || !File::Spec::Win32->file_name_is_absolute($system_root);
+    return File::Spec::Win32->catfile( $system_root, 'System32', 'icacls.exe' );
+}
+
+# _windows_system32_powershell()
+# Resolves the inbox Windows PowerShell executable without consulting PATH.
+# Input: none; uses the native SystemRoot environment value.
+# Output: absolute path to WindowsPowerShell\\v1.0\\powershell.exe. Dies
+# when SystemRoot is missing or invalid rather than selecting another program.
+sub _windows_system32_powershell {
+    my $system_root = $ENV{SystemRoot};
+    die "Missing Windows SystemRoot for PowerShell ACL updates\n"
+      if !defined $system_root || $system_root eq '' || !File::Spec::Win32->file_name_is_absolute($system_root);
+    return File::Spec::Win32->catfile( $system_root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' );
+}
+
+# _windows_powershell_environment()
+# Builds an environment override for Windows PowerShell 5.1 that excludes
+# PowerShell 7 module directories inherited by Perl. Input: none; reads the
+# Windows system root, Program Files and user profile from the environment.
+# Output: a hash reference with the inbox and each safe optional Windows
+# PowerShell module directory; an invalid SystemRoot dies explicitly and
+# invalid optional roots are excluded.
+sub _windows_powershell_environment {
+    my $system_root = $ENV{SystemRoot};
+    die "Missing Windows SystemRoot for PowerShell module path\n"
+      if !defined $system_root || ref $system_root
+      || !File::Spec::Win32->file_name_is_absolute($system_root)
+      || index( $system_root, ';' ) >= 0 || index( $system_root, "\0" ) >= 0;
+    my @directories = (
+        File::Spec::Win32->catdir( $system_root, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules' ),
+    );
+    for my $root_name (qw(ProgramFiles USERPROFILE)) {
+        my $root = $ENV{$root_name};
+        next if !defined $root || $root eq '';
+        next
+          if ref $root || !File::Spec::Win32->file_name_is_absolute($root)
+          || index( $root, ';' ) >= 0 || index( $root, "\0" ) >= 0;
+        push @directories,
+          $root_name eq 'ProgramFiles'
+          ? File::Spec::Win32->catdir( $root, 'WindowsPowerShell', 'Modules' )
+          : File::Spec::Win32->catdir( $root, 'Documents', 'WindowsPowerShell', 'Modules' );
+    }
+    my %seen;
+    @directories = grep { !$seen{ lc File::Spec::Win32->canonpath($_) }++ } @directories;
+    return { PSModulePath => join ';', @directories };
+}
+
+# _windows_owner_only_acl_command($path, $user, $is_dir)
+# Builds a PowerShell command that replaces one path's DACL with a single
+# allow rule for the current user. Path and identity travel as UTF-8 base64
+# data, never as PowerShell source, so quotes and metacharacters remain data.
+# Input: filesystem path, resolved Windows identity, and directory boolean.
+# Output: an argument list for noninteractive Windows PowerShell.
+sub _windows_owner_only_acl_command {
+    my ( $path, $user, $is_dir ) = @_;
+    my $encoding = _windows_native_encoding();
+    my $path_text = _windows_native_text( $path, $encoding );
+    my $user_text = _windows_native_text( $user, $encoding );
+    my $path64 = encode_base64( encode( 'UTF-8', $path_text, FB_CROAK | LEAVE_SRC ), '' );
+    my $user64 = encode_base64( encode( 'UTF-8', $user_text, FB_CROAK | LEAVE_SRC ), '' );
+    my $script = join "\n",
+      q{$ErrorActionPreference = 'Stop'},
+      q{$path = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('} . $path64 . q{'))},
+      q{$user = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('} . $user64 . q{'))},
+      q[try {],
+      q{    $acl = Get-Acl -LiteralPath $path -ErrorAction Stop},
+      q{    $acl.SetAccessRuleProtection($true, $false)},
+      q{    foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleSpecific($rule) }},
+      q{    $inheritance = [System.Security.AccessControl.InheritanceFlags]::None},
+      ( $is_dir
+          ? q{    $inheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit}
+          : q{} ),
+      q{    $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($user, [System.Security.AccessControl.FileSystemRights]::FullControl, $inheritance, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)},
+      q{    [void]$acl.AddAccessRule($rule)},
+      q{    Set-Acl -LiteralPath $path -AclObject $acl -ErrorAction Stop},
+      q[} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }],
+      q{};
+    $script =~ s/\n\n/\n/g;
+    my $encoded = encode_base64( encode( 'UTF-16LE', $script ), '' );
+    return ( _windows_system32_powershell(), '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded );
+}
+
+# _windows_native_encoding()
+# Resolves the active Windows ANSI code page for undecoded native byte strings.
+# Input: none; reads the Windows ANSI code page from kernel32. Output: Encode
+# name for that code page, or an error if Windows cannot report a valid page.
+sub _windows_native_encoding {
+    require Win32::API;
+    my $acp_api = Win32::API->new( 'kernel32', 'GetACP', '', 'N' )
+      or die "Unable to resolve the Windows ANSI code page for ACL data\n";
+    my $acp = $acp_api->Call();
+    die "Windows ANSI code page is unreadable for ACL data\n"
+      if !defined $acp || $acp !~ /\A\d+\z/ || $acp < 1;
+    return $acp == 65001 ? 'UTF-8' : "cp$acp";
+}
+
+# _windows_oem_encoding()
+# Resolves the active Windows OEM code page used by redirected console output.
+# Input: none; reads the OEM code page from kernel32. Output: Encode name for
+# that page, or an error if Windows cannot report a valid page.
+sub _windows_oem_encoding {
+    require Win32::API;
+    my $oem_api = Win32::API->new( 'kernel32', 'GetOEMCP', '', 'N' )
+      or die "Unable to resolve the Windows OEM code page for ACL output\n";
+    my $oem = $oem_api->Call();
+    return _windows_oem_encoding_name($oem);
+}
+
+# _windows_oem_encoding_name($codepage)
+# Resolves a Windows OEM code-page number to an encoding supported by Encode.
+# Input: numeric code page reported by the operating system. Output: UTF-8 or
+# its cpNNN name; invalid or unsupported pages die with an explicit diagnostic.
+sub _windows_oem_encoding_name {
+    my ($oem) = @_;
+    die "Windows OEM code page is unreadable for ACL output\n"
+      if !defined $oem || ref $oem || $oem !~ /\A\d+\z/ || $oem < 1;
+    return 'UTF-8' if $oem == 65001;
+    my $name = "cp$oem";
+    die "Windows OEM code page $oem has no Encode mapping for ACL output\n"
+      if !Encode::find_encoding($name);
+    return $name;
+}
+
+# _windows_native_text($value, $encoding)
+# Converts an undecoded Windows-native byte string to Perl Unicode while
+# preserving strings already marked as Unicode. Inputs are a defined scalar
+# and the active Windows encoding name. Output is decoded Unicode or a fatal
+# decoding error for invalid native bytes.
+sub _windows_native_text {
+    my ( $value, $encoding ) = @_;
+    die "Windows ACL text value is undefined\n" if !defined $value;
+    die "Windows ACL text encoding is missing\n" if !defined $encoding || $encoding eq '';
+    return $value if utf8::is_utf8($value);
+    return decode( $encoding, $value, FB_CROAK | LEAVE_SRC );
+}
+
+# _windows_system32_whoami()
+# Resolves whoami from the operating-system directory so an executable in the
+# application or current directory cannot replace the identity probe.
+# Input: none; uses the native SystemRoot environment value.
+# Output: absolute path to System32\\whoami.exe. Dies when SystemRoot is
+# missing or invalid rather than falling back to PATH lookup.
+sub _windows_system32_whoami {
+    my $system_root = $ENV{SystemRoot};
+    die "Missing Windows SystemRoot for whoami\n"
+      if !defined $system_root || $system_root eq '' || !File::Spec::Win32->file_name_is_absolute($system_root);
+    return File::Spec::Win32->catfile( $system_root, 'System32', 'whoami.exe' );
 }
 
 # _collect_acl_spawn($pid)
@@ -478,27 +645,34 @@ sub _terminate_acl_spawn {
     return;
 }
 
-# _windows_current_user($path)
+# _windows_current_user($path, $force_whoami)
 # Resolves the current Windows account as the DOMAIN\user identity icacls
 # prints. The environment names come first (a logon always sets them); whoami
 # is the fallback for a service logon without them. whoami lower-cases the
-# spelling, so callers must compare identities case-insensitively.
+# spelling, so callers must compare identities case-insensitively. When the
+# optional force_whoami input is true, it bypasses environment aliases so ACL
+# verification can retry a principal mismatch with Windows' reported identity.
 # The whoami spawn is bounded (issue 781): a timeout answers
 # no user and warns one line naming the path concerned,
 # whoami and the timeout, never an invented identity.
-# Input: the path concerned, when the caller has one.
+# Input: optional path concerned and optional boolean force_whoami.
 # Output: DOMAIN\user string, or undef when neither source can answer.
 sub _windows_current_user {
-    my ($path) = @_;
-    if ( defined $ENV{USERNAME} && $ENV{USERNAME} ne '' ) {
-        return defined $ENV{USERDOMAIN} && $ENV{USERDOMAIN} ne '' ? "$ENV{USERDOMAIN}\\$ENV{USERNAME}" : $ENV{USERNAME};
+    my ( $path, $force_whoami ) = @_;
+    if ( !$force_whoami && defined $ENV{USERNAME} && $ENV{USERNAME} ne '' ) {
+        my $encoding = _windows_native_encoding();
+        my $username = _windows_native_text( $ENV{USERNAME}, $encoding );
+        my $identity = defined $ENV{USERDOMAIN} && $ENV{USERDOMAIN} ne ''
+          ? _windows_native_text( $ENV{USERDOMAIN}, $encoding ) . "\\$username" : $username;
+        return $identity;
     }
-    my ( $out, undef, $rc, $timed_out, $ms ) = _bounded_acl_capture('whoami');
+    my ( $out, undef, $rc, $timed_out, $ms ) = _bounded_acl_capture(_windows_system32_whoami());
     if ($timed_out) {
         warn 'whoami timed out after ' . $ms . ' ms for ' . ( defined $path && $path ne '' ? $path : 'the current user' ) . "\n";
         return;
     }
     return if $rc != 0;
+    $out = _windows_native_text( $out, _windows_oem_encoding() );
     $out =~ s/\s+\z//;
     return $out ne '' ? $out : undef;
 }
@@ -509,14 +683,16 @@ sub _windows_current_user {
 # is not installed on Strawberry Perl and the raw advapi32 calls need
 # hand-packed SID/ACL structs; icacls ships with every Windows and its ACE
 # lines (identity and parenthesised flags) are not localised, so parsing
-# them is stable. Only lines that parse as an ACE are collected; the
-# "Successfully processed" trailer and any other text are ignored.
+# them is stable. Lines that parse as an ACE are collected. The known
+# successful-processing trailer and non-ACE informational lines are ignored,
+# while any other colon-bearing line fails closed because it may be a
+# malformed ACE that cannot safely be excluded from the DACL verdict.
 # Input: file or directory path string.
 # Output: array reference of [identity, flags] pairs, or undef when icacls
 # fails (including a missing path), meaning the ACL cannot be verified.
 sub _windows_icacls_aces {
     my ($path) = @_;
-    my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture( 'icacls', $path );
+    my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture( _windows_system32_icacls(), $path );
     if ($timed_out) {
         # Issue 781: exactly an icacls failure, so no path is
         # verified owner-only on a read that never answered,
@@ -525,22 +701,47 @@ sub _windows_icacls_aces {
         return;
     }
     return if $rc != 0;
+    my $path_text = _windows_native_text( $path, _windows_native_encoding() );
+    $out = _windows_native_text( $out, _windows_oem_encoding() );
     my @aces;
     for my $line ( split /\r?\n/, $out ) {
         $line =~ s/^\s+//;
         $line =~ s/\s+\z//;
         next if $line eq '';
         # The first line carries the path ahead of its first ACE; strip the
-        # exact path passed in so a drive-letter colon can never be mistaken
-        # for the ACE delimiter. Later lines hold one ACE each.
-        if ( index( $line, $path ) == 0 ) {
-            $line = substr( $line, length($path) );
+        # exact path passed in before parsing the ACE. icacls separates the
+        # displayed path from its first ACE with whitespace; later lines hold
+        # one ACE each.
+        if ( _windows_acl_path_prefix_matches( $line, $path_text ) ) {
+            $line = substr( $line, length($path_text) );
             $line =~ s/^\s+//;
         }
-        next if $line !~ /\A(.+?):((?:\([^)]*\))+)\z/;
-        push @aces, [ $1, $2 ];
+        if ( $line =~ /\A(.+?):((?:\([^)]*\))+)\z/ ) {
+            push @aces, [ $1, $2 ];
+            next;
+        }
+        return if index( $line, ':' ) >= 0;
     }
     return \@aces;
+}
+
+# _windows_acl_path_prefix_matches($line, $path)
+# Compares the decoded path prefix emitted by icacls with the requested path.
+# Input: one Unicode icacls output line and the ANSI-decoded Windows path. Output: 1
+# when the line begins with the same path after Windows case/separator
+# normalization and the whitespace delimiter icacls prints before its first
+# ACE; otherwise 0. This only recognizes the path prefix and does not change
+# the identity or ACE checks that follow.
+sub _windows_acl_path_prefix_matches {
+    my ( $line, $path ) = @_;
+    return 0 if !defined $line || ref $line || !defined $path || ref $path;
+    my $line_prefix = substr( $line, 0, length($path) );
+    for ( $line_prefix, $path ) {
+        $_ = lc $_;
+        tr{/}{\\};
+    }
+    return $line_prefix eq $path
+      && substr( $line, length($path) ) =~ /\A\s+/ ? 1 : 0;
 }
 
 # windows_acl_is_owner_only($path)
@@ -556,22 +757,54 @@ sub _windows_icacls_aces {
 # Non-Windows callers get undef: this is a Windows-only check.
 sub windows_acl_is_owner_only {
     my ($path) = @_;
-    return if !defined $path || $path eq '' || !-e $path;
-    return if !is_real_windows();
+    return wantarray ? ( undef, undef ) : undef
+      if !defined $path || ref $path || $path eq '' || !-e $path;
+    return wantarray ? ( undef, undef ) : undef if !is_real_windows();
     my $user = _windows_current_user($path);
-    return if !defined $user;
+    return wantarray ? ( undef, 'identity-unavailable' ) : undef if !defined $user;
     my $aces = _windows_icacls_aces($path);
-    return if !defined $aces;
-    return 0 if !@$aces;
-    my $is_dir = -d $path ? 1 : 0;
-    for my $ace (@$aces) {
-        my ( $identity, $flags ) = @$ace;
-        return 0 if lc($identity) ne lc($user);
-        return 0 if $flags =~ /\(I\)/ || $flags =~ /\(DENY\)/i || $flags =~ /\(IO\)/ || $flags =~ /\(N\)/;
-        return 0 if $flags !~ /\(F\)/;
-        return 0 if $is_dir && ( $flags !~ /\(OI\)/ || $flags !~ /\(CI\)/ );
+    my $reason = _windows_acl_owner_only_failure_reason( $path, $user, $aces );
+    if ( defined $reason && $reason eq 'non-owner-entry' ) {
+        my $canonical_user = _windows_current_user( $path, 1 );
+        if ( defined $canonical_user && lc($canonical_user) ne lc($user) ) {
+            $reason = _windows_acl_owner_only_failure_reason( $path, $canonical_user, $aces );
+        }
     }
-    return 1;
+    if ( defined $reason ) {
+        return wantarray ? ( undef, $reason ) : undef
+          if $reason eq 'identity-unavailable' || $reason eq 'acl-unavailable';
+        return wantarray ? ( 0, $reason ) : 0;
+    }
+    return wantarray ? ( 1, undef ) : 1;
+}
+
+# _windows_acl_owner_only_failure_reason($path, $user, $aces)
+# Classifies why a candidate DACL is not proven owner-only without returning
+# account names or ACE text. Inputs are a path, resolved user or undef, and
+# parsed ACE array or undef. Output is a fixed category string on failure, or
+# undef when the ACL grants only the resolved user full control.
+sub _windows_acl_owner_only_failure_reason {
+    my ( $path, $user, $aces ) = @_;
+    return 'identity-unavailable' if !defined $user || ref $user || $user eq '';
+    return 'acl-unavailable' if !defined $aces;
+    return 'invalid-acl-data' if ref $aces ne 'ARRAY';
+    return 'empty-dacl' if !@{$aces};
+    my $is_dir = defined $path && !ref $path && -d $path ? 1 : 0;
+    for my $ace ( @{$aces} ) {
+        return 'malformed-entry' if ref $ace ne 'ARRAY' || @{$ace} != 2;
+        my ( $identity, $flags ) = @{$ace};
+        return 'malformed-entry'
+          if !defined $identity || ref $identity || !defined $flags || ref $flags;
+        return 'non-owner-entry' if lc($identity) ne lc($user);
+        return 'inherited-entry' if $flags =~ /\(I\)/;
+        return 'denied-entry' if $flags =~ /\(DENY\)/i;
+        return 'inherit-only-entry' if $flags =~ /\(IO\)/;
+        return 'no-access-entry' if $flags =~ /\(N\)/;
+        return 'missing-full-control' if $flags !~ /\(F\)/;
+        return 'missing-directory-inheritance'
+          if $is_dir && ( $flags !~ /\(OI\)/ || $flags !~ /\(CI\)/ );
+    }
+    return undef;
 }
 
 # _in_test_mode()
@@ -585,26 +818,28 @@ sub _in_test_mode {
 }
 
 # windows_acl_set_owner_only($path)
-# Replaces one path's Windows DACL with a single full-control ACE for the
-# current user and disables inheritance, so no other account keeps access
-# through an inherited entry. Directories get container/object inherit
-# flags so children created inside inherit the same owner-only DACL.
+# Replaces one path's Windows DACL, removes inheritance, then grants full
+# control only to the current user in one bounded PowerShell invocation. It
+# removes inherited and explicit ACEs from this path; it does not change ACLs on
+# existing directory children. Directories
+# get container/object inherit flags so newly created children inherit the
+# owner-only DACL.
 # In test mode (R400) the lock is not applied: the path is returned
 # untouched, so securing a directory succeeds on a machine that cannot
 # set owner-only ACLs. With the switch absent nothing changes.
 # Input: file or directory path string.
 # Output: the path string. Dies when the user cannot be determined or
-# icacls fails, with the icacls output attached so the failure is diagnosable.
+# PowerShell fails, with its output attached so the failure is diagnosable.
 sub windows_acl_set_owner_only {
     my ($path) = @_;
     die "Missing path for Windows owner-only ACL\n" if !defined $path || $path eq '';
     return $path if _in_test_mode();
     my $user = _windows_current_user($path);
     die "Unable to determine the current Windows user for owner-only ACL on $path\n" if !defined $user;
-    my $grant = -d $path ? "$user:(OI)(CI)F" : "$user:F";
-    my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture( 'icacls', $path, '/inheritance:r', '/grant:r', $grant );
-    die "Unable to set owner-only ACL on $path: icacls timed out after $ms ms\n" if $timed_out;
-    die sprintf "Unable to set owner-only ACL on %s: icacls exited %d: %s%s\n", $path, $rc, $out, $err if $rc != 0;
+    my @command = _windows_owner_only_acl_command( $path, $user, -d $path ? 1 : 0 );
+    my ( $out, $err, $rc, $timed_out, $ms ) = _bounded_acl_capture(@command);
+    die "Unable to set owner-only ACL on $path: PowerShell timed out after $ms ms\n" if $timed_out;
+    die sprintf "Unable to set owner-only ACL on %s: PowerShell exited %d: %s%s\n", $path, $rc, $out, $err if $rc != 0;
     return $path;
 }
 
@@ -613,11 +848,11 @@ sub windows_acl_set_owner_only {
 # Input: boolean, 1 when the environment can set owner-only ACLs.
 # Output: in list context ($ok, $reason); in scalar context $ok alone.
 #   $reason is undef when capable; when incapable it names the missing
-#   owner-only ACL capability and icacls, the mechanism that cannot do it.
+#   owner-only ACL capability and Windows PowerShell, the mechanism that cannot do it.
 sub _acl_probe_result {
     my ($ok) = @_;
     return wantarray ? ( 1, undef ) : 1 if $ok;
-    my $reason = 'cannot set owner-only ACLs: icacls cannot grant an owner-only ACL in this environment';
+    my $reason = 'cannot set owner-only ACLs: Windows PowerShell cannot apply an owner-only ACL in this environment';
     return wantarray ? ( 0, $reason ) : 0;
 }
 
@@ -629,7 +864,7 @@ sub _acl_probe_result {
 # Output: in list context ($ok, $reason); in scalar context $ok alone.
 #   $ok is 1 when the environment can set owner-only ACLs, 0 when it
 #   cannot. $reason is undef when capable; when incapable it names the
-#   missing owner-only ACL capability and icacls.
+#   missing owner-only ACL capability and Windows PowerShell.
 # $ENV{DD_TEST_WINDOWS_ACL} is the simulation hook, following the existing
 # DD_TEST_* pattern: '0' forces incapable (the tester sandbox shape), '1'
 # forces capable, anything else means a real check. The verdict never
@@ -1459,6 +1694,27 @@ ACE for the current user and disables inheritance, the checker reads the DACL
 back through icacls, and the mode helper reports 0700/0600 from the DACL
 instead of the meaningless stat bits. On Unix the mode helper is the stat mode
 unchanged.
+
+C<windows_acl_is_owner_only> still returns true only when the DACL is proven
+owner-only, false when the DACL is readable but violates that policy, and
+undef when the path or ACL cannot be verified. Scalar context preserves that
+three-valued contract and stays quiet. List context returns the same verdict
+plus a fixed, non-sensitive failure category such as C<identity-unavailable>,
+C<acl-unavailable>, or C<non-owner-entry>; it never includes an account name
+or raw ACE. This lets a caller explain a failed startup while repair-oriented
+callers can continue to check quietly.
+The private C<_windows_acl_owner_only_failure_reason> classifier accepts a
+path, resolved user, and parsed ACE array, and returns one of those category
+strings or undef for a verified owner-only ACL. It does not relax the ACL
+policy or make an unverifiable ACL pass. C<_windows_icacls_aces> removes the
+reported path prefix before parsing ACE lines; that prefix comparison is
+case-insensitive and treats either slash as a Windows separator because
+C<icacls> may render a filesystem-equivalent spelling. Identity and ACE
+matching remain case-insensitive only for the account identity and strict for
+the access flags. The rendered path is separated from its first ACE by
+whitespace, as in native C<icacls> output. C<t/1259-issue595-control-caller.t>
+feeds an actual-shaped C<icacls> line with that delimiter, a differently cased
+drive, and alternate slash style through the parser to pin that boundary.
 
 =for comment FULL-POD-DOC START
 

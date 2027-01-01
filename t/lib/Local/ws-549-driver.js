@@ -10,15 +10,23 @@ const realNow = Date.now;
 Date.now = () => now;
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 class FakeWS {
-  constructor() { this.bornAt = realNow(); FakeWS.all.push(this); this.readyState = 0; this.sent = []; this._l = {}; this.closed = false; }
+  constructor() { this.bornAt = realNow(); FakeWS.all.push(this); this.readyState = 0; this.sent = []; this.wireSent = []; this._l = {}; this.closed = false; }
   addEventListener(t, fn) { (this._l[t] = this._l[t] || []).push(fn); }
   removeEventListener() {}
   _fire(t, e) { const p = this['on' + t]; if (typeof p === 'function') p.call(this, e); for (const fn of this._l[t] || []) fn.call(this, e); }
-  send(d) { this.sent.push(String(d)); }
+  send(d) {
+    const wire = String(d);
+    this.wireSent.push(wire);
+    const declaration = /^d2-declare ([0-9]{1,20}) (ws:cmd[^\n]*)$/.exec(wire);
+    this.sent.push(declaration ? declaration[2] : wire);
+    if (declaration) this.frame(declaration[2], '', 'declaration', {
+      declaration_id: declaration[1], run_id: 'fake-declaration-' + declaration[1]
+    });
+  }
   close() { this.closedAt = realNow(); this.closed = true; this.readyState = 3; this._fire('close', {}); }
   openNow() { this.readyState = 1; this._fire('open', {}); }
-  frame(identity, payload, kind) {
-    const env = { identity, payload };
+  frame(identity, payload, kind, extra) {
+    const env = { identity, payload, ...(extra || {}) };
     if (kind) env.kind = kind;
     this._fire('message', { data: JSON.stringify(env) });
   }

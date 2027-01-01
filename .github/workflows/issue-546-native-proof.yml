@@ -1,0 +1,139 @@
+name: Issue 546 native read-only proof
+
+on:
+  pull_request:
+    branches:
+      - revolution
+    paths:
+      - '.github/workflows/issue-546-native-proof.yml'
+      - 'lib/Developer/Dashboard/SkillDispatcher.pm'
+      - 'lib/Developer/Dashboard/Web/App.pm'
+      - 'lib/Developer/Dashboard/Web/DancerApp.pm'
+      - 'lib/Developer/Dashboard/WebSocket.pm'
+      - 'lib/Developer/Dashboard/Zipper.pm'
+      - 'lib/Developer/Dashboard/Guide/EnvFiles.pod'
+      - 'lib/Developer/Dashboard/Guide/Features.pod'
+      - 'lib/Developer/Dashboard/Guide/Namespacing.pod'
+      - 'lib/Developer/Dashboard/Guide/Pages.pod'
+      - 't/1175-issue546-readonly-gate.t'
+      - 't/1176-issue546-native-proof-workflow.t'
+      - 't/132-transient-token-file-bypass.t'
+      - 't/1219-issue658-inert-edit-source.t'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-546-native-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  native-read-only-proof:
+    name: ${{ matrix.name }}
+    if: github.event_name != 'pull_request' || github.head_ref == 'codex/issue-546'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux AMD64
+            runner: ubuntu-24.04
+          - name: Linux ARM64
+            runner: ubuntu-24.04-arm
+          - name: macOS ARM64
+            runner: macos-15
+          - name: Windows AMD64
+            runner: windows-2025
+
+    steps:
+      - name: Check out ticket branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up threaded Perl 5.40
+        if: runner.os != 'Windows'
+        uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
+        with:
+          perl-version: '5.40'
+          multi-thread: true
+
+      - name: Install declared dependencies on Unix
+        if: runner.os != 'Windows'
+        run: cpanm --installdeps --notest .
+
+      - name: Install declared dependencies on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $expatInclude = Join-Path $strawberryRoot 'c\include'
+          $expatLibrary = Join-Path $strawberryRoot 'c\lib'
+          $strawberryTools = Join-Path $strawberryRoot 'c\bin'
+          if (!(Test-Path (Join-Path $expatInclude 'expat.h')) -or !(Test-Path $expatLibrary)) {
+            throw "Strawberry Perl Expat development files missing: $expatInclude / $expatLibrary"
+          }
+          $env:EXPATINCPATH = $expatInclude
+          $env:EXPATLIBPATH = $expatLibrary
+          $env:PATH = "$strawberryTools;$env:PATH"
+          cpanm --verbose --installdeps --notest .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Report native Perl platform
+        run: perl -V
+
+      - name: Require threaded Perl on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $threadCheck = 'exit $Config{useithreads} eq "define" ? 0 : 1'
+          perl -MConfig -e $threadCheck
+          if ($LASTEXITCODE -ne 0) { throw 'Issue 546 requires threaded Perl' }
+
+      - name: Build XS and native targets on Unix
+        if: runner.os != 'Windows'
+        run: |
+          perl Makefile.PL || {
+            exit_code=$?
+            echo "perl Makefile.PL failed with exit code ${exit_code}" >&2
+            exit "$exit_code"
+          }
+          make -j 10 || {
+            exit_code=$?
+            echo "make -j 10 failed with exit code ${exit_code}" >&2
+            exit "$exit_code"
+          }
+
+      - name: Build XS and native targets on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $strawberryTools = Join-Path $strawberryRoot 'c\bin'
+          $env:PATH = "$strawberryTools;$env:PATH"
+          $gcc = (Get-Command gcc).Source
+          if (!$gcc.StartsWith($strawberryTools, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Unexpected Windows compiler selected: $gcc"
+          }
+          perl Makefile.PL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gmake -j 10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Issue 546 acceptance test on Unix
+        if: runner.os != 'Windows'
+        run: prove -b -j 10 -lv t/1175-issue546-readonly-gate.t
+
+      - name: Run Issue 546 acceptance test on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $perlRoot = Split-Path $perlBin -Parent
+          $siteLib = Join-Path $perlRoot 'site\lib'
+          $env:PERL5LIB = $siteLib + ';' + $env:PERL5LIB
+          $env:PERL5OPT = "-I$siteLib" + ' ' + $env:PERL5OPT
+          prove -b -j 10 -lv t/1175-issue546-readonly-gate.t
+          if ($LASTEXITCODE -ne 0) { throw 'Issue 546 acceptance test failed on native Windows' }

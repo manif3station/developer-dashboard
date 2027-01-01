@@ -1,0 +1,132 @@
+name: Issue 714 native UTF-8 proof
+
+# Native compiler/runtime evidence for the Issue 714 C prompt-engine regression.
+# This workflow runs only the ticket pin and must not be repurposed as broad CI.
+
+on:
+  pull_request:
+    branches:
+      - revolution
+    paths:
+      - '.github/workflows/issue-714-native-utf8.yml'
+      - 'Makefile.PL'
+      - 't/1252-issue714-utf8-bounds.t'
+      - 'xlib/Utf8Bounds.h'
+      - 'xlib/Ps1Engine.h'
+  push:
+    branches:
+      - codex/issue-714
+      - codex/issue-714-clean
+    paths:
+      - '.github/workflows/issue-714-native-utf8.yml'
+      - 'Makefile.PL'
+      - 't/1252-issue714-utf8-bounds.t'
+      - 'xlib/Utf8Bounds.h'
+      - 'xlib/Ps1Engine.h'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-714-native-utf8-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ticket-native-test:
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.ref == 'codex/issue-714' ||
+      github.event.pull_request.head.ref == 'codex/issue-714-clean' ||
+      github.event.pull_request.head.ref == 'test/issue714-utf8-bounded-length'
+    name: Issue 714 - ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux AMD64
+            runner: ubuntu-24.04
+            arch: X64
+          - name: Linux ARM64
+            runner: ubuntu-24.04-arm
+            arch: ARM64
+          - name: macOS ARM64
+            runner: macos-15
+            arch: ARM64
+          - name: Windows AMD64
+            runner: windows-2025
+            arch: X64
+
+    steps:
+      - name: Check out Issue 714 branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Perl and Capture::Tiny on Unix
+        if: runner.os != 'Windows'
+        uses: shogo82148/actions-setup-perl@731a1cc491e84727c03a267e9450d079595b6bf3 # v1
+        with:
+          perl-version: '5.40'
+          install-modules-with: cpanm
+          install-modules-args: --with-develop --with-configure
+
+      - name: Prepare native Strawberry compiler and Capture::Tiny
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PERL_MM_USE_DEFAULT: '1'
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $strawberryTools = Join-Path $strawberryRoot 'c\bin'
+          if (!(Test-Path (Join-Path $strawberryTools 'gcc.exe'))) {
+            throw "Native Strawberry GCC missing: $strawberryTools\gcc.exe"
+          }
+          $env:PATH = "$strawberryTools;$env:PATH"
+          Add-Content -Path $env:GITHUB_PATH -Value $strawberryTools
+          $gccPath = (Get-Command gcc).Source
+          if (!$gccPath.StartsWith($strawberryTools, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Unexpected compiler selected: $gccPath"
+          }
+          if (!(Get-Command cpanm -ErrorAction SilentlyContinue)) {
+            cpan App::cpanminus
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to install cpanm with native Strawberry Perl' }
+          }
+          cpanm --notest Capture::Tiny
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to install Capture::Tiny for the ticket pin' }
+
+      - name: Verify native runner architecture on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          if [[ "$RUNNER_ARCH" != "$EXPECTED_ARCH" ]]; then
+            printf 'Expected native architecture %s, got %s\n' "$EXPECTED_ARCH" "$RUNNER_ARCH" >&2
+            exit 1
+          fi
+          printf 'Verified native runner architecture: %s\n' "$RUNNER_ARCH"
+
+      - name: Verify native runner architecture on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          if ($env:RUNNER_ARCH -ne $env:EXPECTED_ARCH) {
+            throw "Expected native architecture $env:EXPECTED_ARCH, got $env:RUNNER_ARCH"
+          }
+          Write-Output "Verified native runner architecture: $env:RUNNER_ARCH"
+
+      - name: Run the Issue 714 ticket-only test on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: prove -j 10 -lv t/1252-issue714-utf8-bounds.t
+
+      - name: Run the Issue 714 ticket-only test on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          prove -j 10 -lv t/1252-issue714-utf8-bounds.t
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

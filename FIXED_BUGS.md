@@ -1,7 +1,558 @@
 # Fixed Bugs
 
+## Unreleased
+
+- Issue 766: WebSocket hook execution blocked the serving loop, and hook
+  results with repeated basenames could overwrite earlier layers. Hooks now
+  run in an owned worker process with nonblocking completion polling, WebSocket
+  output follows layer order, and duplicate result keys remain unique across
+  all layers. Idle cancellation stops and reaps the worker and its subprocesses
+  before releasing the command identity. Hook failures refuse subscriptions,
+  service environment is kept out of worker argv, stale result channels are
+  reset, and UTF-8 filesystem paths survive the worker request. Same-command
+  replacements are queued in arrival order, preserve the last running command
+  on failure, and transfer subscribers only after the new command starts
+  successfully. A repeat of a pending replacement remains behind intervening
+  queued replacements, including when its exact-identity run is terminating.
+  Connected requests left in a cancelled replacement
+  queue receive an explicit refusal before the producer is released, including
+  when TERM collects the worker immediately. Oversized worker request refusals
+  clean up their temporary output and result files. Queue replay
+  ignores disconnected or draining clients, coalesces adjacent duplicate
+  declarations without losing their acknowledgement IDs, reuses matching live
+  producers, and displaces terminating records before reuse. Producer cleanup
+  removes an identity slot only when that exact record still owns it.
+  Unsubscribing a queued replacement now removes only that request and
+  preserves the client's held standing subscription and its idle clock. A
+  pending non-blocking child collection retains its PID and producer identity
+  until collection lands. Valid UTF-8 filesystem paths cross the
+  hook worker request as text; non-UTF-8 filesystem bytes cross in a validated
+  hexadecimal envelope and are reconstructed exactly. Invalid WebSocket text
+  remains rejected by the frame decoder. The request is limited to 8 MiB, uses
+  a private temp file with mode 0600 on POSIX and bounded worker reads, and is
+  removed by worker-result and producer cleanup. File-backed hook result
+  channels retain their owned tempfile path separately from the child-readable
+  descriptor path, drop registry ownership before cleanup, tolerate a file
+  already removed, and report other cleanup errors without wedging later
+  channel updates. A running command producer now owns file-backed RESULT and
+  LAST_RESULT channels until teardown, so another command preflight cannot
+  unlink a result file the first command still needs. A channel release failure
+  during producer teardown stays visible as a warning and does not prevent
+  queued input cleanup. The ended producer leaves its active identity slot but
+  remains retained for a later cleanup retry before it is forgotten. Idle
+  termination and replacement now preserve that ownership until cleanup
+  succeeds, and shutdown reports false cleanup results instead of publishing a
+  clean stop. A failed result-handle close is reported once and is not retried
+  on the invalid handle while tempfile removal continues. Failure to allocate
+  either command tempfile now returns an explicit subscription refusal; a
+  hook-result allocation failure also removes the output tempfile already
+  created. A replaced hook-pending producer is marked cancelled, drains its
+  completed hook result without starting its retired command, and reserves its
+  command identity until worker descendants finish terminating. Queued replay
+  checks that reservation before starting another worker, while listeners may
+  still join the already-running replacement during old-worker teardown.
+- Issue 742: Broad print selectors for the product navigation and live-update
+  notice could hide user-authored content from page body or direct CODE output
+  when it reused the product class or notice ID. Product markup now carries
+  `data-dd-print-owned` markers, and the print rules target only those marked
+  direct children of `body > main`. The focused regression covers body and
+  CODE output collisions.
+
+- Issue 595: Windows owner-only ACL requests encoded unflagged native path and
+  account bytes as Latin-1, changing characters outside ASCII before
+  PowerShell read them, and redirected icacls and whoami output was parsed as
+  UTF-8 regardless of the console code page. ACL inputs now decode using the
+  active Windows ANSI code page, with domain and account components decoded
+  separately, and command output uses the active OEM code page after checking
+  that Encode supports it. Already-decoded Unicode is preserved. The bounded
+  PowerShell child filters inherited PowerShell 7 module directories and
+  excludes unsafe optional module roots without refusing ACL setup. The
+  control-caller pin
+  covers Unicode path and identity parsing, the child environment, bounded
+  waits before reaping refusal children, and forced cleanup as a failed
+  refusal check.
+
+- Issue 595: A failed Windows owner-only ACL update could leave runtime files
+  with inherited permissions while startup continued. The securing path now
+  requires a fresh owner-only ACL verification after setter failure and fails
+  closed when that check is false or unavailable. WebSocket companion shutdown
+  also now receives the caller's shared stop deadline, so its private wait
+  cannot outlive a stop already in progress.
+
+- Issue 595: An invalid explicit public serving port could be omitted from the
+  WebSocket handoff and replaced with saved configuration. The runtime now
+  preserves that value as unknown, so browser-origin checks fail closed.
+
+- Issue 595: WebSocket command launches lost unchanged parent variables when
+  the companion started from a scrubbed environment, and the checker filter
+  was absent from its runtime allowlist. Command overlays now include the full
+  merged parent and skill environment, while parent and companion share one
+  explicit runtime allowlist. POSIX companions use a separate process group so
+  terminal interrupts do not signal both processes. A registry file replaced
+  between existence check and open now preserves the last complete snapshot,
+  and readiness cleanup retries reuse the saved child exit status. Windows
+  challenge-file ACL update now uses Windows PowerShell ACL APIs in one bounded
+  invocation to remove inherited and explicit entries before granting the
+  current user full control.
+- Issue 595: WebSocket module loading could fail when the GoRoutine facade
+  exposed `stdin_eof` for qualified calls but did not list it as an export.
+  Both WebSocket modules now call the helper by its fully qualified name, and
+  t/1271 pins compatibility for both modules.
+- A provider-owned rendered-page alias hid Edit from a skill page even though
+  the editor route still resolved to that same skill. The alias check now
+  distinguishes a provider collision from a saved bookmark. Nested skill
+  index routes with a shadowed `/app` alias also retain the empty route tail
+  in Share and View Source, so a child skill named `index` cannot take over
+  the links.
+- Issue 573: account rotation, removal, logout and explicit session revocation
+  could leave issued sessions usable across runtime layers or after an
+  unreadable record was skipped. Auth now binds sessions to account epochs,
+  judges every standing copy before maintenance, fails closed on stale and
+  indeterminate state, and reports incomplete bulk revocation. Session-list
+  and sweep diagnostics redact full session identifiers. Session-bound
+  WebSockets recheck the login before sends, detach on revocation, and drain
+  the refusal within a bounded close. A connection already draining keeps its
+  queued close and priority while its deadline is shortened to the revocation
+  bound. `d2 auth` exposes safe account/session inspection and
+  session revocation without printing salts, hashes or full session ids. The
+  HTTP API and functionality Wiki now match the account-preserving logout and
+  rotation/removal behavior. Issue 573 runtime proof runs the focused regression
+  on Linux AMD64, Linux ARM64 and macOS ARM64; Windows AMD64 performs build
+  checks only and skips runtime tests. Hosted Unix runs fail when required
+  non-loopback WebSocket cells would otherwise be skipped. The classifier-stat
+  child probe now runs from a temporary Perl file and matches
+  the target through its resolved parent identity, so Windows command-line
+  handling and symlinked temporary roots cannot skip the injected permission
+  failure. The loop-classifier pin also restores its working directory after
+  a failed tolerant scan.
+- The malformed-collector fallback concatenated retained managed indicators
+  before current unmanaged indicators, changing display order when priority
+  put an unmanaged row first. It now uses the indicator store's canonical
+  ordering. On Windows, a child could exit before the Perl wrapper opened its
+  process handle, losing a still-readable command exit code. Native spawn now
+  retains the process handle before resume and releases it with the child. A
+  native exit-status read exception now produces an explicit warning and an
+  unknown status instead of escaping command-status capture.
+
+- Issue 618's saved-Ajax record sweep could race a publisher and remove a
+  record carrying an unjudged census. It now locks each record and retains
+  the uncertainty latch. No-listing cash-out judges retained pairs under the
+  record lock before cleanup, Windows bounded termination reserves the
+  command PID until its taskkill helper exits, and test fixtures avoid
+  signalling reaped or identity-unverified processes. Ordinary branch runs
+  of the native workflow also execute both focused suites.
+
+- Windows shutdown polling bypassed the runtime sleep callback while using
+  the shared stop deadline. It now passes that callback to the charged wait,
+  preserving the test seam and fractional deadline-aware sleep. The Windows
+  taskkill helper now receives a bounded chance to finish its process tree
+  before fallback cleanup. The focused regression also makes the POSIX
+  TERM-to-KILL premise deterministic and cleans up its native Windows fake
+  process tree.
+
+- Issue 618's native Windows test leg ran POSIX `ps` and process-group fixtures
+  whose fake executables cannot represent the Windows process APIs. Those
+  fixtures now run on Unix, while native Windows `taskkill`, CIM identity,
+  failed-KILL and shutdown checks remain active. The failed-KILL fixture also
+  supplies an answered Windows process listing so it tests the signal verdict
+  rather than failing at an unrelated missing listing.
+
+- A hung stop command could consume the entire shared deadline and then spend
+  extra time terminating and reaping its child. Commands now reserve that
+  cleanup window inside the shared ceiling and refuse to start when it cannot
+  be preserved.
+
+- A stop could wait beyond its shared deadline on a contended Ajax spawn-record
+  lock. Stop-time lock acquisition now polls nonblocking and returns failure at
+  the deadline. Windows taskkill output redirection also opens stdout and
+  stderr independently, avoiding a stray file in the working directory.
+
+- A stale Ajax cash-out snapshot could unlink a record after another process
+  published a sticky unjudged census or retained child pair. Record consumption
+  now reloads and judges the current generation under the sibling publisher
+  lock, persists newly merged pairs when the record stays, and treats empty
+  process-tree results as uncertain on both census paths. It takes a fresh
+  listing to judge reloaded pairs, and a signal escape does not reacquire a
+  lock held by interrupted cleanup.
+- Per-pid `ps` title and creation-time reads treated procps-ng's silent
+  missing-pid result as an unknown failure during stop. They now return the
+  normal absent-process result while retaining refusal for timeouts and real
+  scan failures. A creation-time read also refuses when `ps` cannot start,
+  rather than accepting an unavailable identity query as an absent process.
+- Web-state and collector publication lock acquisition could block beyond the
+  shared stop deadline. Both now use deadline-bounded nonblocking waits and
+  retain state on expiry, with unconfirmed collector cleanup kept in the unclean
+  stop verdict; post-KILL confirmation also respects the shared deadline.
+  Collector status and log locks now use the same deadline during stop work,
+  and user-stop status is written before loop-file removal while the collector
+  publication lock is held. Internal cleanup clears stale running counters
+  without recording a user-stop timestamp. Graceful TERM cleanup still
+  reconciles status after both loop files disappear, and internal rollback,
+  watchdog, and update stops explicitly avoid user-stop records.
+  Internal restart no longer records idle collectors as user stops, still
+  selects configured automatic idle collectors for restart, and reports
+  supervisor survivors and withheld restarts explicitly.
+- An all-scope restart could pass a stopped manual collector as an explicit
+  start, bypassing the on-demand schedule filter. Automatic restart selection
+  now keeps manual jobs out and preserves the existing standing-collector
+  result.
+
+
+- The Issue 547 native WSS notes overstated Windows runtime proof and Socket
+  staging. They now state that Windows runs dependency installation and XS /
+  native build checks only, while Linux AMD64, Linux ARM64 and macOS ARM64 run
+  the focused runtime tests. No Windows runtime or owner-watch result is
+  claimed. The workflow contract test still skips only outside Git checkouts
+  with no workflow file and fails in a checkout if the workflow file is
+  missing.
+- The Issue 547 background TLS failure proof could select ports already owned
+  by another local process, making its initial-free premise and later
+  listener-cleanup assertions unreliable. The test now retries occupied
+  candidates with a bounded attempt count and reports exhaustion visibly.
+- The Issue 547 test port allocator ignored free ports above a low-start
+  ephemeral range, and Windows range parsing relied on English `netsh` labels.
+  The parser now validates the two numeric range fields independent of their
+  translated labels, declares parse variables unconditionally, and rejects
+  malformed output without relying on undefined conditional declaration
+  semantics. Allocation searches both unprivileged intervals outside the
+  ephemeral range while retaining occupancy checks.
+- The Issue 547 Windows test steward treated an exited owner as alive while a
+  spawned-process handle remained open, leaving the steward and harness in a
+  circular wait. The helper now judges the exact process handle with a bounded
+  wait, refuses when it cannot make a sound liveness decision, and prunes only
+  records that need no owner verdict. The focused owner-watch proof runs in
+  Unix native platform CI; the Windows job is build-only and does not run this
+  runtime test.
+
+- The optional macOS System Menu could stop foreground service startup or
+  disappear permanently after a worker failure. The service now continues
+  with visible errors, a dedicated watcher restarts workers with capped
+  backoff, and shutdown retains ownership state when it cannot confirm cleanup.
+  Repeated failures to publish a replacement watcher's identity now increase
+  the capped retry delay after each failed child is confirmed ended.
+  POSIX watcher notes require a readable start token. A failed identity lookup
+  now ends and reaps the just-spawned child using its direct-child completion
+  state, and an exited child with an older bare pid note no longer blocks
+  monitor recovery. The monitor collects exited bare-note children before
+  replacement, retries unreadable replacement cleanup until confirmed, and
+  does not signal a pid after reaping it. Live processes whose identity remains
+  unproven are left
+  untouched, and duplicate watchers are not started while they may still run.
+  Menu payloads are bounded at UTF-8-safe byte limits, and the menu root uses
+  a collision-free identity when a collector is named `D2`.
+
+- On long editor pages, the Play and Save bar and the page-sections rail could
+  scroll out of reach. The bar now stays at the viewport top, and on desktop
+  the rail sticks below it and scrolls in its own column. The measured bar
+  height keeps focused fields clear; phone rail layout and printed flow stay
+  unchanged.
+- Printing a rendered page included dashboard chrome, a screen gradient, and
+  the product card shadow, and its layout did not match the approved Letter
+  reference. Print-only rules now hide product chrome, dashboard navigation,
+  and the live-update disconnection notice, use a white background and measured
+  Letter geometry, and remove only the product main-card shadow. Generic
+  header, navigation, and universal selectors are not used, preserving user
+  content. The editor route and screen styles remain unchanged. The 20th
+  fixture paragraph flows onto page two rather than being clipped.
+- A detached collector loop could launch a worker before its starter identity
+  was committed, and stale state-only cleanup could remove a successor's
+  records. The child now verifies publication before its first tick, cleanup
+  serialises with publication and checks the generation, and active worker
+  records remain until worker termination is proven. Web stop also reports an
+  unconfirmed result when state cleanup fails.
+- Serve-worker startup could publish `web_pid` after the starting-state writer
+  refused the record, leaving a pidfile with no committed state. Startup now
+  aborts visibly before writing the pidfile. Collector loop-state print or
+  close failures now close the handle with `CORE::close`, remove the
+  incomplete staging path, and preserve the previous committed record.
+- Stale collector recovery could abort on a malformed state reread, and stop
+  or shutdown could act without a readable cleanup generation. Recovery now
+  warns and retains state, stop aborts before acting when its snapshot cannot
+  be read, and shutdown exits visibly without cleanup. Windows web teardown
+  also preserves an unconfirmed kill result when later cleanup succeeds.
+- A strict start-time identity census could treat existing malformed or empty
+  web and supervisor records as though the files did not exist. It now fails
+  visibly for those records. Web discovery also retried a failed state lock
+  through cleanup, could adopt the same stale starting pid as a listener, and
+  could emit a stale-generation warning when both expected and current state
+  were absent. Empty-state cleanup now bypasses its generation guard only
+  when the web-state path is truly absent; an existing unreadable or
+  undecodable file and its pidfile are retained. Discovery stays read-only
+  after lock failure, excludes the
+  stale starter pid while permitting a distinct proven listener, and accepts
+  empty cleanup when no state exists. Family-state merging now replaces a
+  tokenless claim with a tokened claim for the same pid, and the final stop
+  verdict retains proven descendants captured before they were reparented.
+- `running_loops` could clean up a committed successor loop state when its
+  pidfile still named a reaped predecessor, or skip state discovery entirely
+  when an invalid pidfile remained. It now checks each loop directory's
+  committed state even when a pidfile exists. If that state names a reaped
+  child and has no active worker records, discovery removes its state and
+  stale pidfile together; unreadable or unproven state remains for diagnosis.
+  Collector startup also retries process and state discovery after rejecting a
+  pidfile PID. It adopts a proven successor and repairs the stale pidfile when
+  the successor's start token is readable. If that token is unreadable, it
+  warns and returns the PID without publishing or repairing a record.
+- Collector stop could trust a stale pidfile whose predecessor PID had been
+  reused by an unrelated live process, then remove a distinct successor's
+  committed records without stopping that successor. Stop now selects the
+  distinct live generation only when committed state confirms its exact
+  identity, so it neither signals the reused PID nor cleans the successor's
+  records through the stale predecessor entry.
+- A web stop could lose an unproven descendant when its parent exited before
+  the final family census, and a later stop could silently forget the survivor.
+  The pre-stop census now carries refused members into cleanup as naming-only
+  claims. A persisted claim never authorises a signal; a current census token
+  replaces an older token for that pid, and tokenless claims remain explicitly
+  unproven. Failed claim persistence names the write failure and keeps the
+  previous state file intact. A failed pid-liveness probe aborts record
+  publication rather than preserving a tokenless pid. Stop-time naming reports
+  census, directory, record-file and liveness errors instead of silently
+  completing an incomplete scan. If a web state record commits before its
+  pidfile write fails, discovery keeps using the complete state record and the
+  listener is not torn down. A source unlink failure after a complete in-place
+  state write is reported as cleanup, while the new target remains committed.
+  The pre-TERM identity recheck compares packed snapshots by start ticks first,
+  so an epoch refinement does not withhold TERM from the same generation; an
+  actual start-tick mismatch still refuses the signal.
+  If collector supervisor state was unreadable, its discovery error aborted
+  collector-loop teardown and prevented the independent web stop. The error is
+  now retained until collector loops are attempted, and all-scope stop carries
+  it through to reporting after attempting web teardown. A late-generation
+  watch also used packed snapshot keys for TERM seeds but raw procfs ticks for
+  current generations, causing a duplicate TERM; both now use the same typed
+  generation key. A predecessor stop could also write its old web-state
+  snapshot after a successor had published its identity while the predecessor
+  retained a family claim. Claim persistence now uses the latest state as its
+  base and refuses to publish a stale snapshot after a state-read error.
+  Claim pruning could also prepare a stale replacement list before acquiring
+  the state lock and erase a claim merged by a concurrent stop. It now prunes
+  the latest claim set while holding the lock. Cleanup validates the captured
+  process generation against current state and will not delete a successor or
+  live record without a matching snapshot. Late-generation admission now
+  compares normalized tokens instead of raw procfs row ticks, while retaining
+  the zombie exclusion. A refreshed live `starting` record could be adopted
+  by web discovery, and a failed claim-pruning lock prevented stop from
+  discovering its proven listener. Discovery now rechecks refreshed status
+  and reports a refresh failure while continuing read-only listener discovery.
+  Signal shutdown now reuses a state lock held by the interrupted operation,
+  avoiding a wait on its own lock. A complete final family census could clear
+  an earlier incomplete census, so the stop verdict now retains every
+  incomplete result. Collector discovery also missed a live loop after its
+  state committed but pidfile publication failed; it now recognises that loop
+  only from matching live state identity and scope.
+- Windows wide page-reparse checks and directory-watch registration could
+  interpret the same filesystem path bytes as UTF-8 or Latin-1, so a
+  non-ASCII ancestor could be refused on a later page save and its
+  directory watch could fail to arm. Both wide-call paths now use the active
+  Windows ACP conversion. The focused test pins CP1252 and CP932 conversions,
+  maps ACP 65001 to Encode's UTF-8 name, rejects a real reparse attribute, and
+  exercises the real Windows directory and watcher APIs on the ticket's Windows
+  workflow leg. Names outside the active ACP remain outside this change.
+
+- A reconnect attach refusal could restart a finished command, target a stale
+  withdrawn spelling, or leave a restored subscription without cross-spelling
+  output. Attach attempts now record their recipient and fallback authority;
+  only replacement-withdrawal recovery may declare after an attach refusal.
+  Correlation ids distinguish repeated attach attempts, and cancelled refusals
+  cannot affect a fresh declaration. Producer run ids include the server
+  generation and are read from the envelope, so delayed output cannot confirm
+  a later declaration of the same spelling or a later named spelling after its
+  producer sequence has been observed. Fanout delivers to every attached
+  recipient and preserves direct delivery to other live spellings. A pending
+  one-shot run collects each source frame once even when fanout reaches both
+  its original subscription and a replacement watch. Repeated no-ack attach
+  attempts retain only the latest refusal record per base identity, and
+  command names containing a literal hash use separate attempt metadata so
+  reconnect does not change the command name. A redeclaration waits for its
+  exact server acknowledgement and producer run id before old queued output
+  can confirm it. Attach refusal correlation accepts command names containing
+  line breaks, and shared-hold cleanup keeps a previous spelling live after a
+  fresh restoration attach.
+
+- The real-server liveness proof could pass while protocol pings were still
+  working even if browser-visible application heartbeats stopped. Phase A now
+  validates a sequenced `ws:liveness` application envelope from the server
+  under the production default bound.
+
+- WebSocket close handling could discard the 1007 invalid-text close or
+  replace a client close payload with an empty frame when the peer applied
+  backpressure. Both paths now preserve the required close payload and use
+  the bounded drain. A one-byte close payload is rejected with a bounded
+  1002 protocol-error close. Reserved status codes and invalid UTF-8 close
+  reasons are rejected with bounded 1002 and 1007 responses respectively.
+  Ordinary client closes could displace pending server eviction drains, and a
+  close arriving after output overflow could hide the 4002 signal; both paths
+  now preserve the server close classification. A mixed drain cap now selects
+  an ordinary drain before a priority drain, and client-supplied 4001 or 4002
+  status codes cannot claim server priority. Invalid UTF-8 received after an
+  output-overflow latch also keeps its 4002 loss classification; invalid text
+  without a prior loss still closes with 1007.
+- WebSocket wall-clock changes could distort receive-silence eviction, wider
+  embedding bounds could let the browser mark an otherwise healthy connection
+  stale, and synchronous stale/reconnected listeners could lose or duplicate
+  short-form subscription declarations. Monotonic timing, a capped shared
+  liveness beat, and lifecycle-aware replay now cover those cases.
+- Explicitly resubscribing a live named command from a stale listener could
+  replay an attach instead of the requested spelling. The successor now
+  declares that requested run, and a re-entrant close-state callback cannot
+  arm an old retry in a newly connected session. Input is refused locally
+  after reconnect until the successor sends its declaration or shared attach,
+  so it cannot reach the retiring run or an unready successor. A deduplicated
+  command entry becomes sendable after its shared attach is transmitted.
+  Reviving an unsubscribed shared-attach sibling now clears its old rejoin
+  mark, and a stale named resubscribe clears the old close snapshot before
+  retirement so the successor sends the requested declaration. Liveness
+  documentation now describes the capped beat and monotonic elapsed time.
+  An open-state callback that closes and reconnects cannot let the retired
+  handler send or mark subscriptions before successor replay. The native
+  proof path filter covers both ticket liveness drivers. A replacement sent
+  before a socket drop could retire the previous spelling even when the server
+  never processed it. Offline withdrawal now attaches the prior spelling and
+  declares it only if the attach is refused because no run stands; an
+  open-socket withdrawal also attaches first and declares only after refusal.
+  A delayed attach refusal cannot declare an older spelling over a newer live
+  spelling already sent on that socket.
+  Confirmed replacements still retire the spelling they displaced. Stale recovery sends revived named
+  spellings in the page's declaration order.
+  Declarations made by reconnected-state callbacks now join that order instead
+  of overtaking older pending declarations. A deduplicated sibling's historical
+  replacement acceptance no longer hides that it was not transmitted on the
+  current socket, so withdrawing it after a shared attach clears the remaining
+  sibling's local liveness and permits a fresh declaration.
+  A named resubscribe made during the reconnected callback now clears the old
+  close snapshot and wire spelling and joins ordered replay as a fresh
+  declaration. Leave verbs are sent only when the current socket holds the
+  entry, while stale recovery retains the retiring socket's captured hold
+  state. Displaced-entry recovery keeps its separate leave and refusal
+  tracking. Native drain observation waits longer only while filler remains
+  unread, preventing pending filler from counting as a completed close frame.
+  Bounded close drains clear unfinished fragment payloads, and the Windows
+  proof fails when Node is missing instead of counting skipped client
+  assertions as a pass. The macOS proof now uses GitHub's current native
+  macOS 26 ARM64 runner after the macOS 15 job was cancelled without a runner
+  or test steps.
+- The malformed-close backpressure test required the socket to remain
+  registered even after the complete 1002 response had been sent. The server
+  correctly drops a fully drained connection, so the native macOS test could
+  fail despite receiving the exact protocol-error frame. The test now checks
+  the complete wire response and permits either a pending drain or a completed
+  drop.
+
 ## 6.59
 
+- Editor fields did not show a visible focus
+  indicator. Instruction and multiline title
+  editors now show a blue ring around their whole
+  editor block, and the single-line title field is
+  covered by the same ring when focused. The
+  regression pin rejects malformed selector lists,
+  checks layout changes across editor focus rules,
+  and flags outline suppression outside the exact
+  replacement rings. A system-colour outline keeps
+  focus visible in forced-colours mode.
+- A bare Windows home such as `D:` could be treated as the drive root by
+  runtime and feature-specific joins. PathRegistry now resolves bare drives
+  through their per-drive current directory and provides a shared child-path
+  join used by doctor, skills, configuration, helpers, static assets, source
+  listings, Java lookup, environment expansion and workspace discovery.
+- Environment home expansion could rewrite text such as URL arguments and
+  resolve a Windows parent component against a placeholder instead of the
+  real home. It now preserves the suffix and resolves leading parent levels
+  against the configured home. Static-file fallback also uses the registry's
+  HOMEDRIVE/HOMEPATH resolution when HOME and USERPROFILE are unset.
+
+- A WebSocket browser source on a trusted local name but another port could
+  pass the handshake trust check. The handshake now checks the effective
+  source port against the actual dashboard serving port, including SSL
+  front-proxy and overridden serve-port runs. Explicit Host ports must match
+  the WebSocket listener, and a missing Host skips only Host validation.
+  Duplicate Host, Origin and Referer headers are refused so last-value-wins
+  parsing cannot hide an earlier hostile authority. The Host parser accepts
+  legal trailing optional whitespace, and explicit port spellings reject
+  Unicode decimal digits before conversion.
+
+- A truncated or malformed UTF-8 collector label could make the compiled
+  prompt engine read past the string terminator while deciding tmux status
+  width. The length helper now validates each byte before advancing, counts
+  each invalid byte once, and leaves valid UTF-8 rendering unchanged.
+- Saving an uneditable standing bookmark could silently replace it
+  with a blank page. Save, Play and autosave now refuse without
+  changing its bytes. The recovery link opens a blank editor even
+  when a saved index page is the normal root destination.
+- A directory or symlink at the active write target could be
+  reported as a 409 because a lower layer held raw bookmark data.
+  PageStore's existing 400 refusal now takes precedence, and the
+  fallback bookmark remains untouched.
+- A regular-file ancestor in the active write layer could also
+  misreport the same fallback refusal as 409. Ancestors are now
+  checked before choosing the uneditable-entry response, preserving
+  PageStore's existing 400 and leaving the fallback unchanged.
+- A standing unreadable bookmark at a direct skill route could fall
+  through to the skill editor and Play renderer. The standing entry
+  now takes precedence on GET, autosave, Save, and Play, leaving both
+  the entry and skill source untouched.
+- CPAN audit guards treated POD prose, comments, and JavaScript as Perl
+  activation. The gate now filters those regions before scanning and retains
+  real Dancer2, XSendfile, and File::Temp activation forms.
+- WebSocket collector snapshots could strand open tabs, empty
+  builder results could wipe their rows, and failed commands
+  could resolve as successful. Tabs now converge on the next
+  truthful tick, valid empty and hidden projections propagate,
+  malformed config or missing managed inventory cannot authorise
+  deletion, configured indicator names are used consistently by
+  status validation and visibility checks, malformed indicator
+  records remain visible payload
+  failures, macOS menu visibility follows the payload builder, and
+  closing frames carry the actual exit code or signal.
+- Restoring a collector after deleting all collectors could
+  reuse the cached empty status response and prompt summary.
+  Both caches now track collector projection changes.
+
+
+- Stop commands could exceed their shared deadline or
+  report a clean result after an unreadable process-tree
+  census. Stop commands and scans now share one 180-second
+  deadline, and an unjudged live saved-Ajax census remains
+  latched when later listings become available.
+- Bounded POSIX command cleanup could reap its process-group leader before
+  signalling surviving descendants, allowing the numeric group id to be
+  reused. The leader now remains unreaped through the final group signal.
+  All-scope restart results also retain collectors that were left standing.
+
+- Housekeeper could remove an aged state root
+  while a live loop or supervisor was still
+  named by a pidfile or state record. It now
+  checks the complete root and keeps live,
+  unreadable or unknown state unchanged, while
+  still removing old torn records when no holder
+  can be found. The census also preserves worker
+  PIDs, treats EPERM and incomplete reads as
+  uncertain, and traverses collector directories
+  whose names contain record-like suffixes. Active
+  or unknown loop state without a valid numeric PID
+  now keeps the root; live or unproven collector PIDs
+  added after the census are checked again before
+  removal. Final rechecks now probe every distinct
+  positive numeric token in unchanged collector and
+  supervisor PID files, including tokens after a
+  non-bare first line. New or changed invalid entries
+  remain refusals. Complete worker PID arrays and token maps are recovered from
+  torn loop records only at object-member keys; null collections mean no
+  workers. Incomplete collections and partial-read errors retain the root.
+
+- The editor-script VM harness always accepted
+  confirmation and left blur() empty, while its
+  documented limits were incomplete. It now
+  models scenario-scoped answers and target-local
+  focus and blur transitions, and names what its
+  green cells do not prove. Child timeout and signal
+  status are checked before JSON decoding, so empty
+  output cannot mask a child failure or be reported as
+  a misleading malformed-JSON error. The 64 KiB model
+  is the cumulative keepalive fetch and beacon
+  request-body budget, not browser storage or eviction;
+  the t/1224 run is labelled separately from t/1191.
 - Configuring on an unsupported operating system
   produced a broken build. It is now refused
   with a named message.
@@ -47,6 +598,31 @@
 - The built Editor Workspace still carried the
   proposal commentary strip. It no longer
   appears.
+- Rendered saved pages sent Share and View Source
+  to the editor and had no Edit link. Share now
+  opens the canonical render, View Source opens
+  plain-text source, and Edit this page opens the
+  editor. Disk-backed skill pages follow the same
+  routes; typed skill Play renders keep their
+  existing in-memory source door. Share adds
+  dd_render=1 when a nested page id ends in /source or /edit, preventing the
+  route suffix from opening the source or editor route instead of the render.
+  Bare IDs source and edit keep ordinary Share URLs. An explicit /skill page
+  also keeps its render and source links on the intended skill when a saved
+  bookmark or registered provider owns its /app alias, or a child skill owns the
+  longer smart route. Malformed provider inventories warn and preserve the
+  explicit route. Nested skill identities dispatch by longest installed
+  prefix. A route ending at a nested child now serves that child's index
+  instead of a same-named parent route; a bare top-level skill route remains
+  unavailable. It omits Edit when its alias is invalid or resolves to another
+  document. Legacy `/app` `bookmarks` handling is included in alias
+  resolution, so a skill dashboard whose alias would consume that prefix keeps Share and
+  View Source on its explicit route. Raw URL editor routes retain their 409
+  response. Custom routes keep their Share and View Source target when the
+  /app alias selects a child skill, with decoded path segments encoded once.
+  Invalid aliases and other saved-entry read
+  failures stay visible as warnings while the explicit skill route remains
+  available.
 
 
 ## 6.57
@@ -4996,3 +5572,13 @@ Fixes found by the hourly automated bug-hunt and shipped together, each with a r
   snapshot cache; exact response and cache payload tests pass. Docker's
   20-fragment helper benchmark measured 2.09x faster, but the full-route
   difference was within noise and is not represented as a route-level gain.
+- Issue 617: strict identity census now rejects an existing collector loop
+  record that decodes to a non-object, so malformed state cannot disappear
+  from startup's teardown accounting.
+- Issue 617: detached collector loops now use a one-start marker for the
+  deliberate tokenless startup path, while actual failed publication remains
+  gated. Stale cleanup compares both generation tokens and preserves an
+  epoch-only same-PID successor. Web stop now propagates state-file removal
+  failure into its verdict and progress, and restart reports cleanup
+  uncertainty without claiming that a process survived. The pre-TERM test
+  explicitly asserts that its refined identity snapshot was read.

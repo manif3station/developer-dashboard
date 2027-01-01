@@ -1,0 +1,84 @@
+name: Issue 725 platform proof
+
+on:
+  push:
+    branches:
+      - test/issue725-corrupt-bookmark
+      - codex/issue-725
+  pull_request:
+    branches:
+      - revolution
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+    paths:
+      - '.github/workflows/issue-725-platform-proof.yml'
+      - 'lib/Developer/Dashboard/Web/App.pm'
+      - 't/1251-issue698-missing-page.t'
+      - 't/1257-issue725-uneditable-entry.t'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  issue-725:
+    name: Issue 725 on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+
+    steps:
+      - name: Check out the PR revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Perl
+        if: runner.os != 'Windows'
+        uses: shogo82148/actions-setup-perl@5ea674d4659deeadfc66a192e90a239404c012f2 # v1.44.6
+        with:
+          perl-version: '5.40'
+
+      - name: Configure Strawberry Expat for XML::Parser
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perl = (Get-Command perl).Source
+          $strawberry = Split-Path (Split-Path (Split-Path $perl -Parent) -Parent) -Parent
+          $include = Join-Path $strawberry 'c\include'
+          $library = Join-Path $strawberry 'c\lib'
+          $binary = Join-Path $strawberry 'c\bin'
+          if (-not (Test-Path (Join-Path $include 'expat.h'))) {
+            throw "Strawberry Expat header is missing: $include"
+          }
+          if (-not (Get-ChildItem -Path $library -Filter '*expat*' -ErrorAction SilentlyContinue)) {
+            throw "Strawberry Expat library is missing: $library"
+          }
+          "EXPATINCPATH=$include" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "EXPATLIBPATH=$library" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $binary | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Output "Using native Strawberry Perl at $perl with Expat from $strawberry"
+
+      - name: Install project prerequisites
+        run: cpanm --installdeps --notest .
+
+      - name: Show Windows prerequisite build logs on failure
+        if: failure() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:USERPROFILE '.cpanm\work'
+          $logs = Get-ChildItem -Path $root -Filter build.log -Recurse -ErrorAction SilentlyContinue
+          foreach ($log in $logs) {
+            Write-Output "===== $($log.FullName) ====="
+            Get-Content -Path $log.FullName -Tail 200
+          }
+
+      - name: Run Issue 725 tests
+        run: prove -j 10 -v -Ilib t/1257-issue725-uneditable-entry.t t/1251-issue698-missing-page.t

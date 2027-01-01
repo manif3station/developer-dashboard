@@ -80,7 +80,7 @@ sub DESTROY {
 sub dispatch {
     my ( $self, $skill_name, $command, @args ) = @_;
     return { error => 'Missing skill name' } if (!defined $skill_name || $skill_name eq '');
-    return { error => 'Missing command name' } if !$command;
+    return { error => 'Missing command name' } if !defined $command || $command eq '';
 
     my $skill_path = $self->{manager}->get_skill_path( $skill_name, include_disabled => 1 );
     my $suggest = Developer::Dashboard::CLI::Suggest->new(
@@ -147,7 +147,7 @@ sub dispatch {
 sub exec_command {
     my ( $self, $skill_name, $command, @args ) = @_;
     return { error => 'Missing skill name' } if (!defined $skill_name || $skill_name eq '');
-    return { error => 'Missing command name' } if !$command;
+    return { error => 'Missing command name' } if !defined $command || $command eq '';
 
     my $skill_path = $self->{manager}->get_skill_path( $skill_name, include_disabled => 1 );
     my $suggest = Developer::Dashboard::CLI::Suggest->new(
@@ -203,7 +203,7 @@ sub exec_command {
 # Output: hash with hook results and environment.
 sub execute_hooks {
     my ( $self, $skill_name, $command, @args ) = @_;
-    return { hooks => {}, result_state => {} } if (!defined $skill_name || $skill_name eq '') || !$command;
+    return { hooks => {}, result_state => {} } if (!defined $skill_name || $skill_name eq '') || !defined $command || $command eq '';
     my $skill_path = $self->{manager}->get_skill_path( $skill_name, include_disabled => 1 );
     return { hooks => {}, result_state => {} } if !$skill_path;
     return { hooks => {}, result_state => {} } if !$self->{manager}->is_enabled($skill_name);
@@ -214,6 +214,7 @@ sub execute_hooks {
     my $resolved_command = $command_spec ? $command_spec->{command_name} : $command;
 
     my %results;
+    my @hook_order;
     my $last_result = {};
     for my $layer_path (@skill_layers) {
         my $hooks_dir = File::Spec->catdir( $layer_path, 'cli', "$resolved_command.d" );
@@ -234,6 +235,7 @@ sub execute_hooks {
             _prepend_skill_lib_to_perl_argv( \@command, $layer_path );
             my ( $stdout, $stderr, $exit ) = capture {
                 local %ENV = ( %ENV, %env );
+                local @INC = @INC;
                 Developer::Dashboard::Runtime::Result::set_current( \%results );
                 if (%{$last_result}) {
                     Developer::Dashboard::Runtime::Result::set_last_result($last_result);
@@ -249,17 +251,19 @@ sub execute_hooks {
             };
             my $result_key = $entry;
             if ( exists $results{$entry} ) {
-                my $leaf = basename( dirname($hook_path) );
-                $result_key = $leaf . '/' . basename($hook_path);
+                my $duplicate = 2;
+                $duplicate++ while exists $results{"$entry#$duplicate"};
+                $result_key = "$entry#$duplicate";
             }
             $results{$result_key} = {
                 stdout    => $stdout,
                 stderr    => $stderr,
                 exit_code => $exit >> 8,
             };
+            push @hook_order, $result_key;
             $last_result = {
                 file   => $hook_path,
-                exit   => $exit,
+                exit   => $exit >> 8,
                 STDOUT => $stdout,
                 STDERR => $stderr,
             };
@@ -268,6 +272,7 @@ sub execute_hooks {
     }
     my %payload = (
         hooks        => \%results,
+        hook_order   => \@hook_order,
         result_state => \%results,
     );
     $payload{last_result} = $last_result if %{$last_result};
@@ -284,7 +289,7 @@ sub execute_hooks {
 # last_result.
 sub _execute_hooks_streaming {
     my ( $self, $skill_name, $command, $skill_layers, @args ) = @_;
-    return { hooks => {}, result_state => {} } if (!defined $skill_name || $skill_name eq '') || !$command;
+    return { hooks => {}, result_state => {} } if (!defined $skill_name || $skill_name eq '') || !defined $command || $command eq '';
     my @skill_layers = @{ $self->_arrayref_or_empty($skill_layers) };
     return { hooks => {}, result_state => {} } if !@skill_layers;
     my $options = @args && ref( $args[0] ) eq 'HASH' && exists $args[0]{env_skill_layers} ? shift @args : {};
@@ -320,8 +325,9 @@ sub _execute_hooks_streaming {
             );
             my $result_key = $entry;
             if ( exists $results{$entry} ) {
-                my $leaf = basename( dirname($hook_path) );
-                $result_key = $leaf . '/' . basename($hook_path);
+                my $duplicate = 2;
+                $duplicate++ while exists $results{"$entry#$duplicate"};
+                $result_key = "$entry#$duplicate";
             }
             $results{$result_key} = {
                 stdout    => $run->{stdout},
@@ -1126,7 +1132,7 @@ sub get_skill_path {
 # Output: executable file path string or undef.
 sub command_path {
     my ( $self, $skill_name, $command ) = @_;
-    return if (!defined $skill_name || $skill_name eq '') || !$command;
+    return if (!defined $skill_name || $skill_name eq '') || !defined $command || $command eq '';
     my $command_spec = $self->_command_spec( $skill_name, $command );
     return $command_spec ? $command_spec->{cmd_path} : undef;
 }
@@ -1139,7 +1145,7 @@ sub command_path {
 # command_name, or undef when the command cannot be resolved.
 sub command_spec {
     my ( $self, $skill_name, $command ) = @_;
-    return if (!defined $skill_name || $skill_name eq '') || !$command;
+    return if (!defined $skill_name || $skill_name eq '') || !defined $command || $command eq '';
     return $self->_command_spec( $skill_name, $command );
 }
 
@@ -1150,7 +1156,7 @@ sub command_spec {
 # Output: ordered list of absolute hook file paths.
 sub command_hook_paths {
     my ( $self, $skill_name, $command ) = @_;
-    return () if (!defined $skill_name || $skill_name eq '') || !$command;
+    return () if (!defined $skill_name || $skill_name eq '') || !defined $command || $command eq '';
     my $command_spec = $self->_command_spec( $skill_name, $command );
     return () if !$command_spec;
 
@@ -1174,7 +1180,7 @@ sub command_hook_paths {
 
 # route_response(%args)
 # Serves isolated skill browser routes and the older /skill bookmark namespace.
-# Input: skill name, route path, and optional web app for rendering.
+# Input: skill name, dashboard lookup route, optional original route path, custom route path, and web app.
 # Output: array reference HTTP response.
 sub route_response {
     my ( $self, %args ) = @_;
@@ -1200,6 +1206,7 @@ sub route_response {
             %args,
             skill_name => $skill_name,
             route_id   => $legacy_id,
+            route_path => defined $args{route_path} ? $args{route_path} : $route,
         );
     }
 
@@ -1208,6 +1215,7 @@ sub route_response {
         %args,
         skill_name => $skill_name,
         route_id   => $route_id,
+        route_path => defined $args{route_path} ? $args{route_path} : $route,
     );
 }
 
@@ -1563,7 +1571,7 @@ sub _cache_all_skill_nav_pages {
 
 # _skill_page_response(%args)
 # Loads one skill page and optionally hands it to the web app renderer.
-# Input: skill name, skill path, route id, and optional app plus request metadata.
+# Input: skill name, skill path, route id, optional custom route path, and app plus request metadata.
 # Output: response array reference.
 sub _skill_page_response {
     my ( $self, %args ) = @_;
@@ -1612,7 +1620,12 @@ sub _skill_page_response {
     $mode ||= 'render';
 
     my $app = $args{app};
-    $page = $app->_decorate_skill_page_routes($page);
+    $page = $app->_decorate_skill_page_routes(
+        $page,
+        skill_name        => $args{skill_name},
+        route_path        => $args{route_path},
+        custom_route_path => $args{custom_route_path},
+    );
     my $page_path = $args{path};
     $page_path = '/app/' . $page->{id} if !$page_path;
     $page = $app->_page_with_runtime_state(
@@ -1997,7 +2010,7 @@ sub _skill_env {
     my ( $self, %args ) = @_;
     my $skill_path = $args{skill_path} || die 'Missing skill path';
     my $local_root = File::Spec->catdir( $skill_path, 'perl5' );
-    my $shared_root = File::Spec->catdir( $self->{manager}{paths}->home, 'perl5' );
+    my $paths = $self->{manager}{paths};
     my @perl5lib_extra;
     my %seen_perl5lib_extra;
     my @skill_paths = ( $skill_path, reverse @{ $args{skill_layers} || [] } );
@@ -2017,13 +2030,17 @@ sub _skill_env {
         }
     }
     for my $shared_lib (
-        File::Spec->catdir( $shared_root, 'lib', 'perl5' ),
-        File::Spec->catdir( $shared_root, 'lib', 'perl5', $Config::Config{archname} ),
+        $paths->home_path( 'perl5', 'lib', 'perl5' ),
+        $paths->home_path( 'perl5', 'lib', 'perl5', $Config::Config{archname} ),
     ) {
         if ( -d $shared_lib && !$seen_perl5lib_extra{$shared_lib}++ ) {
             push @perl5lib_extra, $shared_lib;
         }
     }
+
+    my $child_env = Developer::Dashboard::PerlEnv->dashboard_child_env(
+        extra    => \@perl5lib_extra,
+    );
 
     return (
         DEVELOPER_DASHBOARD_SKILL_NAME        => $args{skill_name},
@@ -2035,9 +2052,7 @@ sub _skill_env {
         DEVELOPER_DASHBOARD_SKILL_STATE_ROOT  => File::Spec->catdir( $skill_path, 'state' ),
         DEVELOPER_DASHBOARD_SKILL_LOGS_ROOT   => File::Spec->catdir( $skill_path, 'logs' ),
         DEVELOPER_DASHBOARD_SKILL_LOCAL_ROOT  => $local_root,
-        %{ Developer::Dashboard::PerlEnv->dashboard_child_env(
-            extra => \@perl5lib_extra,
-        ) },
+        %{$child_env},
     );
 }
 
@@ -2134,7 +2149,7 @@ sub resolve_route_segments {
 # skill_layers, inherited env_skill_layers, and command_name.
 sub _command_spec {
     my ( $self, $skill_name, $command ) = @_;
-    return if (!defined $skill_name || $skill_name eq '') || !$command;
+    return if (!defined $skill_name || $skill_name eq '') || !defined $command || $command eq '';
 
     my @segments = grep { $_ ne '' } split /\./, $command;
     return if !@segments;
@@ -3281,7 +3296,10 @@ directory, answer 404 plain text naming the case. The bookmarks route alone
 answers the skill's bookmark entries as JSON, 404 when it has none; a deeper
 bookmarks route is that legacy page. Any other route is a page id, the empty
 route meaning index, and the remaining arguments travel to the page response
-untouched.
+untouched. When the caller supplies C<route_path>, it preserves the original
+browser route tail separately from the dashboard lookup route. This keeps an
+empty tail empty in generated action links while the lookup still selects the
+skill's C<index> page.
 
 =head2 skill_static_roots
 

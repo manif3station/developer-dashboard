@@ -446,13 +446,17 @@ visit is a data-at-rest decision nobody has ruled. Accepted, with
 
 =back
 
-One neighbour is named, not accepted by this file: the WebSocket
-handshake alias check is still port-blind, and there the page
-Origin port and the listener Host port legitimately differ, so
-the web layer's equality cannot be copied over. Judging it needs
-the serving web port, SSL front-proxy included, in the handshake
-state. That is Hugo's and Ryan's to scope; this file closes the
-autosave and handler surface the ticket reproduced.
+Issue 729's separate WebSocket handshake pins judge a trusted Origin or Referer alias on
+the actual public serving web port, including the SSL front-proxy
+port; a Host-equality shortcut is not a pass. An explicit Host
+port must name the bound WebSocket listener, while an absent or
+empty Host skips only that Host check and the browser source is
+still judged. Duplicate Host, Origin and Referer headers are
+refused so a later trusted value cannot hide an earlier hostile
+one. Those rules live in the handshake state and are proved on
+the real RuntimeManager port road by t/1262. Issue 728 remains
+separate. This file closes the autosave and handler surface the
+ticket reproduced.
 
 =head1 WHY IT EXISTS
 

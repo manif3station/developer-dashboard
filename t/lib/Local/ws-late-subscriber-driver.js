@@ -106,14 +106,20 @@ function oneShot(D2WS, identity, text, timeoutMs) {
   D2WS.onstate((state) => {
     if ((state === 'open' || state === 'reconnected') && !sent) {
       sent = true;
-      let result;
-      try {
-        result = D2WS.send(identity, text);
-      } catch (err) {
-        done('rejected', 'send threw: ' + err.message);
-        return;
-      }
-      if (result === false) done('rejected', 'send reported failure');
+      // D2WS publishes the state before replaying declarations
+      // on the new socket. Queue the one-shot send as a microtask
+      // so the synchronous open handler finishes replay first;
+      // the public send contract refuses input before that point.
+      queueMicrotask(() => {
+        let result;
+        try {
+          result = D2WS.send(identity, text);
+        } catch (err) {
+          done('rejected', 'send threw: ' + err.message);
+          return;
+        }
+        if (result === false) done('rejected', 'send reported failure');
+      });
     }
   });
   setTimeout(() => done('timeout', null), timeoutMs);

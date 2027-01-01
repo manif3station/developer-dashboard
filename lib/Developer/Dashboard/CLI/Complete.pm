@@ -53,7 +53,7 @@ sub complete {
         @candidates = qw(enable disable);
     }
     else {
-        @candidates = _subcommand_candidates( $words[1] || '' );
+        @candidates = _subcommand_candidates( defined $words[1] ? $words[1] : '' );
     }
 
     if ( $current =~ /^-/ && $index >= 2 ) {
@@ -79,7 +79,7 @@ sub _help_target_candidates {
             sort keys %{ Developer::Dashboard::CLI::Help::aliases() },
         );
     }
-    my $namespace = $words->[2] || '';
+    my $namespace = defined $words->[2] ? $words->[2] : '';
     my $action;
     for my $position ( 3 .. $index - 1 ) {
         my $token = $words->[$position];

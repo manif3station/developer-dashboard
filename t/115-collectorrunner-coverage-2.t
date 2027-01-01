@@ -543,6 +543,7 @@ SKIP: {
         my ( undef, $path ) = @_;
         return '' if $path =~ m{/\Q$pids[0]\E/cmdline\z};
         return 'command line' if $path =~ m{/\Q$pids[1]\E/cmdline\z};
+        return 'collector command line' if $path =~ m{/\Q$pids[3]\E/cmdline\z};
         return undef;
     };
     local *Developer::Dashboard::CollectorRunner::_read_process_title = sub {

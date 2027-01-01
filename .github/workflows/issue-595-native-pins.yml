@@ -1,0 +1,200 @@
+name: Issue 595 native pins
+
+on:
+  pull_request:
+    branches: [revolution]
+    paths:
+      - '.github/workflows/issue-595-native-pins.yml'
+      - 'bin/**'
+      - 'lib/Developer/Dashboard/**'
+      - 'xlib/**'
+      - 't/lib/**'
+      - 'cpanfile'
+      - 'dist.ini'
+      - 'Makefile.PL'
+      - 'app.psgi'
+      - 't/1242-issue595-websocket-launcher.t'
+      - 't/1243-issue595-companion-identity-linux.t'
+      - 't/1244-issue595-companion-parent-crash.t'
+      - 't/1245-issue595-control-pipe.t'
+      - 't/1246-issue595-websocket-plain-go.t'
+      - 't/1247-issue595-threadless-realtime-roundtrip.t'
+      - 't/1248-issue595-held-port-foreign-owner.t'
+      - 't/1249-issue595-websocket-restart.t'
+      - 't/1250-issue595-restart-identity-linux.t'
+      - 't/1251-issue595-public-serve-identity.t'
+      - 't/1252-issue595-public-session-revocation.t'
+      - 't/1253-issue595-threadless-https-serve.t'
+      - 't/1254-issue595-control-protocol.t'
+      - 't/1255-issue595-parent-crash-native.t'
+      - 't/1256-issue595-windows-socket-bootstrap.t'
+      - 't/1257-issue595-proc-disappearance.t'
+      - 't/1258-issue595-companion-crash-interrupt.t'
+      - 't/1259-issue595-control-caller.t'
+      - 't/1262-issue595-websocket-source-port.t'
+      - 't/1270-issue595-companion-unicode-collector.t'
+      - 't/1271-issue595-goroutine-export-compat.t'
+      - 't/1272-issue595-companion-delta-backpressure.t'
+      - 't/1283-issue781-icacls-timeout.t'
+  push:
+    branches: [codex/issue-595]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-pins:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.ref == 'codex/issue-595'
+    name: Issue 595 pins - ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux amd64
+            os: ubuntu-24.04
+          - name: Linux arm64
+            os: ubuntu-24.04-arm
+          - name: macOS
+            os: macos-15
+          - name: Windows
+            os: windows-2025
+    steps:
+      - name: Check out the Issue 595 branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install port-owner inspection tool on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes lsof
+
+      - name: Set up Perl and dependencies on Unix
+        if: runner.os != 'Windows'
+        uses: shogo82148/actions-setup-perl@731a1cc491e84727c03a267e9450d079595b6bf3 # v1
+        with:
+          perl-version: '5.40'
+          install-modules-with: cpanm
+          install-modules-args: --with-develop --with-configure
+
+      - name: Build and select genuine threadless Perl 5.40 on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          perl_source="$RUNNER_TEMP/perl-5.40.4"
+          perl_prefix="$RUNNER_TEMP/perl-5.40.4-threadless"
+          curl --fail --location --silent --show-error https://www.cpan.org/src/5.0/perl-5.40.4.tar.gz --output "$RUNNER_TEMP/perl-5.40.4.tar.gz"
+          tar -xzf "$RUNNER_TEMP/perl-5.40.4.tar.gz" -C "$RUNNER_TEMP"
+          cd "$perl_source"
+          sh Configure -des -Uuseithreads -Dprefix="$perl_prefix"
+          make -j10
+          make install
+          echo "$perl_prefix/bin" >> "$GITHUB_PATH"
+          "$perl_prefix/bin/perl" -MConfig -e 'die "threadless Perl 5.40+ required\n" unless $] >= 5.040 && !$Config{useithreads}; printf "Perl %s, useithreads=%s\n", $], $Config{useithreads} // "undef"'
+          cpanm_path="$(command -v cpanm)"
+          "$perl_prefix/bin/perl" "$cpanm_path" --with-develop --with-configure --installdeps --notest "$GITHUB_WORKSPACE"
+
+      - name: Set up Perl and dependencies on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PERL_MM_USE_DEFAULT: '1'
+        run: |
+          perl -V
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $expatInclude = Join-Path $strawberryRoot 'c\include'
+          $expatLibrary = Join-Path $strawberryRoot 'c\lib'
+          if (-not (Test-Path (Join-Path $expatInclude 'expat.h'))) { throw 'Strawberry Expat header is missing' }
+          $env:EXPATINCPATH = $expatInclude
+          $env:EXPATLIBPATH = $expatLibrary
+          $env:PATH = (Join-Path $strawberryRoot 'c\bin') + ';' + $env:PATH
+          if (-not (Get-Command cpanm -ErrorAction SilentlyContinue)) {
+            cpan App::cpanminus
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to install cpanm' }
+          }
+          cpanm --verbose --installdeps --notest .
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to install declared dependencies' }
+          $sitePaths = perl -MConfig -e 'my %seen; print join ";", grep { defined && length && !$seen{lc $_}++ } ($Config{sitearchexp}, $Config{sitelib})'
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($sitePaths)) { throw 'Unable to resolve Strawberry Perl site library paths' }
+          $env:PERL5LIB = "$sitePaths;$env:PERL5LIB"
+          "PERL5LIB=$env:PERL5LIB" | Out-File -Append -FilePath $env:GITHUB_ENV -Encoding utf8
+          perl -MConfig -MDynaLoader -MIO::Socket::INET -MSocket -e 'my $pm = $INC{"Socket.pm"} // die "Socket.pm did not load\n"; my @xs = grep { /Socket\.\Q$Config{dlext}\E\z/i } @DynaLoader::dl_shared_objects; my $xs = $xs[-1] // die "Loaded Socket XS object not found in DynaLoader shared-object list; Socket.pm=$pm\n"; my $listener = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => 0, Listen => 1, Proto => "tcp") or die "Socket bind/listen failed: $!; Socket=$Socket::VERSION; Socket.pm=$pm; Socket XS=$xs\n"; my $port = $listener->sockport or die "Socket listener has no bound port; Socket=$Socket::VERSION; Socket.pm=$pm; Socket XS=$xs\n"; close $listener or die "Socket listener close failed: $!; Socket=$Socket::VERSION; Socket.pm=$pm; Socket XS=$xs\n"; print "Socket $Socket::VERSION; Socket.pm=$pm; Socket XS=$xs; loopback listen port=$port\n"'
+          if ($LASTEXITCODE -ne 0) { throw 'Socket XS path or loopback bind/listen preflight failed' }
+
+      - name: Build native XS extension on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          perl Makefile.PL
+          make -j10
+
+      - name: Build native XS extension on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perlBin = Split-Path (Get-Command perl).Source -Parent
+          $strawberryRoot = Split-Path (Split-Path $perlBin -Parent) -Parent
+          $env:PATH = (Join-Path $strawberryRoot 'c\bin') + ';' + $env:PATH
+          perl Makefile.PL
+          if ($LASTEXITCODE -ne 0) { throw 'Makefile.PL failed' }
+          gmake -j10
+          if ($LASTEXITCODE -ne 0) { throw 'Native XS build failed' }
+
+      - name: Run only the Issue 595 pin files on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: >-
+          prove -j 10 -blv
+          t/1242-issue595-websocket-launcher.t
+          t/1243-issue595-companion-identity-linux.t
+          t/1244-issue595-companion-parent-crash.t
+          t/1245-issue595-control-pipe.t
+          t/1246-issue595-websocket-plain-go.t
+          t/1248-issue595-held-port-foreign-owner.t
+          t/1249-issue595-websocket-restart.t
+          t/1250-issue595-restart-identity-linux.t
+          t/1251-issue595-public-serve-identity.t
+          t/1252-issue595-public-session-revocation.t
+          t/1254-issue595-control-protocol.t
+          t/1255-issue595-parent-crash-native.t
+          t/1256-issue595-windows-socket-bootstrap.t
+          t/1257-issue595-proc-disappearance.t
+          t/1258-issue595-companion-crash-interrupt.t
+          t/1259-issue595-control-caller.t
+          t/1262-issue595-websocket-source-port.t
+          t/1270-issue595-companion-unicode-collector.t
+          t/1271-issue595-goroutine-export-compat.t
+          t/1272-issue595-companion-delta-backpressure.t
+
+      - name: Run the decisive threadless realtime pin on macOS only
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          perl -MConfig -e 'my $threadless = !defined $Config{useithreads} || !$Config{useithreads} || $Config{useithreads} eq "undef"; die "deciding macOS lane requires Perl 5.40+ without ithreads\n" unless $] >= 5.040 && $threadless; printf "Deciding Perl %s, useithreads=%s\n", $], (defined $Config{useithreads} ? $Config{useithreads} : "undefined")'
+          perl -S prove -j 10 -blv t/1247-issue595-threadless-realtime-roundtrip.t t/1253-issue595-threadless-https-serve.t
+
+      - name: Run portable Issue 595 pins on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          prove -j 10 -blv `
+            t/1242-issue595-websocket-launcher.t `
+            t/1246-issue595-websocket-plain-go.t `
+            t/1249-issue595-websocket-restart.t `
+            t/1251-issue595-public-serve-identity.t `
+            t/1252-issue595-public-session-revocation.t `
+            t/1254-issue595-control-protocol.t `
+            t/1255-issue595-parent-crash-native.t `
+            t/1256-issue595-windows-socket-bootstrap.t `
+            t/1257-issue595-proc-disappearance.t `
+            t/1258-issue595-companion-crash-interrupt.t `
+            t/1259-issue595-control-caller.t `
+            t/1262-issue595-websocket-source-port.t `
+            t/1270-issue595-companion-unicode-collector.t `
+            t/1271-issue595-goroutine-export-compat.t `
+            t/1272-issue595-companion-delta-backpressure.t `
+            t/1283-issue781-icacls-timeout.t
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Issue 595 pin tests failed' }

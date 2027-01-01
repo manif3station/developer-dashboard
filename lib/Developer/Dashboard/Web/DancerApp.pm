@@ -111,9 +111,14 @@ sub _authorize_skill_dashboard_routes {
 
     my $backend = _current_backend();
     my $web_app = $backend->{app};
-    die 'Backend app does not implement authorize_request for skill routes'
-      if !$web_app->can('authorize_request');
-    my $refusal = $web_app->authorize_request( %{ _request_args() } );
+    my $refusal = $web_app->_editor_disabled
+      ? $web_app->_no_editor_shell_or_standing
+      : undef;
+    if ( !defined $refusal ) {
+        die 'Backend app does not implement authorize_request for skill routes'
+          if !$web_app->can('authorize_request');
+        $refusal = $web_app->authorize_request( %{ _request_args() } );
+    }
     return if !defined $refusal;
 
     my ( $status_code, $content_type, $body, $headers ) = @{$refusal};

@@ -56,11 +56,11 @@ own.
   among them, are installed first and that Perl is preferred, so the
   minimum only stops the run where the Homebrew Perl is still below it or
   a custom manifest left `perl` out; there is no perlbrew fallback there.
-  Interpreter threads are a prerequisite the version does not imply: the
-  WebSocket companion runs on the native engine, and a Perl built without
-  them serves pages with no live streams and a warning naming the
-  companion. The Linux perlbrew fallback is built with no threads flag,
-  so check `perl -V:useithreads` rather than assuming.
+  The WebSocket companion runs in a separate process, and a Perl built
+  without interpreter threads still serves pages and live streams. Plain
+  GoRoutine `go` callbacks remain ithreads-only. The Linux perlbrew fallback
+  is built with no threads flag, so check `perl -V:useithreads` rather than
+  assuming.
 - Other routes: `cpanm --no-wget --notest Developer::Dashboard`, or from
   a checkout the dependency step first, because `Makefile.PL` needs
   `File::ShareDir::Install` before it can configure and the test suite
@@ -116,7 +116,7 @@ existing host Perl only from 5.40.5.
 | Fedora | `curl`; root or `sudo` | The dnf manifest: `ca-certificates`, `curl`, `expat-devel`, `gcc`, `gcc-c++`, `git`, `make`, `nodejs`, `openssl-devel`, `perl`, `perl-App-cpanminus`, `perl-devel`, `pkgconf-pkg-config`, `tmux`, `zlib-devel`; the same perlbrew fallback |
 | macOS | `curl`, and the Xcode Command Line Tools: a C and Objective-C compiler is required for the XS bundle and the menu helper, and the brew manifest carries no compiler. No Perl need stand first, because the manifest brings one | Homebrew itself where `brew` is missing, then the brew manifest: `cpanminus`, `curl`, `expat`, `git`, `node`, `openssl@3`, `perl`, `pkgconf`, `tmux`. The Homebrew Perl is preferred; only where it is still below 5.40.5, or a custom manifest omitted it, does the installer stop naming the minimum, and there is no perlbrew fallback |
 | Windows | PowerShell; `winget` where Git, Perl or Node.js is missing (the installer stops naming winget where it is absent, and falls back to the official vendor installers only where winget itself is broken); an execution policy that lets the profile run, below. A `perl.exe` or `perl` on `PATH` of any version is accepted with no version check, and one off `PATH` is never found at all, so a Perl below the 5.40.0 floor is yours to notice, and a Node present without `npm` or `npx` throws instead of being completed | Git where missing, Strawberry Perl only where no `perl.exe` or `perl` is found on `PATH` (winget, the primary route, chooses the build itself; only the official vendor MSI fallback makes the installer's own choice, the x64 build on x64 and on ARM64 too, so Perl runs emulated there, an unrecognised 64-bit architecture defaulting to x64, and x86 only for x86 or a 32-bit machine), Node.js LTS where missing, a downloaded `cpanm` under `~/perl5/bin`, a `make.cmd` shim to the first of `gmake`, `mingw32-make` or `make` found on `PATH`, whoever provides it, throwing where none stands, and a portable Node under `~/perl5/nodejs` where the ZIP fallback is used. No tmux |
-| CPAN or checkout `make install` | Everything: Perl 5.40.0 or newer, built with interpreter threads if you want streams, a C compiler, the CPAN dependencies including the configure phase, `IO::Socket::SSL`, which the server loads at compile time and no prerequisite list declares, the `openssl` binary on `PATH` for HTTPS, and git, Node.js and tmux for the features that call them. No shell integration is configured | Nothing system-level. `make install` also copies a named list of private helpers into `~/.developer-dashboard/cli/` - that long name literally, created where absent even on a `.d2/`-only machine, the flat generation, and `source` is not in that list. The managed generation under the home layer's `cli/dd/` is staged by the product itself, and that is the only place a helper lookup resolves to: it never falls back to the flat `cli/`. The one ordered pair in the code is narrower - finding shipped helper assets to stage from, where the last candidates are the long name's `cli/dd/` then its `cli/`, hard-coded, so a `.d2/`-only home is not a candidate there at all |
+| CPAN or checkout `make install` | Everything: Perl 5.40.0 or newer, a C compiler, the CPAN dependencies including the configure phase, `IO::Socket::SSL`, which the server loads at compile time and no prerequisite list declares, the `openssl` binary on `PATH` for HTTPS, and git, Node.js and tmux for the features that call them. A Perl built with interpreter threads is needed only for the plain GoRoutine `go` callback API; the WebSocket stream service runs in a companion process without ithreads. No shell integration is configured | Nothing system-level. `make install` also copies a named list of private helpers into `~/.developer-dashboard/cli/` - that long name literally, created where absent even on a `.d2/`-only machine, the flat generation, and `source` is not in that list. The managed generation under the home layer's `cli/dd/` is staged by the product itself, and that is the only place a helper lookup resolves to: it never falls back to the flat `cli/`. The one ordered pair in the code is narrower - finding shipped helper assets to stage from, where the last candidates are the long name's `cli/dd/` then its `cli/`, hard-coded, so a `.d2/`-only home is not a candidate there at all |
 
 One registry consequence of that long name is worth knowing before a
 checkout install. `make install` creates `~/.developer-dashboard/` even on
@@ -361,10 +361,10 @@ before the dashboard is shared, forwarded or bound wider.
 - `d2 auth add-user <username> <password>` creates the first helper login,
   and until one exists outsiders get `401` with no login page at all.
   Passwords are at least 8 characters. `d2 auth remove-user` removes the
-  account record only, blocking new password logins; it does not revoke
-  sessions already issued. Logging out ends that one session and deletes
-  the account record named by it, not any other session. See the session
-  revocation limit in [Access](Access) before sharing a dashboard.
+  account record and revokes its issued sessions. Logging out ends only
+  the presented session and keeps the helper account and its other sessions.
+  See [Access](Access) for the session revocation rules before sharing a
+  dashboard.
 - `d2 serve --ssl` generates the self-signed certificate under the home
   layer's `certs/` (the long or short home name, as above), by running the
   `openssl` binary found on `PATH` - no manifest names the command package,

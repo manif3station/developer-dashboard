@@ -69,6 +69,8 @@ use Config;
 use Errno qw(EAGAIN);
 use File::Spec;
 use File::Temp qw(tempdir tempfile);
+use Encode qw(decode);
+use MIME::Base64 qw(decode_base64);
 use FindBin qw($Bin);
 # R202 (proof #222): IO::Select must load at the top of the file.
 # _m7_wait_readable calls IO::Select->new, and test 172 (block 3f)
@@ -88,6 +90,11 @@ use Developer::Dashboard::GoRoutine ();
 require_ok('Developer::Dashboard::Platform');
 
 my $IS_WINDOWS = $^O eq 'MSWin32';
+if ( !$IS_WINDOWS ) {
+    no warnings 'redefine';
+    *Developer::Dashboard::Platform::_windows_native_encoding = sub { return 'UTF-8' };
+    *Developer::Dashboard::Platform::_windows_oem_encoding = sub { return 'UTF-8' };
+}
 my $REPO_ROOT  = File::Spec->catdir( $Bin, '..' );
 
 # _child_perl5lib($repo_root): the PERL5LIB a spawned child perl
@@ -338,6 +345,7 @@ sub _m7_acl_spawns {
 # real whoami runs.
 {
     my $dir = tempdir( CLEANUP => 1 );
+    local $ENV{SystemRoot} = 'C:\\Windows';
     {
         local $ENV{USERNAME}   = 'jsmith';
         local $ENV{USERDOMAIN} = 'ACME';
@@ -365,7 +373,8 @@ sub _m7_acl_spawns {
         local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), 'ACME\jsmith',
             'current user: whoami fallback when USERNAME is empty' );
-        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+        is_deeply( _m7_acl_spawns($acl_testimony),
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'whoami.exe' ) ] ],
             'current user: the whoami fake process itself testified (whoami fallback when USERNAME is empty)' );
     }
     {
@@ -376,7 +385,8 @@ sub _m7_acl_spawns {
         local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), 'ACME\jsmith',
             'current user: whoami fallback when USERNAME is unset' );
-        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+        is_deeply( _m7_acl_spawns($acl_testimony),
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'whoami.exe' ) ] ],
             'current user: the whoami fake process itself testified (whoami fallback when USERNAME is unset)' );
     }
     {
@@ -387,7 +397,8 @@ sub _m7_acl_spawns {
         local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), undef,
             'current user: undef when whoami fails' );
-        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+        is_deeply( _m7_acl_spawns($acl_testimony),
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'whoami.exe' ) ] ],
             'current user: the whoami fake process itself testified (undef when whoami fails)' );
     }
     {
@@ -398,7 +409,8 @@ sub _m7_acl_spawns {
         local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), undef,
             'current user: undef when whoami prints nothing' );
-        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+        is_deeply( _m7_acl_spawns($acl_testimony),
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'whoami.exe' ) ] ],
             'current user: the whoami fake process itself testified (undef when whoami prints nothing)' );
     }
     {
@@ -409,7 +421,8 @@ sub _m7_acl_spawns {
         local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_current_user(), undef,
             'current user: undef when whoami prints only whitespace' );
-        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+        is_deeply( _m7_acl_spawns($acl_testimony),
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'whoami.exe' ) ] ],
             'current user: the whoami fake process itself testified (undef when whoami prints only whitespace)' );
     }
 }
@@ -419,6 +432,7 @@ sub _m7_acl_spawns {
 # line, a non-ACE trailer line, and an inherited ACE.
 {
     my $dir  = tempdir( CLEANUP => 1 );
+    local $ENV{SystemRoot} = 'C:\\Windows';
     my $path = File::Spec->catfile( $dir, 'file.txt' );
     open my $fh, '>', $path or die "Unable to write $path: $!";
     print $fh "x" or die "Unable to write $path: $!";
@@ -441,7 +455,8 @@ sub _m7_acl_spawns {
         ],
         'icacls aces: parses the path-prefixed, plain and inherited lines, skips the rest'
     );
-    is_deeply( _m7_acl_spawns($acl_testimony), [ [ 'icacls', $path ] ],
+    is_deeply( _m7_acl_spawns($acl_testimony),
+        [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $path ] ],
         'icacls aces: the icacls fake process itself testified its argv' );
     {
         my ( $acl_seam, $acl_seen, $acl_testimony ) = _m7_acl_fake( '', 1 );
@@ -449,7 +464,8 @@ sub _m7_acl_spawns {
         local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
         is( Developer::Dashboard::Platform::_windows_icacls_aces($path), undef,
             'icacls aces: undef when icacls fails' );
-        is_deeply( _m7_acl_spawns($acl_testimony), [ [ 'icacls', $path ] ],
+        is_deeply( _m7_acl_spawns($acl_testimony),
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'icacls.exe' ), $path ] ],
             'icacls aces: the failing fake process itself testified' );
     }
 }
@@ -483,7 +499,15 @@ sub _m7_acl_spawns {
 # with a real icacls argv fake. The __ANON__ capture closure at line 289
 # runs through _capture on every call below.
 {
+    no warnings 'redefine';
+    my $native_encoding = \&Developer::Dashboard::Platform::_windows_native_encoding;
+    my $oem_encoding = \&Developer::Dashboard::Platform::_windows_oem_encoding;
+    local *Developer::Dashboard::Platform::_windows_native_encoding = $IS_WINDOWS
+      ? $native_encoding : sub { return 'UTF-8' };
+    local *Developer::Dashboard::Platform::_windows_oem_encoding = $IS_WINDOWS
+      ? $oem_encoding : sub { return 'UTF-8' };
     my $dir = tempdir( CLEANUP => 1 );
+    local $ENV{SystemRoot} = 'C:\\Windows';
     my ( $stub_ok, $seen, $set_testimony ) = _m7_acl_fake( "Successfully processed 1 files\n", 0 );
     {
         local $ENV{USERNAME}   = 'jsmith';
@@ -495,17 +519,25 @@ sub _m7_acl_spawns {
         close $fh or die "Unable to write $file: $!";
         is( Developer::Dashboard::Platform::windows_acl_set_owner_only($file), $file,
             'acl set owner only: file returns its path' );
-        is( $seen->[-1][4], 'ACME\jsmith:F', 'acl set owner only: file grant has no inherit flags' );
+        is( $seen->[-1][0], File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' ),
+            'acl set owner only: file uses the absolute PowerShell executable' );
+        my $file_acl_script = decode( 'UTF-16LE', decode_base64( $seen->[-1][5] ) );
+        like( $file_acl_script, qr/InheritanceFlags\]::None/,
+            'acl set owner only: file grant has no inherit flags' );
         my $subdir = File::Spec->catdir( $dir, 'sub' );
         mkdir $subdir or die "Unable to mkdir $subdir: $!";
         is( Developer::Dashboard::Platform::windows_acl_set_owner_only($subdir), $subdir,
             'acl set owner only: directory returns its path' );
-        is( $seen->[-1][4], 'ACME\jsmith:(OI)(CI)F', 'acl set owner only: directory grant carries OI and CI' );
+        my $dir_acl_script = decode( 'UTF-16LE', decode_base64( $seen->[-1][5] ) );
+        like( $dir_acl_script, qr/InheritanceFlags\]::ContainerInherit.*InheritanceFlags\]::ObjectInherit/s,
+            'acl set owner only: directory grant carries container and object inheritance' );
         is_deeply(
             _m7_acl_spawns($set_testimony),
-            [ [ 'icacls', $file, '/inheritance:r', '/grant:r', 'ACME\jsmith:F' ],
-              [ 'icacls', $subdir, '/inheritance:r', '/grant:r', 'ACME\jsmith:(OI)(CI)F' ] ],
-            'acl set owner only: the icacls fake process itself testified both exact argvs' );
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' ),
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $seen->[0][5] ],
+              [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' ),
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $seen->[1][5] ] ],
+            'acl set owner only: the PowerShell fake testified both bounded argvs' );
     }
     my $died = eval { Developer::Dashboard::Platform::windows_acl_set_owner_only(undef); 1 };
     ok( !$died, 'acl set owner only: undef path dies' );
@@ -525,7 +557,8 @@ sub _m7_acl_spawns {
         };
         ok( !$died, 'acl set owner only: unknown user dies' );
         like( $@, qr/Unable to determine the current Windows user/, 'acl set owner only: unknown user die message' );
-        is_deeply( _m7_acl_spawns($acl_testimony), [ ['whoami'] ],
+        is_deeply( _m7_acl_spawns($acl_testimony),
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'whoami.exe' ) ] ],
             'acl set owner only: the failing whoami fake itself testified' );
     }
     {
@@ -538,11 +571,12 @@ sub _m7_acl_spawns {
             Developer::Dashboard::Platform::windows_acl_set_owner_only( File::Spec->catfile( $dir, 'file.txt' ) );
             1;
         };
-        ok( !$died, 'acl set owner only: failing icacls dies' );
-        like( $@, qr/Unable to set owner-only ACL/, 'acl set owner only: failing icacls die message' );
+        ok( !$died, 'acl set owner only: failing PowerShell ACL update dies' );
+        like( $@, qr/Unable to set owner-only ACL/, 'acl set owner only: failing PowerShell die message' );
         is_deeply( _m7_acl_spawns($acl_testimony),
-            [ [ 'icacls', File::Spec->catfile( $dir, 'file.txt' ), '/inheritance:r', '/grant:r', 'ACME\jsmith:F' ] ],
-            'acl set owner only: the failing icacls fake itself testified its exact argv' );
+            [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe' ),
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $acl_seen->[0][5] ] ],
+            'acl set owner only: the failed atomic ACL fake testified its complete argv' );
     }
 }
 
@@ -553,13 +587,15 @@ sub _m7_acl_spawns {
     local $ENV{TMPDIR} = $quoted;
     local $ENV{TMP} = $quoted;
     local $ENV{TEMP} = $quoted;
+    local $ENV{SystemRoot} = 'C:\\Windows';
     delete local $ENV{USERNAME};
     my ( $seam, $seen, $testimony ) = _m7_acl_fake( "ACME\\jsmith\n", 0 );
     local $Developer::Dashboard::Platform::WINDOWS_ACL_COMMAND = $seam;
     local $Developer::Dashboard::Platform::WINDOWS_ACL_TIMEOUT_MS = 30000;
     is( Developer::Dashboard::Platform::_windows_current_user(), 'ACME\jsmith',
         'acl fake under a quoted tempdir still runs and answers' );
-    is_deeply( _m7_acl_spawns($testimony), [ ['whoami'] ],
+    is_deeply( _m7_acl_spawns($testimony),
+        [ [ File::Spec::Win32->catfile( 'C:\\Windows', 'System32', 'whoami.exe' ) ] ],
         'acl fake under a quoted tempdir itself testified' );
 }
 
@@ -580,7 +616,7 @@ sub _m7_acl_spawns {
         local $ENV{DD_TEST_WINDOWS_ACL} = '0';
         my ( $ok, $reason ) = Developer::Dashboard::Platform::windows_acl_can_set_owner_only();
         is( $ok, 0, 'acl probe: env 0 is incapable in list context' );
-        like( $reason, qr/icacls/, 'acl probe: env 0 reason names icacls' );
+        like( $reason, qr/PowerShell/, 'acl probe: env 0 reason names PowerShell' );
         is( scalar Developer::Dashboard::Platform::windows_acl_can_set_owner_only(), 0,
             'acl probe: env 0 is incapable in scalar context' );
     }
@@ -1460,6 +1496,15 @@ sub _m7_tokened_rows {
     {
         no warnings qw(redefine);
         local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 1 };
+        # The fabricated pids must meet no real listing: on real
+        # Windows _identity_rows falls through to the PowerShell
+        # tree, where a standing pid 1008 (or a tokened 1001)
+        # would judge these rows against a stranger's generation.
+        # An ANSWERED listing naming none of them, never [] or
+        # undef: empty conflated answered-nobody with unknown,
+        # and unknown is what 618 refuses on.
+        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+          sub { _m7_tokened_rows(999001) };
         local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
             my ( $self, $pid, $key ) = @_;
             return $marker{"$pid:$key"};
@@ -2099,10 +2144,13 @@ sub _m7_tokened_rows {
 # TERM wait sees a dead target at once. The no-op fake exits 1
 # without ending anything, so the wait runs its full budget and
 # the target is still running. What the two sends then do is
-# the settled contract (issue 343): the TERM send returns 0
-# and does not die, because a standing target after a graceful
-# TERM is the caller's escalation to make; the KILL send to
-# the same survivor dies, naming the pid.
+# the settled contract (issue 343, KILL half restated by
+# issue 618): the TERM send returns 0 and does not die,
+# because a standing target after a graceful TERM is the
+# caller's escalation to make; the KILL send to the same
+# survivor also returns - a truthful 0, never a die that
+# ends the whole stop before the caller's own verdict -
+# and warns once, naming the surviving pid.
 {
     my $dir     = tempdir( CLEANUP => 1 );
     my $fakebin = File::Spec->catdir( $dir, 'fakebin' );
@@ -2133,13 +2181,29 @@ sub _m7_tokened_rows {
     local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
     my $victim = _m7_spawn_sleep();
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    my $failed = sub { return grep { /Failed to stop Windows process ids/ } @warnings };
     my $term_ret;
     my $term_ok = eval { $term_ret = $M7_MANAGER->_send_signal( 'TERM', $victim ); 1 };
     ok( $term_ok && defined $term_ret && $term_ret == 0,
         'send signal: a TERM the target survives returns 0 and does not die - the caller escalates' );
-    eval { $M7_MANAGER->_send_signal( 'KILL', $victim ); 1 };
-    like( $@, qr/Failed to stop Windows process ids $victim/,
-        'send signal: a KILL the target survives dies, naming the surviving pid' );
+    is( scalar $failed->(), 0,
+        'send signal: a TERM the target survives names no stop failure - that is the KILL step alone' );
+    my $kill_ret;
+    my $kill_ok = eval { $kill_ret = $M7_MANAGER->_send_signal( 'KILL', $victim ); 1 };
+    my $kill_error = $kill_ok ? '' : $@;
+    is( $kill_error, '',
+        'send signal: a KILL the target survives does not die (issue 618) - the caller verdict still runs' );
+    is( $kill_ret, 0,
+        'send signal: a KILL the target survives returns 0 - nothing stopped, never a false success' );
+    my @named = $failed->();
+    is( scalar @named, 1,
+        'send signal: a KILL the target survives warns exactly once' );
+    like( $named[0] || '', qr/\AFailed to stop Windows process ids $victim:/,
+        'send signal: the warning names the surviving pid' );
+    is( $M7_MANAGER->_pid_is_running($victim), 1,
+        'send signal: the target really is still standing, so the zero is the truth (premise)' );
     _m7_kill_child($victim);
 }
 
@@ -2667,34 +2731,24 @@ sub _m7_win32_fake_dir {
 # queue, an internal of the retired object surface.
 
 {
-    # 3a. _keep_spawn_handle: the Windows registry path, driven
-    # with a fake Win32::Process and a localised $^O. Four calls:
-    # ok (installs CLONE_SKIP, Open succeeds), dirty (Open
-    # succeeds with $@ set), fail (Open fails, the or-die fires),
-    # ok again (CLONE_SKIP already defined, skipped).
+    # 3a. _keep_spawn_handle records the Windows child PID in its
+    # private registry. Repeated calls remain idempotent even when
+    # the test's stale error state is set.
     my $faked   = _m7_win32_fake_dir();
     my $reg_pid = _m7_spawn_sleep();
     {
         local @INC = ( $faked, @INC );
         local $^O  = 'MSWin32';
-        $Win32::Process::M7_OPEN_MODE = 'ok';
         Developer::Dashboard::GoRoutine::_keep_spawn_handle($reg_pid);
-        ok( defined &Win32::Process::CLONE_SKIP,
-            'keep_spawn_handle: first call installs the CLONE_SKIP stub' );
         is( Developer::Dashboard::GoRoutine::_process_running_wrapper($reg_pid),
-            1, 'keep_spawn_handle: the registered pid reads as running on Windows' );
+            1, 'keep_spawn_handle: first call records the pid as running on Windows' );
         $Win32::Process::M7_OPEN_MODE = 'dirty';
         Developer::Dashboard::GoRoutine::_keep_spawn_handle($reg_pid);
         is( Developer::Dashboard::GoRoutine::_process_running_wrapper($reg_pid),
             1, 'keep_spawn_handle: a dirty dollar does not stop the registry entry' );
-        $Win32::Process::M7_OPEN_MODE = 'fail';
         Developer::Dashboard::GoRoutine::_keep_spawn_handle($reg_pid);
         is( Developer::Dashboard::GoRoutine::_process_running_wrapper($reg_pid),
-            1, 'keep_spawn_handle: a failed Open still records the pid' );
-        $Win32::Process::M7_OPEN_MODE = 'ok';
-        Developer::Dashboard::GoRoutine::_keep_spawn_handle($reg_pid);
-        is( Developer::Dashboard::GoRoutine::_process_running_wrapper($reg_pid),
-            1, 'keep_spawn_handle: a second call skips the installed CLONE_SKIP stub' );
+            1, 'keep_spawn_handle: repeated registration leaves the pid running' );
         Developer::Dashboard::GoRoutine::_keep_spawn_handle(undef);
         ok( 1, 'keep_spawn_handle: an undefined pid returns at once' );
     }
@@ -3459,8 +3513,34 @@ sub _m7_fake_powershell_dir {
             'terminate_loop_workers: the withheld worker is named' );
         no warnings qw(redefine);
         local *Developer::Dashboard::CollectorRunner::_worker_process_identity = $m7_cim;
+        # The tree listing is the other system fact, and it must
+        # agree with the staged CIM: on real Windows the unstubbed
+        # PowerShell listing names the victim in its real
+        # generation, never the staged 638... ticks, so
+        # _taskkill_verified_worker rightly refused the root whole
+        # and the worker stood through TERM and KILL alike.
+        # ANSWERED rows consistent with the staged generation,
+        # never undef: undef was clean over an unknown tree,
+        # against the 479/618 unknown-refuses policy, and it
+        # deleted the generation refusal cover - restored
+        # just below, the same root in another generation.
+        my $m7_ticks = $m7_token->{ticks};
+        {
+            my $other = $m7_ticks;
+            substr( $other, -1 ) = substr( $other, -1 ) eq '9' ? '8' : '9';
+            local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
+              sub { [ { pid => $victim, ppid => $$, started => $other } ] };
+            my @refusal_warnings;
+            local $SIG{__WARN__} = sub { push @refusal_warnings, @_ };
+            my $refused = $runner->_taskkill_verified_worker(
+                $victim, $m7_token, $m7_identity );
+            ok( $refused->{root_refused} && !@{ $refused->{proven} },
+                'terminate_loop_workers: a listing naming the root in another generation refuses it whole' );
+            ok( $runner->_pid_is_running($victim),
+                'terminate_loop_workers: the generation-refused worker was never signalled' );
+        }
         local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
-          $m7_tree_for->($victim);
+          sub { [ { pid => $victim, ppid => $$, started => $m7_ticks } ] };
         $runner->_terminate_loop_workers(
             { $victim => { ticks => '638000000000000001', started => "$m7_created" } },
             $m7_identity );
@@ -3481,8 +3561,10 @@ sub _m7_fake_powershell_dir {
         local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
         no warnings qw(redefine);
         local *Developer::Dashboard::CollectorRunner::_worker_process_identity = $m7_cim;
+        # Answered listing, the stubborn worker alone in its
+        # staged generation, as above: never unknown-clean.
         local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
-          $m7_tree_for->($stubborn);
+          sub { [ { pid => $stubborn, ppid => $$, started => $m7_token->{ticks} } ] };
         is( $runner->_terminate_loop_workers( { $stubborn => $m7_token }, $m7_identity ), 1,
             'terminate_loop_workers: a TERM-ignoring worker stops at the escalation kill' );
     }
@@ -8671,7 +8753,9 @@ then keep it green under C<prove -lr t> before release. It runs
 in-process only: no child process counts toward coverage, so every
 cell is driven inside the test process with localised variables,
 stubbed subs, fake executables on a prepended PATH, and temp
-directories. The local run recipe is C<perl -Ilib -Iblib/lib
+directories. The cross-platform owner-only ACL fake also supplies a
+UTF-8 native-code-page stub, so Unix coverage does not load the Windows-only
+C<Win32::API> lookup. The local run recipe is C<perl -Ilib -Iblib/lib
 -Iblib/arch t/1011-m7-tail.t> with PERL5LIB holding both the user
 CPAN lib and the checkout local lib. The local cover recipe is
 C<PERL5OPT=-MDevel::Cover PERL5LIB=&lt;repo&gt;/local/lib/perl5 perl
