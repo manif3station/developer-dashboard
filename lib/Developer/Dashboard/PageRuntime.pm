@@ -348,7 +348,15 @@ sub _render_templates {
     # before rendering, so they never execute while ordinary
     # template rendering still works. Every other source keeps
     # EVAL_PERL exactly as before.
-    my $eval_perl = ( $args{source} || '' ) eq 'provider' ? 0 : 1;
+    # Gitar loop-back on PR 879, upheld by Ryan: the disable
+    # extends to skill source under flag-off as well - with
+    # transient URLs off, a skill page PERL or RAWPERL block
+    # must not execute either. With the flag on, skill keeps
+    # EVAL_PERL, matching the D1 switch for CODE.
+    my $page_source = $args{source} || '';
+    my $eval_perl = $page_source eq 'provider' ? 0
+      : $page_source eq 'skill' && !$self->_transient_urls_allowed ? 0
+      : 1;
 
     my $system = $self->_system_context(%args);
     my @tt_roots = $self->_template_include_roots($page);
@@ -358,7 +366,12 @@ sub _render_templates {
     for my $field (qw(body)) {
         $template = $layout->{$field};
         if ( !$eval_perl && !ref($template) ) {
-            $template =~ s/\[\%\s*(?:PERL|RAWPERL)\s*\%\].*?\[\%\s*END\s*\%\]//gs;
+            # The tag forms include the chomp-flag spellings
+            # ([%- PERL -%], [%~ RAWPERL ~%], [%+ PERL %] and
+            # their END closers): a flag the strip missed would
+            # reach the EVAL_PERL-off service and fail the whole
+            # render, so both delimiters accept the flags.
+            $template =~ s/\[\%\s*[-+~]?\s*(?:PERL|RAWPERL)\s*[-+~]?\s*\%\].*?\[\%\s*[-+~]?\s*END\s*[-+~]?\s*\%\]//gs;
         }
         my $rendered = '';
         my $page_data = $page->as_hash;
