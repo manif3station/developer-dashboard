@@ -163,14 +163,18 @@ Unreleased
     unreadable replacement cleanup until it confirms, and never sends KILL
     after the direct child has been reaped.
 
-  - Rendered pages now use print-only rules to hide the product dashboard
-    chrome, set the product page background to white, and remove the product
-    card shadow. User-authored header, navigation, and other content are not
-    targeted, and editor and screen styling remain unchanged.
   - The editor top bar stays visible while a long page scrolls. On desktop,
     the section rail sticks below it and scrolls within its own column. The
     measured bar height keeps the rail and focused fields clear at phone and
     desktop widths, while print restores both elements to normal flow.
+  - Rendered-page printing uses a zero-margin Letter sheet and a white
+    product background. It hides product chrome and hides the product
+    navigation and live-update notice only through explicit ownership markers.
+    It applies measured typography and card geometry, removing only the
+    product card shadow. User-authored content, including direct CODE output,
+    the editor route, and screen styling remain unchanged. The focused
+    regression and a 110-DPI Letter PDF comparison cover the reference layout
+    and long-content page flow.
 
   - Collector loop children now wait for their committed identity before the
     first worker tick. Stale loop cleanup serialises with successor

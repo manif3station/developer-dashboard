@@ -177,7 +177,7 @@ my $app = Developer::Dashboard::Web::App->new(
         my $first_html = $saved_nav_app->_nav_items_html( page => $nav_page, runtime_context => {} );
         is(
             $first_html,
-            '<section class="dashboard-nav-items"><ul><li data-nav-id="nav/snapshot.tt"><span>saved-nav-first</span></li></ul></section>',
+            '<section class="dashboard-nav-items" data-dd-print-owned="navigation"><ul><li data-nav-id="nav/snapshot.tt"><span>saved-nav-first</span></li></ul></section>',
             'saved and skill navigation keeps the exact ordered section markup'
         );
         is(

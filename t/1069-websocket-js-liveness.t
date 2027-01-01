@@ -142,7 +142,7 @@ my $page_response = $app->handle(
     headers => { host => '127.0.0.1:7890' } );
 my ( $pstatus, undef, $pbody ) = $page_response ? @$page_response : ();
 my $page = ( $pstatus // 0 ) == 200 ? ( $pbody // '' ) : '';
-ok( $page =~ /id="bridge-disconnected" role="status" hidden/,
+ok( $page =~ /id="bridge-disconnected"[^>]*role="status"[^>]*hidden/,
     'issue 547: the dashboard exposes a named hidden bridge-disconnected status' );
 ok( $page =~ /D2WS\.onstate\(function\(state\)/
       && $page =~ /state === 'disconnected'/
