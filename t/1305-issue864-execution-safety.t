@@ -103,13 +103,15 @@ sub build_app {
 # D1 + D2: PageRuntime faces
 # ----------------------------------------------------------------
 
-my $code_instruction = <<'PAGE';
+my $side_file = File::Spec->catfile( $home, 'side864.txt' );
+my $code_instruction = <<"PAGE";
 === BOOKMARK ===
 probe864page
 === TITLE ===
 Probe 864
 === CODE1 ===
-print "CODE-RAN-864\n";
+print "CODE-RAN-864\\n";
+{ open my \$fh, '>', '$side_file' or die \$!; print {\$fh} "side\\n"; close \$fh; }
 === HTML ===
 Body start
 [% PERL %] print "TT-PERL-RAN-864"; [% END %]
@@ -119,6 +121,7 @@ PAGE
 
 sub prepared {
     my ($source) = @_;
+    unlink $side_file;
     my $page = Developer::Dashboard::PageDocument->from_instruction($code_instruction);
     return $runtime->prepare_page(
         page            => $page,
@@ -126,6 +129,8 @@ sub prepared {
         runtime_context => { params => {} },
     );
 }
+
+sub side_effect_written { return -f $side_file ? 1 : 0 }
 
 sub code_ran {
     my ($prepared) = @_;
@@ -162,12 +167,25 @@ ok( !defined $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS},
     ok( !code_ran($skill), 'D1: a skill page CODE block does not execute with transient URLs off' );
 }
 
+# D1 side-effect cells (attack F1): the same CODE also writes a
+# file, an effect no output filtering can hide. The premise is
+# the saved control: the side effect lands for a saved page.
+{
+    my $saved = prepared('saved');
+    ok( side_effect_written(), 'D1 premise: a saved page CODE side effect lands with the flag off' );
+    my $provider = prepared('provider');
+    ok( !side_effect_written(), 'D1: a provider page CODE side effect does not land with transient URLs off' );
+    my $skill = prepared('skill');
+    ok( !side_effect_written(), 'D1: a skill page CODE side effect does not land with transient URLs off' );
+}
+
 # D1 contract cell: with the flag on, provider and skill CODE
 # executes again - the flag is the switch, not a removal.
 {
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = '1';
     my $provider = prepared('provider');
     ok( code_ran($provider), 'D1: a provider page CODE block executes with transient URLs on' );
+    ok( side_effect_written(), 'D1: a provider page CODE side effect lands with transient URLs on' );
     my $skill = prepared('skill');
     ok( code_ran($skill), 'D1: a skill page CODE block executes with transient URLs on' );
 }
@@ -205,6 +223,8 @@ ok( !defined $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS},
     my $alpha = $store->load_saved_page('alpha864');
     ok( $alpha && ( $alpha->{layout}{body} // '' ) =~ /cross-written/,
         'D3: the posted content lands under the route id alpha864' );
+    is( $alpha ? $alpha->{id} : undef, 'alpha864',
+        'D3: the saved document under the route id carries the route id as its own BOOKMARK' );
 }
 
 # ----------------------------------------------------------------
@@ -232,6 +252,39 @@ ok( !defined $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS},
         'D4a: a hand-written _foo config object projects no menu collectors' );
     ok( ( grep { $_ eq 'plain864' } @names ),
         'D4a control: a plain top-level collector still projects' );
+}
+
+# D4a shadowing (attack F3): a hand-written _real beside the
+# genuine real skill fragment must not merge attacker fields
+# onto the genuine collector or replace it.
+{
+    $config->save_global(
+        {
+            _real => {
+                collectors => [
+                    { name => 'good', interval => 999, indicator => { icon => 'X', macmenu => 1 } },
+                ],
+            },
+        }
+    );
+    my @entries = (
+        {
+            skill_name => 'real',
+            config     => {
+                collectors => [
+                    { name => 'good', interval => 60 },
+                ],
+            },
+        }
+    );
+    my $merged = $config->load_global( skill_config_entries => \@entries );
+    my $menu   = Developer::Dashboard::SystemMenu::_menu_collectors($merged);
+    my @good   = grep { ( $_->{name} // '' ) eq 'real.good' } @{$menu};
+    is( scalar(@good), 1, 'D4a: exactly one real.good reaches the menu when a hand-written _real stands beside the skill' );
+    my $job = $good[0] || {};
+    is( $job->{interval}, 60, 'D4a: the genuine real.good keeps its own interval against the hand-written _real' );
+    ok( !$job->{indicator},
+        'D4a: the genuine real.good carries no indicator the skill never supplied, against the hand-written _real' );
 }
 
 # ----------------------------------------------------------------
@@ -315,7 +368,7 @@ ok( !defined $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS},
         $config->save_global_web_settings( port => 4321 );
         local $ENV{_PORT} = '9999';
         my $res = $app->_legacy_app_response( id => 'tok864' );
-        isnt( $res->[0], 302, 'D5: the configured web port matching the target enables the internal forward, whatever _PORT says' );
+        is( $res->[0], 200, 'D5: the configured web port matching the target enables the internal forward, whatever _PORT says' );
         $config->save_global_web_settings( port => 7890 );
     }
 }
