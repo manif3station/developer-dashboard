@@ -49,7 +49,9 @@ confused with an absent or empty name.
   path separately from the child-readable descriptor path; clearing a channel
   drops registry ownership before close and unlink, tolerates a file already
   removed, and reports other cleanup errors without wedging later channel
-  updates.
+  updates. A running command producer owns its file-backed RESULT and
+  LAST_RESULT channels until teardown, so another command preflight cannot
+  remove files the running command still needs.
   Invalid WebSocket frame text remains rejected by the frame decoder.
 - Unsubscribing a queued replacement removes only that queued request. Any
   standing command subscription the client already holds remains attached and

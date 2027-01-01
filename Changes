@@ -31,7 +31,10 @@ Unreleased
     rejected. File-backed hook result channels retain their owned tempfile
     path and unlink the file after closing it. They drop registry ownership
     before cleanup, tolerate a file already removed, and report other cleanup
-    errors without wedging later updates. Command-zero coverage verifies
+    errors without wedging later updates. A running command producer owns its
+    file-backed RESULT and LAST_RESULT channels until teardown, so another
+    command preflight cannot remove files the running command still needs.
+    Command-zero coverage verifies
     that a terminating exact-identity run queues behind its active replacement,
     both path encodings, request-file transport, inherited runtime isolation
     and traversal refusal.

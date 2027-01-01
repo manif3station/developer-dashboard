@@ -1981,6 +1981,68 @@ Developer::Dashboard::Runtime::Result::clear_current();
 ok( !-e $large_hook_channel_path,
     'clearing a file-backed hook result removes its producer-owned tempfile' );
 
+my $live_result_log = File::Temp->new( UNLINK => 0, SUFFIX => '.wslog' );
+my $live_result_log_path = $live_result_log->filename;
+close $live_result_log or die "Unable to close $live_result_log_path: $!";
+my $live_result_owner = { kind => 'cmd', file => $live_result_log_path };
+my $live_result_overlay;
+{
+    local $Developer::Dashboard::Runtime::Result::CHANNEL_USE_NAMED_PATH = 1;
+    $live_result_overlay = Developer::Dashboard::WebSocket::_command_env_overlay(
+        { paths => $paths, command_environment => {} },
+        $dispatch,
+        'zero-skill',
+        $channel_spec,
+        {
+            hooks => {},
+            result_state => { 'live-hook.pl' => { stdout => ( 'a' x 70000 ), stderr => '', exit_code => 0 } },
+            last_result  => { 'previous-hook.pl' => { stdout => ( 'b' x 70000 ), stderr => '', exit_code => 0 } },
+        },
+        $live_result_owner,
+    );
+}
+my $live_result_path = $live_result_overlay->{RESULT_FILE};
+my $live_last_result_path = $live_result_overlay->{LAST_RESULT_FILE};
+isnt( $live_result_path // '', '', 'running command receives its file-backed hook result path' );
+isnt( $live_last_result_path // '', '', 'running command receives its file-backed previous-result path' );
+ok( ref $live_result_owner->{result_channel_files} eq 'ARRAY'
+        && @{ $live_result_owner->{result_channel_files} } == 2,
+    'running command takes ownership of both file-backed result handles' );
+my $other_result_overlay;
+{
+    local $Developer::Dashboard::Runtime::Result::CHANNEL_USE_NAMED_PATH = 1;
+    $other_result_overlay = Developer::Dashboard::WebSocket::_command_env_overlay(
+        { paths => $paths, command_environment => {} },
+        $dispatch,
+        'zero-skill',
+        $channel_spec,
+        { hooks => {}, result_state => {} },
+    );
+}
+ok( -f $live_result_path,
+    'another command preflight preserves a running command named result file' );
+ok( -f $live_last_result_path,
+    'another command preflight preserves a running command previous-result file' );
+open my $live_result_fh, '<:raw', $live_result_path
+  or die "Unable to read live command result file $live_result_path: $!";
+my $live_result_json = do { local $/; <$live_result_fh> // '' };
+close $live_result_fh or die "Unable to close live command result file $live_result_path: $!";
+my $live_result_decoded = decode_json($live_result_json);
+is( $live_result_decoded->{'live-hook.pl'}{stdout}, 'a' x 70000,
+    'running command can still read its hook result after another preflight' );
+open my $live_last_result_fh, '<:raw', $live_last_result_path
+  or die "Unable to read live command previous-result file $live_last_result_path: $!";
+my $live_last_result_json = do { local $/; <$live_last_result_fh> // '' };
+close $live_last_result_fh or die "Unable to close live command previous-result file $live_last_result_path: $!";
+my $live_last_result_decoded = decode_json($live_last_result_json);
+is( $live_last_result_decoded->{'previous-hook.pl'}{stdout}, 'b' x 70000,
+    'running command can still read its previous hook result after another preflight' );
+Developer::Dashboard::WebSocket::_close_producer_files($live_result_owner);
+ok( !-e $live_result_path,
+    'running command result tempfile is removed when its producer is torn down' );
+ok( !-e $live_last_result_path,
+    'running command previous-result tempfile is removed during producer teardown' );
+
 my $preflight_hook_calls = 0;
 {
     local *Developer::Dashboard::WebSocket::_command_env_overlay = sub { return undef };
@@ -2486,6 +2548,9 @@ Keep the direct pending-producer join separate from a terminating identity
 that must queue behind a different active replacement.
 Keep the file-backed result test in named-path mode so it proves channel clear
 unlinks the owned tempfile, not only that a descriptor alias stops resolving.
+Keep the live-producer result ownership case separate: a second command
+preflight must not remove the first command's file-backed result, and producer
+teardown must remove it after the command no longer needs it.
 Keep the injected unlink failure case separate so cleanup errors stay visible
 while a later result-channel update remains usable.
 

@@ -4046,13 +4046,14 @@ sub _new_collector_producer {
 # and cannot supply unchanged parent values. No environment value is placed in
 # the subscription identity or the status stream.
 # Input: configuration, the dispatcher, skill name, command spec, and optional
-# hook-result state to expose through RESULT channels.
+# hook-result state to expose through RESULT channels, plus an optional command
+# producer that takes ownership of any file-backed result channels.
 # Output: overlay hash reference, or undef when the environment
 # could not be loaded (the caller then does not spawn at all; the
 # underlying error is deliberately not propagated, because it can
 # carry values from the failing environment file).
 sub _command_env_overlay {
-    my ( $cfg, $dispatcher, $skill, $spec, $hook_result ) = @_;
+    my ( $cfg, $dispatcher, $skill, $spec, $hook_result, $producer ) = @_;
     my @env_layers = @{ $spec->{env_skill_layers} || $spec->{skill_layers} || [] };
     my $overlay = eval {
         my %base = $dispatcher->skill_env(
@@ -4103,6 +4104,10 @@ sub _command_env_overlay {
         # child cannot prefer stale inline data over a new file-backed result.
         for my $key (qw(RESULT RESULT_FILE LAST_RESULT LAST_RESULT_FILE)) {
             $out{$key} = defined $merged{$key} ? $merged{$key} : '';
+        }
+        if ( ref($producer) eq 'HASH' ) {
+            my $owned_files = Developer::Dashboard::Runtime::Result::take_channel_files();
+            push @{ $producer->{result_channel_files} ||= [] }, @{$owned_files};
         }
         \%out;
     };
@@ -4393,7 +4398,8 @@ sub _start_command_after_hooks {
     my $env_overlay = ref $worker_env_overlay eq 'HASH' ? $worker_env_overlay
       : ref( $hook_result->{hooks} ) eq 'HASH' && keys %{ $hook_result->{hooks} }
       ? _command_env_overlay(
-        $cfg, $producer->{hook_dispatcher}, $producer->{hook_skill}, $producer->{hook_spec}, $hook_result )
+        $cfg, $producer->{hook_dispatcher}, $producer->{hook_skill}, $producer->{hook_spec}, $hook_result,
+        $producer )
       : $producer->{hook_preflight_env};
     return ( 0, "Subscription refused: the skill environment could not be loaded for command '$producer->{command}'" )
       if !$env_overlay;
@@ -6409,6 +6415,12 @@ sub _close_producer_files {
     if ( $producer->{in_pipe_pid} ) {
         close_stdin( $producer->{in_pipe_pid} );
         $producer->{in_pipe_pid} = undef;
+    }
+    if ( ref( $producer->{result_channel_files} ) eq 'ARRAY'
+        && @{ $producer->{result_channel_files} } )
+    {
+        Developer::Dashboard::Runtime::Result::release_channel_files(
+            $producer->{result_channel_files} );
     }
     $producer->{in_queue} = '';
     return;

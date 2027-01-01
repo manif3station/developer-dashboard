@@ -885,8 +885,11 @@ after removing their temporary output and result files. File-backed hook result
 channels retain the owned tempfile path separately from the child-readable
 descriptor path; clearing a channel drops registry ownership before close and
 unlink, tolerates a file already removed, and reports other cleanup errors
-without wedging later channel updates. Invalid WebSocket text remains rejected
-by the frame decoder.
+without wedging later channel updates. A running command producer takes
+ownership of its file-backed RESULT and LAST_RESULT channels, keeping their
+descriptors and named files alive through another command's preflight. Producer
+teardown closes and removes those files. Invalid WebSocket text remains
+rejected by the frame decoder.
 
 If you add `--edit`, `d2 which` skips the
 inspection output and re-enters `d2 open-file` with the resolved

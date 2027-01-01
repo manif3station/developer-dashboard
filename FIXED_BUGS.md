@@ -34,7 +34,9 @@
   channels retain their owned tempfile path separately from the child-readable
   descriptor path, drop registry ownership before cleanup, tolerate a file
   already removed, and report other cleanup errors without wedging later
-  channel updates.
+  channel updates. A running command producer now owns file-backed RESULT and
+  LAST_RESULT channels until teardown, so another command preflight cannot
+  unlink a result file the first command still needs.
 
 - Issue 595: Windows owner-only ACL requests encoded unflagged native path and
   account bytes as Latin-1, changing characters outside ASCII before
