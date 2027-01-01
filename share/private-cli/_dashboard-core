@@ -1399,12 +1399,15 @@ elsif ( $cmd eq 'serve' ) {
     }
     if ( $action eq 'workers' ) {
         my $workers = shift @ARGV;
-        my $host = '0.0.0.0';
-        my $port = 7890;
+        my $settings = $config->web_settings;
+        my $host = $settings->{host};
+        my $port = $settings->{port};
+        my $ssl  = $settings->{ssl};
         GetOptionsFromArray(
             \@ARGV,
             'host=s' => \$host,
             'port=i' => \$port,
+            'ssl!'   => \$ssl,
         );
         my $saved = $config->save_global_web_workers($workers);
         my $running = $runtime->running_web;
@@ -1417,6 +1420,7 @@ elsif ( $cmd eq 'serve' ) {
                 host    => $host,
                 port    => $port,
                 workers => $saved->{workers},
+                ssl     => $ssl,
                 starter_pid => $starter_pid,
             );
             $pid = $served->{pid};
@@ -1451,14 +1455,6 @@ elsif ( $cmd eq 'serve' ) {
         'indicator!'    => \$indicators_enabled,
         'indicators!'   => \$indicators_enabled,
         'foreground!'   => \$foreground,
-    );
-    $config->save_global_web_settings(
-        host          => $host,
-        port          => $port,
-        workers       => $workers,
-        ssl           => $ssl,
-        no_editor     => $editor_enabled ? 0 : 1,
-        no_indicators => $indicators_enabled ? 0 : 1,
     );
     my $result = $runtime->serve_all(
         foreground => $foreground,

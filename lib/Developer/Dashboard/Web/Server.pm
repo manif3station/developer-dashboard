@@ -287,7 +287,7 @@ sub _build_runner {
         '--env',    'deployment',
     );
 
-    push @options, '--workers', $self->{workers} if !is_windows();
+    push @options, '--workers', $self->{workers};
 
     if ( $self->{ssl} ) {
         my ( $cert, $key ) = get_ssl_cert_paths();
