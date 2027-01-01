@@ -475,6 +475,13 @@ for my $case (
 }
 
 # --- Skill render -------------------------------------------------
+# Issue 864 re-point (Elif, on Ryan's ruling): under the D1
+# contract a skill page's CODE executes only with transient
+# URLs on. These faces judge params() plumbing, not the flag,
+# so each skill face below stages the flag on for its own
+# block; the saved faces need no staging. A premise whose
+# subject is the flag-off behaviour itself would not be
+# re-pointed - none of these is one.
 
 my $skill_dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills',
     'skill657', 'dashboards' );
@@ -486,6 +493,7 @@ make_path($skill_dir);
     close $fh or die "close skill page: $!";
 }
 {
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my ( $r, $e ) = $request->(
         path  => '/app/skill657',
         query => 'q=one&extra=2' );
@@ -493,6 +501,7 @@ make_path($skill_dir);
         $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
 }
 {
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my ( $r, $e ) = $request->(
         path  => '/app/skill657',
         query => 'extra=2;dd_autosave_token=as657&q=one' );
@@ -500,6 +509,7 @@ make_path($skill_dir);
         $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
 }
 {
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my ( $r, $e ) = $request->(
         path   => '/app/skill657',
         method => 'POST',
@@ -512,6 +522,7 @@ make_path($skill_dir);
         { q => 'one', b => 'body', shared => 'body', extra => '2' } );
 }
 {
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my ( $r, $e ) = $request->(
         path  => '/skill/skill657/index',
         query => "q=one&extra=2&$strip_query" );
@@ -519,6 +530,7 @@ make_path($skill_dir);
         $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
 }
 {
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my ( $r, $e ) = $request->(
         path  => '/app/skill657',
         query => '%74oken=tok657&dd_autosave%5Ftoken=as657&dd%5Fordering=o657&%6Dode=render'
@@ -528,6 +540,7 @@ make_path($skill_dir);
         { q => 'one', extra => '2', filter => 'size:L;color:red' } );
 }
 {
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my ( $r, $e ) = $request->(
         path  => '/app/skill657',
         query => 'extra=2&q=' . uri_escape_utf8($zh) . '&c=' . uri_escape_utf8($cafe) );
@@ -555,6 +568,7 @@ make_path($skill_dir);
         $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
 }
 {
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my ( $r, $e ) = $request->( path => '/app/skill657', query => 'q=one&extra=2&id=user657' );
     $check_render->( 'a skill page with a user id different from its routing id',
         $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2', id => 'user657' } );
@@ -968,6 +982,7 @@ my $seed_bookmark = sub {
 # must answer one params() - the inconsistency the ticket is
 # about, judged joined rather than face by face.
 {
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my $query = 'q=one&extra=2&' . $strip_query;
     my ($saved) = $request->( path => '/app/saved657', query => $query );
     my ($skill) = $request->( path => '/app/skill657', query => $query );
