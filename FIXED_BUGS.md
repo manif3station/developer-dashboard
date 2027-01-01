@@ -13,7 +13,11 @@
   replacements are queued in arrival order, preserve the last running command
   on failure, and transfer subscribers only after the new command starts
   successfully. Connected requests left in a cancelled replacement queue
-  receive an explicit refusal before the producer is released.
+  receive an explicit refusal before the producer is released. Queue replay
+  ignores disconnected or draining clients, coalesces duplicate declarations
+  without losing their acknowledgement IDs, reuses matching live producers,
+  and displaces terminating records before reuse. UTF-8 filesystem paths also
+  survive the hook worker's JSON request.
 
 - Issue 595: Windows owner-only ACL requests encoded unflagged native path and
   account bytes as Latin-1, changing characters outside ASCII before

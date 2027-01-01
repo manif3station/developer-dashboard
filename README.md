@@ -859,7 +859,13 @@ from the existing command only after the replacement has started successfully.
 A failed replacement leaves the last running command and its subscribers
 intact. If cancellation stops a producer that owns queued replacements, each
 connected queued client receives an explicit refusal before that producer is
-released.
+released. Queue replay only starts for the same client record while it remains
+registered and is not draining. Duplicate declarations for one queued identity
+share a producer while each keeps its own declaration acknowledgement. Replay
+reuses a live matching producer and moves a terminating producer out of the
+identity slot before starting its replacement. Worker requests preserve valid
+UTF-8 filesystem paths through JSON and reconstruct their original path bytes
+before hook lookup.
 
 If you add `--edit`, `d2 which` skips the
 inspection output and re-enters `d2 open-file` with the resolved

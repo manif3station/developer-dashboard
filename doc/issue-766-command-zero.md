@@ -24,6 +24,14 @@ confused with an absent or empty name.
   replacement leaves the last running command and its subscribers intact. If
   cancellation stops a producer that owns queued replacements, each connected
   queued client receives an explicit refusal before that producer is released.
+  Queue replay only starts for the same client record while it remains
+  registered and is not draining. Duplicate declarations for one queued
+  identity share a producer while each keeps its own declaration acknowledgement.
+  Replay reuses a live matching producer and moves a terminating producer out
+  of the identity slot before starting its replacement.
+- Worker requests carry filesystem paths as JSON text and reconstruct their
+  UTF-8 bytes before path lookup. Non-ASCII HOME, skill and named-path fixtures
+  verify that hook discovery and execution survive the worker boundary.
 - Lookup and discovery: `d2 which 0`, `d2 which example-skill.0`, skill usage,
   suggestions and shell completion include the command.
 

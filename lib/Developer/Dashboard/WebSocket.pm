@@ -1103,15 +1103,20 @@ sub _cmd_identity {
 # Output: the standing producer record, or undef.
 sub _id_run_for {
     my ( $state, $parsed ) = @_;
+    my $pending_fallback;
     for my $candidate ( values %{ $state->{producers} } ) {
         next if $candidate->{kind} ne 'cmd' || $candidate->{internal_status};
         next if ( $candidate->{form} // '' ) ne 'colon';
         next if $candidate->{terminating_at};
         next if $candidate->{name} ne $parsed->{name};
         next if $candidate->{command} ne $parsed->{command};
+        if ( $candidate->{hook_pending} ) {
+            $pending_fallback ||= $candidate;
+            next;
+        }
         return $candidate;
     }
-    return undef;
+    return $pending_fallback;
 }
 
 # _replace_id_run($state, $old, $new)
@@ -3121,6 +3126,7 @@ sub _route_subscription {
     if ( defined $raw && $raw =~ /\Aunsubscribe (.+)\z/s ) {
         my $target   = $1;
         my $identity = $target;
+        my ($parsed) = _parse_subscription($target);
         if ( !$client->{subs}{$identity} ) {
             # The verb names the identity in the subscription
             # grammar the client used, but a command's held
@@ -3130,7 +3136,6 @@ sub _route_subscription {
             # connection holds it. Without this, leaving a command
             # subscription was refused by name and no idle clock
             # ever started for it while the connection stayed open.
-            my ($parsed) = _parse_subscription($target);
             $identity = $parsed->{identity} if $parsed;
             if ( !$client->{subs}{$identity}
                 && $parsed
@@ -3151,6 +3156,25 @@ sub _route_subscription {
                     last;
                 }
             }
+        }
+        if ( $parsed && $parsed->{kind} eq 'cmd' && ( $parsed->{form} // '' ) eq 'colon' ) {
+            my $withdrawn = 0;
+            for my $pending ( values %{ $state->{producers} || {} } ) {
+                next if ref $pending->{replacement_queue} ne 'ARRAY';
+                my @keep;
+                for my $request ( @{ $pending->{replacement_queue} } ) {
+                    if ( $request->{client} && $request->{client} == $client
+                        && $request->{parsed}
+                        && $request->{parsed}{identity} eq $parsed->{identity} )
+                    {
+                        $withdrawn = 1;
+                        next;
+                    }
+                    push @keep, $request;
+                }
+                $pending->{replacement_queue} = \@keep;
+            }
+            return if $withdrawn;
         }
         if ( $client->{subs}{$identity} ) {
             my $producer = $state->{producers}{$identity};
@@ -3294,7 +3318,8 @@ sub _route_subscription {
         } values %{ $state->{producers} };
         if ($pending_replacement) {
             push @{ $pending_replacement->{replacement_queue} },
-              { parsed => { %{$parsed} }, raw => $raw, client => $client };
+              { parsed => { %{$parsed} }, raw => $raw, client => $client,
+                ( defined $declaration_id ? ( declaration_id => $declaration_id ) : () ) };
             return;
         }
     }
@@ -4089,19 +4114,19 @@ sub _capture_root_token {
 }
 
 # _new_command_producer($cfg, $parsed, $dispatcher)
-# Resolves the dotted command through the skill dispatcher and
-# starts it once through spawn(), its merged output redirected to a
-# fresh file the producer tails. The command is spawned with the
-# merged skill environment overlay the normal dispatcher would
-# give it (see _command_env_overlay), scoped to the child through
-# spawn's env option; when that environment cannot be loaded the
-# command is not spawned at all and the subscription is refused
-# with a terminal line naming the failure in general words.
+# Resolves the dotted command, preflights its environment, and starts an
+# owned hook worker with a JSON request containing UTF-8 path text. The worker
+# runs the hook chain before the command; command output is redirected to a
+# fresh file the producer tails. Service environment values are passed through
+# spawn's env option, never in argv. When preflight or worker setup fails, the
+# producer is not started and the subscription receives a terminal refusal.
 # Input: configuration, the parsed subscription, and the dispatcher.
 # Output: (producer record, undef) or (undef, refusal string).
 sub _new_command_producer {
     my ( $cfg, $parsed, $dispatcher ) = @_;
     my ( $skill, $command ) = split /\./, $parsed->{command}, 2;
+    my $worker_skill = $skill;
+    my $worker_command = $command;
     # Issue 549: the dispatcher joins these names to roots
     # read from the process as bytes - a UTF-8 home above
     # all - and a decoded name joined to a byte root makes
@@ -4173,19 +4198,31 @@ sub _new_command_producer {
       ? { %{ $cfg->{command_environment} } } : {};
     my $paths = $dispatcher->{manager}{paths};
     my $payload = eval {
+        my $json_path_text = sub {
+            my ($value) = @_;
+            return $value if !defined $value || ref $value || utf8::is_utf8($value);
+            my $bytes = $value;
+            return Encode::decode( 'UTF-8', $bytes, Encode::FB_CROAK() );
+        };
+        my $named_paths = $paths->named_paths;
         encode_json( {
             paths => {
-                home => $paths->home, app_name => $paths->app_name, cwd => $paths->cwd,
-                workspace_roots => [ $paths->workspace_roots ],
-                project_roots => [ $paths->project_roots ],
-                named_paths => $paths->named_paths,
+                home => $json_path_text->( $paths->home ),
+                app_name => $paths->app_name,
+                cwd => $json_path_text->( $paths->cwd ),
+                workspace_roots => [ map { $json_path_text->($_) } $paths->workspace_roots ],
+                project_roots => [ map { $json_path_text->($_) } $paths->project_roots ],
+                named_paths => {
+                    map { $_ => $json_path_text->( $named_paths->{$_} ) } keys %{$named_paths}
+                },
             },
-            skill => $skill, command => $command, args => \@args,
+            skill => $worker_skill, command => $worker_command, args => \@args,
         } );
     };
     if ( !defined $payload || $@ ) {
+        my $payload_error = $@ || 'JSON encoder returned no payload';
         _close_producer_files($producer);
-        return ( undef, "Subscription refused: command '$parsed->{command}' hook request could not be encoded" );
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook request could not be encoded: $payload_error" );
     }
     my $lib_root = dirname( dirname( dirname( $INC{'Developer/Dashboard/WebSocket.pm'} || '' ) ) );
     if ( !length $lib_root || !-d $lib_root ) {
@@ -4195,6 +4232,7 @@ sub _new_command_producer {
     my $hook_runner = <<'HOOK_RUNNER';
 use strict;
 use warnings;
+use Encode qw(encode_utf8);
 use JSON::XS qw(encode_json decode_json);
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::SkillDispatcher;
@@ -4202,10 +4240,25 @@ my ( $request, $result_path ) = @ARGV;
 my $response;
 my $ok = eval {
     my $payload = decode_json($request);
-    my $paths = Developer::Dashboard::PathRegistry->new( %{ $payload->{paths} } );
+    my $path_spec = $payload->{paths};
+    for my $key (qw(home cwd)) {
+        $path_spec->{$key} = encode_utf8( $path_spec->{$key} )
+          if defined $path_spec->{$key};
+    }
+    for my $key (qw(workspace_roots project_roots)) {
+        $path_spec->{$key} = [ map { encode_utf8($_) } @{ $path_spec->{$key} || [] } ];
+    }
+    if ( ref $path_spec->{named_paths} eq 'HASH' ) {
+        $path_spec->{named_paths} = {
+            map { $_ => encode_utf8( $path_spec->{named_paths}{$_} ) }
+              keys %{ $path_spec->{named_paths} }
+        };
+    }
+    my $paths = Developer::Dashboard::PathRegistry->new(%{$path_spec});
     my $dispatcher = Developer::Dashboard::SkillDispatcher->new( paths => $paths );
     my $hook_result = $dispatcher->execute_hooks(
-        $payload->{skill}, $payload->{command}, @{ $payload->{args} || [] } );
+        encode_utf8( $payload->{skill} ), encode_utf8( $payload->{command} ),
+        @{ $payload->{args} || [] } );
     $response = { ok => 1, hook_result => $hook_result };
     1;
 };
@@ -5258,8 +5311,11 @@ sub _read_command_hook_result {
 
 # _start_queued_id_replacement($cfg, $state, $completed, $replacement_for, $dispatcher)
 # Starts the next queued replacement only after the current hook worker has
-# succeeded or failed. Failed starts are refused individually and the queue
-# continues against the same last successfully running producer.
+# succeeded or failed. It coalesces identical live requests, reuses a matching
+# producer, preserves each declaration acknowledgement, and skips disconnected
+# or draining clients. A terminating producer is moved out of the identity slot
+# before a replacement starts. Failed starts are refused individually and the
+# queue continues against the same last successfully running producer.
 # Input: serving configuration and state, completed pending producer, and the
 # producer that must remain standing until the queued replacement starts.
 # Output: the newly pending producer, or undef when no queued request starts.
@@ -5269,29 +5325,113 @@ sub _start_queued_id_replacement {
     while (@queued) {
         my $request = shift @queued;
         my $client = $request->{client};
-        next if ref $client ne 'HASH' || ( $client->{phase} // '' ) eq 'closed';
+        next if !_queued_client_is_live( $state, $client );
+        my $identity = $request->{parsed}{identity};
+        my @same_identity = ($request);
+        my @remaining;
+        for my $queued_request (@queued) {
+            if ( $queued_request->{parsed}
+                && $queued_request->{parsed}{identity} eq $identity
+                && _queued_client_is_live( $state, $queued_request->{client} ) )
+            {
+                push @same_identity, $queued_request;
+            }
+            elsif ( _queued_client_is_live( $state, $queued_request->{client} ) ) {
+                push @remaining, $queued_request;
+            }
+        }
+        my $existing = $state->{producers}{$identity};
+        if ($existing) {
+            if ( !$existing->{terminating_at} && !$existing->{hook_cancelled} ) {
+                for my $accepted (@same_identity) {
+                    my $accepted_client = $accepted->{client};
+                    my $fd = $accepted_client->{fd};
+                    $existing->{subscribers}{$fd} = $accepted_client;
+                    $existing->{last_empty_at} = undef;
+                    $accepted_client->{subs}{$identity} = 1;
+                    delete $accepted_client->{ended_subs}{$identity};
+                    if ( $existing->{hook_pending} ) {
+                        $existing->{pending_attempts} ||= {};
+                        $existing->{pending_attempts}{$fd} = $accepted->{raw};
+                    }
+                    if ( defined $accepted->{declaration_id} ) {
+                        _queue_envelope( $accepted_client, $identity, '',
+                            kind => 'declaration', declaration_id => $accepted->{declaration_id},
+                            run_id => $existing->{run_id} );
+                    }
+                }
+                my @next_queue = ( @{ $existing->{replacement_queue} || [] }, @remaining );
+                $existing->{replacement_queue} = \@next_queue if @next_queue;
+                _publish_registry( $cfg, $state );
+                return $existing if $existing->{hook_pending} || !@next_queue;
+                return _start_queued_id_replacement(
+                    $cfg, $state, $existing, $existing, $dispatcher );
+            }
+            if ( $existing->{terminating_at} ) {
+                _displace_terminating( $state, $existing );
+            }
+            else {
+                for my $refused (@same_identity) {
+                    _queue_subscription_refusal( $refused->{client}, $refused->{raw},
+                        'Subscription refused: the matching command is stopping',
+                        ( defined $refused->{declaration_id}
+                            ? ( declaration_id => $refused->{declaration_id} ) : () ) );
+                    _flush_client( $state, $refused->{client} );
+                }
+                @queued = @remaining;
+                next;
+            }
+        }
         my ( $created, $error ) = _new_command_producer(
             $cfg, $request->{parsed}, $dispatcher );
         if ( !$created ) {
-            _queue_subscription_refusal( $client, $request->{raw}, $error );
-            _flush_client( $state, $client );
+            for my $failed_request (@same_identity) {
+                my $failed_client = $failed_request->{client};
+                _queue_subscription_refusal( $failed_client, $failed_request->{raw}, $error,
+                    ( defined $failed_request->{declaration_id}
+                        ? ( declaration_id => $failed_request->{declaration_id} ) : () ) );
+                _flush_client( $state, $failed_client );
+            }
+            @queued = @remaining;
             next;
         }
         $created->{run_id} = _producer_run_id($cfg);
         $created->{started_at} = time();
         $created->{owner} = _owner_label($client);
         $created->{replacement_for} = $replacement_for;
-        $created->{replacement_queue} = \@queued if @queued;
+        $created->{replacement_queue} = \@remaining if @remaining;
         $state->{producers}{ $created->{identity} } = $created;
-        my $fd = $client->{fd};
-        $created->{subscribers}{$fd} = $client;
-        $created->{pending_attempts}{$fd} = $request->{raw};
-        $client->{subs}{ $created->{identity} } = 1;
-        delete $client->{ended_subs}{ $created->{identity} };
+        for my $accepted (@same_identity) {
+            my $accepted_client = $accepted->{client};
+            my $fd = $accepted_client->{fd};
+            $created->{subscribers}{$fd} = $accepted_client;
+            $created->{pending_attempts}{$fd} = $accepted->{raw};
+            $accepted_client->{subs}{ $created->{identity} } = 1;
+            delete $accepted_client->{ended_subs}{ $created->{identity} };
+            if ( defined $accepted->{declaration_id} ) {
+                _queue_envelope( $accepted_client, $accepted->{parsed}{identity}, '',
+                    kind => 'declaration', declaration_id => $accepted->{declaration_id},
+                    run_id => $created->{run_id} );
+            }
+        }
         _publish_registry( $cfg, $state );
         return $created;
     }
     return undef;
+}
+
+# _queued_client_is_live($state, $client)
+# Confirms that a queued request still belongs to the exact connected client
+# record currently registered under its file descriptor.
+# Input: serving state and a candidate client record.
+# Output: true only when the same client record remains registered.
+sub _queued_client_is_live {
+    my ( $state, $client ) = @_;
+    return 0 if ref $client ne 'HASH' || !defined $client->{fd};
+    return 0 if ( $client->{phase} // '' ) =~ /\A(?:closed|draining)\z/;
+    return 0 if ref $state->{clients} ne 'HASH';
+    return 0 if !$state->{clients}{ $client->{fd} };
+    return $state->{clients}{ $client->{fd} } == $client ? 1 : 0;
 }
 
 # _refuse_cancelled_replacements($state, $producer)
@@ -5305,9 +5445,11 @@ sub _refuse_cancelled_replacements {
     my @queued = @{ delete $producer->{replacement_queue} || [] };
     for my $request (@queued) {
         my $client = $request->{client};
-        next if ref $client ne 'HASH' || ( $client->{phase} // '' ) eq 'closed';
+        next if !_queued_client_is_live( $state, $client );
         _queue_subscription_refusal( $client, $request->{raw},
-            'Subscription refused: pending replacement was cancelled before it could start' );
+            'Subscription refused: pending replacement was cancelled before it could start',
+            ( defined $request->{declaration_id}
+                ? ( declaration_id => $request->{declaration_id} ) : () ) );
         _flush_client( $state, $client );
     }
     return;

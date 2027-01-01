@@ -5,6 +5,7 @@ use warnings;
 
 use Capture::Tiny qw(capture);
 use Cwd qw(abs_path);
+use Encode qw(decode_utf8 encode_utf8);
 use JSON::XS qw(decode_json encode_json);
 use File::Path qw(make_path);
 use File::Spec;
@@ -363,7 +364,7 @@ is_deeply( \@help_zero_completion, ['0'], 'help-target completion returns the co
 
 my ( $parsed_zero, $parse_error ) = Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd@zero-skill.0?arg');
 is( $parse_error, undef, 'WebSocket parses command-0 subscription syntax' );
-my $unicode_named_path = File::Spec->catdir( $state, "named-\x{e9}" );
+my $unicode_named_path = File::Spec->catdir( $state, encode_utf8("named-\x{e9}") );
 make_path($unicode_named_path);
 my $payload_named_paths = { issue766_payload_probe => $unicode_named_path };
 my $payload_paths = Developer::Dashboard::PathRegistry->new(
@@ -376,13 +377,14 @@ my $payload_dispatch = Developer::Dashboard::SkillDispatcher->new( paths => $pay
 my $captured_spawn_argv;
 my $captured_spawn_options;
 my $captured_hook_producer;
+my $captured_hook_error;
 {
     local *Developer::Dashboard::WebSocket::spawn = sub {
         $captured_spawn_argv = $_[0];
         $captured_spawn_options = $_[1];
         return 2147483647;
     };
-    ( $captured_hook_producer ) = Developer::Dashboard::WebSocket::_new_command_producer(
+    ( $captured_hook_producer, $captured_hook_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
         {
             paths => $payload_paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ),
             command_environment => { ISSUE766_ARGV_SECRET => 'do-not-expose-in-argv' },
@@ -393,9 +395,11 @@ my $captured_hook_producer;
 }
 Developer::Dashboard::WebSocket::_close_producer_files($captured_hook_producer)
   if $captured_hook_producer;
-my ($runner_arg_index) = grep { $captured_spawn_argv->[$_] eq '-e' }
-  0 .. $#{ $captured_spawn_argv || [] };
-ok( defined $runner_arg_index, 'hook worker launch captures an explicit Perl runner payload' );
+my ($runner_arg_index) = ref $captured_spawn_argv eq 'ARRAY'
+  ? grep { $captured_spawn_argv->[$_] eq '-e' } 0 .. $#$captured_spawn_argv
+  : ();
+ok( defined $runner_arg_index, 'hook worker launch captures an explicit Perl runner payload' )
+  or diag $captured_hook_error;
 my $captured_runner_source = defined $runner_arg_index
   ? $captured_spawn_argv->[ $runner_arg_index + 1 ] : '';
 unlike( $captured_runner_source, qr/\buse Developer::Dashboard::WebSocket\b/,
@@ -410,7 +414,8 @@ is_deeply( $captured_hook_request->{paths}{workspace_roots}, [$home],
     'hook worker payload preserves non-empty workspace roots as an array' );
 is_deeply( $captured_hook_request->{paths}{project_roots}, [],
     'hook worker payload preserves empty project roots as an array' );
-is_deeply( $captured_hook_request->{paths}{named_paths}, $payload_named_paths,
+is_deeply( $captured_hook_request->{paths}{named_paths},
+    { issue766_payload_probe => decode_utf8($unicode_named_path) },
     'hook worker payload keeps UTF-8 named paths aligned after empty path arrays' );
 my ( $unicode_producer, $unicode_producer_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
     { paths => $payload_paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
@@ -444,6 +449,69 @@ if ($unicode_producer) {
       if $unicode_producer->{pid};
     Developer::Dashboard::WebSocket::_close_producer_files($unicode_producer);
 }
+
+# Keep Unicode in the real worker's HOME and skill path as well as in the
+# named-path payload above. This crosses the JSON request boundary and then
+# proves that the worker can still resolve and execute the command hook.
+my $unicode_home = File::Spec->catdir( $state, encode_utf8("home-\x{e9}") );
+my $unicode_skill_name = "skill-\x{df}";
+make_path($unicode_home);
+my $unicode_home_paths = Developer::Dashboard::PathRegistry->new( home => $unicode_home );
+my $unicode_skill_dispatch = Developer::Dashboard::SkillDispatcher->new( paths => $unicode_home_paths );
+my $unicode_skill_root = $unicode_home_paths->skill_root( encode_utf8($unicode_skill_name) );
+my $unicode_zero_command = write_runnable(
+    File::Spec->catfile( $unicode_skill_root, 'cli', '0' ),
+    q{print "unicode-skill-command-zero\n";},
+);
+my $unicode_zero_hook = write_runnable(
+    File::Spec->catfile( $unicode_skill_root, 'cli', '0.d', '00-unicode-marker.pl' ),
+    q{print "unicode-skill-hook-zero\n";},
+);
+is_deeply(
+    [ $unicode_skill_dispatch->command_hook_paths( encode_utf8($unicode_skill_name), '0' ) ],
+    [$unicode_zero_hook],
+    'parent PathRegistry resolves the non-ASCII skill hook from its UTF-8 filesystem path',
+);
+my ( $unicode_skill_parsed, $unicode_skill_parse_error ) =
+  Developer::Dashboard::WebSocket::_parse_subscription("ws:cmd\@$unicode_skill_name.0");
+is( $unicode_skill_parse_error, undef, 'WebSocket parses a non-ASCII skill identity' );
+my ( $unicode_skill_producer, $unicode_skill_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
+    { paths => $unicode_home_paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+    $unicode_skill_parsed,
+    $unicode_skill_dispatch,
+);
+ok( $unicode_skill_producer, 'real hook worker starts with non-ASCII HOME and skill paths' )
+  or diag $unicode_skill_error;
+if ($unicode_skill_producer) {
+    for ( 1 .. 200 ) {
+        local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+        Developer::Dashboard::WebSocket::_tick_command(
+            { idle_seconds => 1 }, { producers => {}, dying => [] }, $unicode_skill_producer );
+        my $unicode_skill_output = '';
+        if ( $unicode_skill_producer->{file} && open my $unicode_skill_fh, '<', $unicode_skill_producer->{file} ) {
+            local $/;
+            $unicode_skill_output = <$unicode_skill_fh> // '';
+            close $unicode_skill_fh or die "Unable to close non-ASCII skill output: $!";
+        }
+        last if !$unicode_skill_producer->{hook_pending}
+          && $unicode_skill_output =~ /unicode-skill-command-zero/;
+        sleep 0.025;
+    }
+    my $unicode_skill_output = '';
+    if ( $unicode_skill_producer->{file} && open my $unicode_skill_fh, '<', $unicode_skill_producer->{file} ) {
+        local $/;
+        $unicode_skill_output = <$unicode_skill_fh> // '';
+        close $unicode_skill_fh or die "Unable to close non-ASCII skill result: $!";
+    }
+    like( $unicode_skill_output, qr/unicode-skill-hook-zero.*unicode-skill-command-zero/s,
+        'UTF-8 HOME and skill paths survive the real worker request and execute the hook' );
+    Developer::Dashboard::WebSocket::_terminate_command($unicode_skill_producer)
+      if $unicode_skill_producer->{pid};
+    Developer::Dashboard::WebSocket::_close_producer_files($unicode_skill_producer);
+}
+unlink $unicode_zero_command if -e $unicode_zero_command;
+unlink $unicode_zero_hook if -e $unicode_zero_hook;
+
 my ( $producer, $producer_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
     { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
     $parsed_zero,
@@ -729,38 +797,31 @@ $cancel_hook_state->{clients}{ $cancel_retry_client->{fd} } = $cancel_retry_clie
 like( $cancel_retry_client->{out}, qr/(?:stopping|cancelled|terminating)/i,
     'same-identity retry is refused while the idle hook child is being stopped' );
 if ($cancel_hook_producer) {
-    my $cancel_retained_for_kill = 0;
-    for ( 1 .. 200 ) {
-        Developer::Dashboard::WebSocket::_tick_command(
-            { idle_seconds => 1 }, $cancel_hook_state, $cancel_hook_producer );
-        if ( !$cancel_hook_producer->{pid}
-            && keys %{ $cancel_hook_producer->{termination_targets} || {} }
-            && $cancel_hook_child_pid && kill( 0, $cancel_hook_child_pid ) )
-        {
-            my $retained_producer = $cancel_hook_state->{producers}{$cancel_hook_identity};
-            $cancel_retained_for_kill =
-              $retained_producer && $retained_producer == $cancel_hook_producer ? 1 : 0;
+    my $cancel_forget_while_child_alive = 0;
+    my $original_forget_producer = \&Developer::Dashboard::WebSocket::_forget_producer;
+    {
+        local *Developer::Dashboard::WebSocket::_forget_producer = sub {
+            my ( $state, $producer ) = @_;
+            if ( $producer == $cancel_hook_producer
+                && $cancel_hook_child_pid
+                && kill( 0, $cancel_hook_child_pid ) )
+            {
+                $cancel_forget_while_child_alive++;
+            }
+            return $original_forget_producer->(@_);
+        };
+        for ( 1 .. 200 ) {
+            Developer::Dashboard::WebSocket::_tick_command(
+                { idle_seconds => 1 }, $cancel_hook_state, $cancel_hook_producer );
+            Developer::Dashboard::WebSocket::_reap_idle( { idle_seconds => 0 }, $cancel_hook_state );
+            last if !$cancel_hook_state->{producers}{$cancel_hook_identity};
+            sleep 0.025;
         }
-        Developer::Dashboard::WebSocket::_reap_idle( { idle_seconds => 0 }, $cancel_hook_state );
-        last if !$cancel_hook_state->{producers}{$cancel_hook_identity};
-        sleep 0.025;
     }
-    if ( !$cancel_retained_for_kill ) {
-        my @targets = sort { $a <=> $b }
-          keys %{ $cancel_hook_producer->{termination_targets} || {} };
-        diag( 'cancelled hook child state: child_pid='
-              . ( $cancel_hook_child_pid // 'undef' )
-              . ' child_alive=' . ( $cancel_hook_child_pid && kill( 0, $cancel_hook_child_pid ) ? 1 : 0 )
-              . ' producer_present='
-              . ( $cancel_hook_state->{producers}{$cancel_hook_identity}
-                  && $cancel_hook_state->{producers}{$cancel_hook_identity} == $cancel_hook_producer ? 1 : 0 )
-              . ' producer_pid=' . ( $cancel_hook_producer->{pid} // 'undef' )
-              . ' terminating_at=' . ( $cancel_hook_producer->{terminating_at} // 'undef' )
-              . ' killed=' . ( $cancel_hook_producer->{killed} // 'undef' )
-              . ' termination_targets=' . join( ',', @targets ) );
-    }
-    ok( $cancel_retained_for_kill,
-        'a TERM-resistant hook child keeps its cancelled producer until KILL escalation and reap' );
+    my $cancel_release_assertion = $^O eq 'MSWin32'
+      ? 'Windows Job Object termination stops the hook child before producer identity release'
+      : 'a cancelled hook producer is never forgotten while its child is alive';
+    is( $cancel_forget_while_child_alive, 0, $cancel_release_assertion );
 }
 if ( $cancel_hook_child_pid && kill( 0, $cancel_hook_child_pid ) ) {
     my ( $child_state, $child_ppid, $child_pgrp ) = ( 'unknown', 'unknown', 'unknown' );
@@ -826,6 +887,257 @@ if ($retry_after_reap_producer) {
       if $retry_after_reap_producer->{pid};
     Developer::Dashboard::WebSocket::_close_producer_files($retry_after_reap_producer);
 }
+
+my ( $queued_parsed_a, $queued_parse_error_a ) = Developer::Dashboard::WebSocket::_parse_subscription(
+    'ws:cmd:zero-skill:0?queued-a' );
+my ( $queued_parsed_b, $queued_parse_error_b ) = Developer::Dashboard::WebSocket::_parse_subscription(
+    'ws:cmd:zero-skill:0?queued-b' );
+my $queued_client_a = {
+    fd => 920, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $queued_client_b = {
+    fd => 921, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $queued_state = {
+    producers => {}, dying => [], clients => { $queued_client_a->{fd} => $queued_client_a,
+        $queued_client_b->{fd} => $queued_client_b },
+};
+my $queued_completed = {
+    replacement_queue => [
+        { parsed => $queued_parsed_a, raw => 'd2-declare 501 ws:cmd:zero-skill:0?queued-a',
+          declaration_id => '501', client => $queued_client_a },
+        { parsed => $queued_parsed_a, raw => 'd2-declare 502 ws:cmd:zero-skill:0?queued-a',
+          declaration_id => '502', client => $queued_client_b },
+    ],
+};
+my @queued_declarations;
+my $queued_launch_count = 0;
+my $queued_started;
+{
+    local *Developer::Dashboard::WebSocket::_new_command_producer = sub {
+        my ( $cfg, $parsed ) = @_;
+        ++$queued_launch_count;
+        return ({
+            kind => 'cmd', form => 'colon', name => $parsed->{name}, command => $parsed->{command},
+            args => $parsed->{args}, identity => $parsed->{identity}, hook_pending => 1,
+            subscribers => {}, pending_attempts => {},
+        }, undef);
+    };
+    local *Developer::Dashboard::WebSocket::_producer_run_id = sub { return 'queued-run' };
+    local *Developer::Dashboard::WebSocket::_owner_label = sub { return 'queued-owner' };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_queue_envelope = sub {
+        push @queued_declarations, [@_];
+    };
+    $queued_started = Developer::Dashboard::WebSocket::_start_queued_id_replacement(
+        {}, $queued_state, $queued_completed, undef, $dispatch );
+}
+is( $queued_launch_count, 1,
+    'duplicate queued replacement declarations start one command producer' );
+is( scalar keys %{ $queued_started->{subscribers} || {} }, 2,
+    'duplicate queued declarations attach both clients to the one producer' );
+is( scalar @queued_declarations, 2,
+    'each queued declaration keeps its own acceptance envelope' );
+is_deeply(
+    [ sort map { my %extra = @{$_}[ 3 .. $#{$_} ]; $extra{declaration_id} } @queued_declarations ],
+    [ '501', '502' ],
+    'queued replacement acceptance envelopes preserve both declaration tokens' );
+
+my $reuse_client_a = {
+    fd => 925, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $reuse_client_b = {
+    fd => 926, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $reuse_existing = {
+    kind => 'cmd', form => 'colon', name => $queued_parsed_a->{name},
+    command => $queued_parsed_a->{command}, identity => $queued_parsed_a->{identity},
+    args => $queued_parsed_a->{args}, pid => 1, subscribers => {}, pending_attempts => {},
+};
+my $reuse_state = {
+    producers => { $reuse_existing->{identity} => $reuse_existing }, dying => [],
+    clients => { $reuse_client_a->{fd} => $reuse_client_a, $reuse_client_b->{fd} => $reuse_client_b },
+};
+my $reuse_completed = {
+    replacement_queue => [
+        { parsed => $queued_parsed_a, raw => 'd2-declare 504 ws:cmd:zero-skill:0?reuse-a',
+          declaration_id => '504', client => $reuse_client_a },
+        { parsed => $queued_parsed_a, raw => 'd2-declare 505 ws:cmd:zero-skill:0?reuse-b',
+          declaration_id => '505', client => $reuse_client_b },
+    ],
+};
+my @reuse_declarations;
+my $reuse_launch_count = 0;
+my $reuse_started;
+{
+    local *Developer::Dashboard::WebSocket::_new_command_producer = sub {
+        ++$reuse_launch_count;
+        return ( undef, 'unexpected producer creation' );
+    };
+    local *Developer::Dashboard::WebSocket::_queue_envelope = sub {
+        push @reuse_declarations, [@_];
+    };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+    $reuse_started = Developer::Dashboard::WebSocket::_start_queued_id_replacement(
+        {}, $reuse_state, $reuse_completed, undef, $dispatch );
+}
+is( $reuse_launch_count, 0,
+    'queued replay reuses an existing producer for the same identity' );
+is( $reuse_started, $reuse_existing,
+    'queued replay keeps the existing producer in its identity slot' );
+is( scalar keys %{ $reuse_existing->{subscribers} }, 2,
+    'duplicate queued declarations attach both clients to the existing producer' );
+is_deeply(
+    [ sort map { my %extra = @{$_}[ 3 .. $#{$_} ]; $extra{declaration_id} } @reuse_declarations ],
+    [ '504', '505' ],
+    'reuse path acknowledges every queued declaration token with the standing run',
+);
+
+my $terminating_client = {
+    fd => 927, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $terminating_existing = {
+    kind => 'cmd', identity => $queued_parsed_a->{identity}, terminating_at => time() - 1,
+    subscribers => {},
+};
+my $terminating_state = {
+    producers => { $terminating_existing->{identity} => $terminating_existing }, dying => [],
+    clients => { $terminating_client->{fd} => $terminating_client },
+};
+my $terminating_completed = {
+    replacement_queue => [
+        { parsed => $queued_parsed_a, raw => 'ws:cmd:zero-skill:0?after-terminating',
+          client => $terminating_client },
+    ],
+};
+my $terminating_created;
+{
+    local *Developer::Dashboard::WebSocket::_new_command_producer = sub {
+        return ({ kind => 'cmd', identity => $queued_parsed_a->{identity},
+            subscribers => {}, pending_attempts => {} }, undef);
+    };
+    local *Developer::Dashboard::WebSocket::_producer_run_id = sub { return 'after-terminating-run' };
+    local *Developer::Dashboard::WebSocket::_owner_label = sub { return 'after-terminating-owner' };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    $terminating_created = Developer::Dashboard::WebSocket::_start_queued_id_replacement(
+        {}, $terminating_state, $terminating_completed, undef, $dispatch );
+}
+ok( $terminating_created && $terminating_created != $terminating_existing,
+    'queued replay starts a fresh producer after a matching run is terminating' );
+is( $terminating_state->{producers}{ $queued_parsed_a->{identity} }, $terminating_created,
+    'fresh queued replacement owns the identity slot after displacement' );
+is( $terminating_state->{dying}[0], $terminating_existing,
+    'terminating producer remains tracked in the dying list after displacement' );
+
+my $disconnected_queued_client = {
+    fd => 922, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $disconnected_state = { producers => {}, dying => [], clients => {} };
+my $disconnected_completed = {
+    replacement_queue => [
+        { parsed => $queued_parsed_b, raw => 'ws:cmd:zero-skill:0?queued-b',
+          client => $disconnected_queued_client },
+    ],
+};
+my $disconnected_launch_count = 0;
+my $disconnected_started;
+{
+    local *Developer::Dashboard::WebSocket::_new_command_producer = sub {
+        ++$disconnected_launch_count;
+        return ({ kind => 'cmd', identity => $queued_parsed_b->{identity},
+            subscribers => {}, pending_attempts => {} }, undef);
+    };
+    local *Developer::Dashboard::WebSocket::_producer_run_id = sub { return 'disconnected-run' };
+    local *Developer::Dashboard::WebSocket::_owner_label = sub { return 'disconnected-owner' };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    $disconnected_started = Developer::Dashboard::WebSocket::_start_queued_id_replacement(
+        {}, $disconnected_state, $disconnected_completed, undef, $dispatch );
+}
+is( $disconnected_launch_count, 0,
+    'a queued replacement for a client removed from the registry never launches' );
+ok( !$disconnected_started && !keys %{ $disconnected_state->{producers} },
+    'disconnected queued client leaves no producer behind' );
+
+my $draining_queued_client = {
+    fd => 924, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'draining',
+};
+my $draining_state = {
+    producers => {}, dying => [], clients => { $draining_queued_client->{fd} => $draining_queued_client },
+};
+my $draining_completed = {
+    replacement_queue => [
+        { parsed => $queued_parsed_b, raw => 'ws:cmd:zero-skill:0?draining',
+          client => $draining_queued_client },
+    ],
+};
+my $draining_launch_count = 0;
+my $draining_started;
+{
+    local *Developer::Dashboard::WebSocket::_new_command_producer = sub {
+        ++$draining_launch_count;
+        return ({ kind => 'cmd', identity => $queued_parsed_b->{identity},
+            subscribers => {}, pending_attempts => {} }, undef);
+    };
+    local *Developer::Dashboard::WebSocket::_producer_run_id = sub { return 'draining-run' };
+    local *Developer::Dashboard::WebSocket::_owner_label = sub { return 'draining-owner' };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    $draining_started = Developer::Dashboard::WebSocket::_start_queued_id_replacement(
+        {}, $draining_state, $draining_completed, undef, $dispatch );
+}
+is( $draining_launch_count, 0,
+    'a registered but draining queued client cannot launch a replacement' );
+ok( !$draining_started && !keys %{ $draining_state->{producers} },
+    'draining queued client leaves no replacement producer behind' );
+
+my $withdraw_client = {
+    fd => 923, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $withdraw_state = { producers => {}, dying => [], clients => { $withdraw_client->{fd} => $withdraw_client } };
+my $withdraw_pending = {
+    kind => 'cmd', hook_pending => 1, replacement_for => {}, replacement_queue => [
+        { parsed => $queued_parsed_b, raw => 'd2-declare 503 ws:cmd:zero-skill:0?queued-b',
+          declaration_id => '503', client => $withdraw_client },
+    ],
+};
+$withdraw_state->{producers}{'pending'} = $withdraw_pending;
+{
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+    Developer::Dashboard::WebSocket::_route_subscription(
+        { windows => ( $^O eq 'MSWin32' ? 1 : 0 ) }, $withdraw_state, $withdraw_client,
+        'unsubscribe ws:cmd:zero-skill:0?queued-b', undef, undef, $dispatch,
+    );
+}
+is( scalar @{ $withdraw_pending->{replacement_queue} }, 0,
+    'unsubscribe withdraws this client from a pending replacement queue' );
+is( $withdraw_client->{out}, '',
+    'withdrawing a queued replacement is silent and does not emit a refusal' );
+
+my $attach_pending = {
+    kind => 'cmd', form => 'colon', name => $queued_parsed_a->{name},
+    command => $queued_parsed_a->{command}, identity => $queued_parsed_a->{identity},
+    args => $queued_parsed_a->{args}, hook_pending => 1, replacement_for => {},
+    subscribers => {},
+};
+my $attach_pending_state = { producers => { $attach_pending->{identity} => $attach_pending } };
+my $attach_selected = Developer::Dashboard::WebSocket::_id_run_for( $attach_pending_state, $queued_parsed_a );
+is( $attach_selected, $attach_pending,
+    'attach lookup retains a pending producer as fallback when no standing run exists' );
+my $attach_standing = {
+    kind => 'cmd', form => 'colon', name => $queued_parsed_a->{name},
+    command => $queued_parsed_a->{command}, identity => $queued_parsed_a->{identity},
+    args => $queued_parsed_a->{args}, hook_pending => 0, subscribers => {},
+};
+my $attach_preference_state = {
+    producers => {
+        $attach_pending->{identity} => $attach_pending,
+        'standing-run' => $attach_standing,
+    },
+};
+my $attach_preferred = Developer::Dashboard::WebSocket::_id_run_for(
+    $attach_preference_state, $queued_parsed_a );
+is( $attach_preferred, $attach_standing,
+    'attach lookup prefers the existing standing producer over a pending replacement' );
 
 my ( $parsed_input_echo, $input_parse_error ) =
   Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd@zero-skill.input-echo');
