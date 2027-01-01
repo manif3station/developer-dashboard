@@ -7,8 +7,9 @@ use Capture::Tiny qw(capture);
 use File::Spec;
 use IPC::Open2;
 use JSON::XS qw(encode_json decode_json);
-use POSIX qw(_exit);
+use POSIX qw(_exit WNOHANG);
 use Test::More;
+use Time::Local qw(timegm);
 use Time::HiRes qw(time sleep);
 
 use lib 'lib';
@@ -244,6 +245,53 @@ my ( $already_down_exit ) = run_lifecycle( 'stop', {
 } );
 is( $already_down_exit, 0, 'already-down entities remain a successful stop' );
 
+my $ps_runtime = bless {}, 'Developer::Dashboard::RuntimeManager';
+my $ps_fixture = join "\n",
+  '  101     1   101 S Mon Dec 21 10:11:12 2026',
+  '  102   101   101 S Mon Dec 21 10:11:13 2026',
+  '';
+my $expected_ps_rows = [
+    {
+        pid     => 101,
+        ppid    => 1,
+        pgid    => 101,
+        state   => 'S',
+        started => timegm( 12, 11, 10, 21, 11, 2026 ),
+    },
+    {
+        pid     => 102,
+        ppid    => 101,
+        pgid    => 101,
+        state   => 'S',
+        started => timegm( 13, 11, 10, 21, 11, 2026 ),
+    },
+];
+{
+    no warnings qw(redefine once);
+    local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return 0; };
+    local *Developer::Dashboard::RuntimeManager::capture = sub {
+        return ( $ps_fixture, '', 0 );
+    };
+    my $ps_rows = $ps_runtime->_proc_tree_rows;
+    is_deeply( $ps_rows, $expected_ps_rows,
+        'a POSIX process listing supplies parent, group, state and exact start tokens without procfs' );
+    local *Developer::Dashboard::RuntimeManager::capture = sub {
+        return ( '', 'ps denied', 256 );
+    };
+    ok( !defined $ps_runtime->_proc_tree_rows,
+        'a failed POSIX process listing remains unavailable rather than an empty census' );
+    local *Developer::Dashboard::RuntimeManager::capture = sub {
+        return ( "101 1 101 S not-a-start-time\n", '', 0 );
+    };
+    ok( !defined $ps_runtime->_proc_tree_rows,
+        'a malformed POSIX process row invalidates the census instead of being skipped' );
+    local *Developer::Dashboard::RuntimeManager::capture = sub {
+        return ( "101 1 101 S Mon Feb 31 10:11:12 2026\n", '', 0 );
+    };
+    ok( !defined $ps_runtime->_proc_tree_rows,
+        'a normalised invalid calendar date cannot become a process start token' );
+}
+
 my ( $no_collectors_exit ) = run_lifecycle( 'stop', {
     action     => 'stop',
     scope      => 'collector',
@@ -310,7 +358,7 @@ my $bound = Local::Issue574::BoundRuntime->new( 1, 12 );
 my $elapsed_bound = 0;
 {
     no warnings qw(redefine once);
-    local *Developer::Dashboard::RuntimeManager::sleep = sub {
+    local *Developer::Dashboard::RuntimeManager::_charged_sleep = sub {
         $elapsed_bound += $_[0];
         $bound->{clock} += $_[0];
         return 0;
@@ -419,9 +467,9 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'native macOS helper integration requires macOS', 4 if $^O ne 'darwin';
+    skip 'native macOS helper integration requires macOS', 10 if $^O ne 'darwin';
     my $helper = File::Spec->catfile( 'blib', 'arch', 'auto', 'Developer', 'Dashboard', 'system_menu_helper' );
-    skip "native macOS helper was not built at $helper", 4 if !-x $helper;
+    skip "native macOS helper was not built at $helper", 10 if !-x $helper;
     my $start_helper = sub {
         my ( $out, $in );
         my $pid = open2( $out, $in, $helper );
@@ -455,10 +503,38 @@ SKIP: {
     ok( $presented, 'native macOS helper reports the detail window presented' );
     is( $presented->{name}, 'Issue 574 proof', 'detail presentation identifies the opened item' );
     ok( $presented->{layout_complete}, 'detail presentation confirms complete layout' );
-    $send->( $in, { op => 'stop' } );
+    my $runtime = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my $rows = $runtime->_identity_rows;
+    my ($helper_row) = grep { $_->{pid} == $pid } @{ $rows || [] };
+    my $proof = $helper_row
+      ? $runtime->_identity_gate( [$pid], kind => 'serve', anchors => [$helper_row], rows => $rows )
+      : undef;
+    ok( $proof && $runtime->_proof_targets( $proof, $pid ),
+        'native process census proves the live helper generation while detail is open' );
+    my $term_sent = $proof ? $runtime->_gated_signal( 'TERM', $proof, $pid ) : 0;
+    ok( $term_sent, 'RuntimeManager sends TERM through its exact identity gate' );
+    my $reaped = 0;
+    my $stop_until = time + 10;
+    while ( time < $stop_until ) {
+        my $waited = waitpid( $pid, WNOHANG );
+        if ( $waited == $pid ) {
+            $reaped = 1;
+            last;
+        }
+        sleep 0.05;
+    }
+    if ( !$reaped ) {
+        kill 'KILL', $pid;
+        waitpid( $pid, 0 );
+    }
+    ok( $reaped, 'native helper exits and is reaped inside the ten-second TERM bound' );
     close $in;
-    waitpid( $pid, 0 );
     @native_test_children = grep { $_ != $pid } @native_test_children;
+    my ( $family_stopped, $family_unproven, $family_incomplete ) =
+      $runtime->_complete_serve_family( [$pid], {}, [$pid], 1 );
+    is_deeply( $family_stopped, [], 'native post-stop census finds no helper family survivor' );
+    is_deeply( $family_unproven, [], 'native post-stop census has no unproven helper survivor' );
+    is( $family_incomplete, 0, 'native post-stop census is complete after the helper exits' );
     my ( $new_pid, $new_out, $new_in ) = $start_helper->();
     push @native_test_children, $new_pid;
     $send->( $new_in, { op => 'run', items => [ { name => 'Restarted helper', icon => 'R', detail => 'ready' } ] } );
@@ -568,8 +644,17 @@ exercise the ten-second graceful and five-second post-KILL elapsed bounds
 with a poll interval longer than either bound. On macOS, the compiled native
 helper receives its JSON protocol commands; the test checks its rendered
 detail-presented event, stops it, starts a fresh helper, and checks that the
-new helper can present detail. The macOS workflow runs this ticket test on a
-native runner; non-macOS skips do not count as that proof.
+new helper can present detail. With the first detail still open, RuntimeManager
+reads the live process start token, mints an exact identity anchor, sends TERM
+through the gated signal path, bounds helper reaping to ten seconds, and checks
+that its post-stop census has no helper-family survivor and is complete. The
+macOS workflow runs this ticket test on a native runner; non-macOS skips do not
+count as that proof.
+
+When procfs is unavailable, RuntimeManager uses a complete POSIX C<ps>
+listing with parent id, process group, state and start time. This test
+supplies a deterministic listing and verifies that failed or malformed
+output remains unavailable rather than becoming an empty census.
 
 =head1 EXAMPLES
 

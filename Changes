@@ -1,5 +1,9 @@
 Unreleased
 
+  - RuntimeManager now uses a strict UTC POSIX process census when procfs is
+    unavailable, so macOS stop-family confirmation can validate pid, parent,
+    group, state, and start token without treating failed output as empty.
+
   - WebSocket command hooks now run asynchronously so a slow hook chain does
     not block subscriptions for other clients. Pending producers share one
     command identity, refuse attached subscriptions clearly when hooks fail,

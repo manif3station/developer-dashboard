@@ -11,6 +11,7 @@ use File::Spec;
 use IO::Socket::INET;
 use POSIX qw(setsid);
 use Scalar::Util qw(refaddr);
+use Time::Local qw(timegm);
 use Time::HiRes qw(sleep time);
 
 use Developer::Dashboard::Collector;
@@ -2096,7 +2097,7 @@ sub running_web {
 # _identity_rows()
 # One process listing carrying pid, ppid, ticks and started
 # where the platform supplies them. If procfs is absent on a
-# POSIX platform, use the runner's shared process census.
+# POSIX platform, use ps before the runner's shared census.
 # Input: RuntimeManager object. Output: array reference, or
 # undef where no listing could be read.
 sub _identity_rows {
@@ -5598,15 +5599,17 @@ sub _managed_ajax_processes {
 # and signal its group unvalidated.
 # Input: none.
 # Output: array reference of hash references with pid, ppid,
-# pgid, state, started and ticks keys, or undef when the
-# listing failed. The ticks are the row's raw start ticks,
-# the boot-time-independent half of its identity: a record
-# that carries its own ticks validates against them in
-# preference to the boot-carried epoch (issue 343,
+# pgid, state and started keys, plus ticks on procfs hosts;
+# undef when neither procfs nor a complete POSIX ps listing
+# can be trusted. POSIX ps start times are normalized to UTC
+# epochs. Procfs ticks are the boot-time-independent half
+# of identity: a record carrying ticks validates against
+# them in preference to the boot-carried epoch (issue 343,
 # CodeRabbit finding 4903789162).
 sub _proc_tree_rows {
     my ($self) = @_;
     my @rows;
+    return $self->_posix_process_tree_rows if !$self->_procfs_available && !is_windows();
     return if !$self->_procfs_available;
     my $btime;
     if ( open my $boot_fh, '<', "$PROCFS_ROOT/stat" ) {
@@ -5638,6 +5641,54 @@ sub _proc_tree_rows {
             ticks   => $f[19] + 0,
         };
     }
+    return \@rows;
+}
+
+# _posix_process_tree_rows()
+# Reads the POSIX process table when procfs is unavailable, including macOS.
+# Input: RuntimeManager object reference.
+# Output: an array reference of pid, parent pid, process group, state and UTC
+# start-time records, or undef when the listing cannot be trusted.
+sub _posix_process_tree_rows {
+    my ($self) = @_;
+    local $ENV{LC_ALL} = 'C';
+    local $ENV{TZ} = 'UTC';
+    my ( $stdout, $stderr, $exit ) = capture {
+        system 'ps', '-axo', 'pid=,ppid=,pgid=,stat=,lstart=';
+    };
+    return if !defined $exit || $exit != 0 || !defined $stdout || $stdout eq '';
+
+    my %month = (
+        Jan => 0, Feb => 1, Mar => 2, Apr => 3, May => 4, Jun => 5,
+        Jul => 6, Aug => 7, Sep => 8, Oct => 9, Nov => 10, Dec => 11,
+    );
+    my @rows;
+    for my $line ( split /\n/, $stdout ) {
+        next if $line =~ /^\s*\z/;
+        my ( $pid, $ppid, $pgid, $state, $dow, $mon, $day, $hour, $minute, $second, $year ) =
+          $line =~ /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})\s*\z/;
+        return if !defined $year;
+        my $started = eval { timegm( $second, $minute, $hour, $day, $month{$mon}, $year ) };
+        return if $@ || !defined $started;
+        my @utc = gmtime($started);
+        my @weekday = qw(Sun Mon Tue Wed Thu Fri Sat);
+        return if $utc[ 5 ] + 1900 != $year
+          || $utc[4] != $month{$mon}
+          || $utc[3] != $day
+          || $utc[2] != $hour
+          || $utc[1] != $minute
+          || $utc[0] != $second
+          || $weekday[ $utc[6] ] ne $dow;
+        return if $pid < 1 || $pgid < 1;
+        push @rows, {
+            pid     => $pid + 0,
+            ppid    => $ppid + 0,
+            pgid    => $pgid + 0,
+            state   => substr( $state, 0, 1 ),
+            started => $started,
+        };
+    }
+    return if !@rows;
     return \@rows;
 }
 
