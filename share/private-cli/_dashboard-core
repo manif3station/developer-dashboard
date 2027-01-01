@@ -1470,14 +1470,20 @@ elsif ( $cmd eq 'serve' ) {
     my $editor_enabled = $settings->{no_editor} ? 0 : 1;
     my $indicators_enabled = $settings->{no_indicators} ? 0 : 1;
     my $foreground = 0;
-    # Issue 862: a --workers flag in this command is an explicit
-    # count, judged apart from the saved value it overrides.
-    my $workers_named = grep { /\A--?workers(?:=|\z)/ } @ARGV;
+    # Issue 862: a workers option in this command is an explicit
+    # count, judged apart from the saved value it overrides. The
+    # parse itself records it: Getopt::Long accepts unambiguous
+    # abbreviations of long options (--work for --workers), the
+    # =value and space forms and single-dash long forms, and a
+    # callback at this seat fires for every spelling the parser
+    # accepts, where grepping @ARGV for the full --workers
+    # spelling alone misses the abbreviated ones.
+    my $workers_named = 0;
     GetOptionsFromArray(
         \@ARGV,
         'host=s'        => \$host,
         'port=i'        => \$port,
-        'workers=i'     => \$workers,
+        'workers=i'     => sub { my ( undef, $value ) = @_; $workers = $value; $workers_named = 1; },
         'ssl!'          => \$ssl,
         'editor!'       => \$editor_enabled,
         'endit!'        => \$editor_enabled,
