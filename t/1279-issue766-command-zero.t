@@ -117,6 +117,15 @@ my $skill_hook = write_runnable(
     File::Spec->catfile( $skill, 'cli', '0.d', '00-marker.pl' ),
     q{print "skill-hook-zero\n";},
 );
+my $numeric_skill = $paths->skill_root('0');
+my $numeric_skill_command = write_runnable(
+    File::Spec->catfile( $numeric_skill, 'cli', '0' ),
+    q{print "numeric-skill-command-zero:@ARGV\n";},
+);
+write_runnable(
+    File::Spec->catfile( $numeric_skill, 'cli', '0.d', '00-numeric-skill-marker.pl' ),
+    q{print "numeric-skill-hook-zero\n";},
+);
 my $project_hook = write_runnable(
     File::Spec->catfile( $home, 'project', '.developer-dashboard', 'skills', 'zero-skill', 'cli', '0.d', '00-marker.pl' ),
     q{print "project-hook-zero\n";},
@@ -217,6 +226,16 @@ ok( !$skill_result->{error}, 'dispatch accepts command name 0' ) or diag $skill_
 like( $skill_result->{stdout} // '', qr/^skill-hook-zero$/m, 'dispatch runs the command-0 hook marker' );
 like( $skill_result->{stdout} // '', qr/^skill-zero:arg$/m, 'dispatch runs command 0 with its argument marker' );
 ok( exists $skill_result->{hooks}{'00-marker.pl'}, 'dispatch reports the command-0 hook result' );
+my $numeric_skill_spec = $dispatch->command_spec( '0', '0' );
+ok( $numeric_skill_spec && $numeric_skill_spec->{cmd_path} eq $numeric_skill_command,
+    'the composed skill-0 command-0 identity resolves its own file' );
+my $numeric_skill_result = $dispatch->dispatch( '0', '0', 'composed-arg' );
+ok( !$numeric_skill_result->{error}, 'the composed skill-0 command-0 identity dispatches' )
+  or diag $numeric_skill_result->{error};
+like( $numeric_skill_result->{stdout} // '', qr/^numeric-skill-hook-zero$/m,
+    'the composed identity runs the hook under skill 0' );
+like( $numeric_skill_result->{stdout} // '', qr/^numeric-skill-command-zero:composed-arg$/m,
+    'the composed identity runs command 0 under skill 0 with its argument' );
 my $home_runtime_root = File::Spec->catdir( $home, '.developer-dashboard' );
 make_path($home_runtime_root) if !-d $home_runtime_root;
 my $runtime_env_file = File::Spec->catfile( $home_runtime_root, '.env.pl' );
@@ -344,6 +363,44 @@ is_deeply( \@help_zero_completion, ['0'], 'help-target completion returns the co
 
 my ( $parsed_zero, $parse_error ) = Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd@zero-skill.0?arg');
 is( $parse_error, undef, 'WebSocket parses command-0 subscription syntax' );
+my $payload_named_paths = { issue766_payload_probe => File::Spec->catdir( $home, 'named-probe' ) };
+my $payload_paths = Developer::Dashboard::PathRegistry->new(
+    home => $home,
+    workspace_roots => [$home],
+    project_roots => [],
+    named_paths => $payload_named_paths,
+);
+my $payload_dispatch = Developer::Dashboard::SkillDispatcher->new( paths => $payload_paths );
+my $captured_spawn_argv;
+my $captured_hook_producer;
+{
+    local *Developer::Dashboard::WebSocket::spawn = sub {
+        $captured_spawn_argv = $_[0];
+        return 2147483647;
+    };
+    ( $captured_hook_producer ) = Developer::Dashboard::WebSocket::_new_command_producer(
+        { paths => $payload_paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+        $parsed_zero,
+        $payload_dispatch,
+    );
+}
+Developer::Dashboard::WebSocket::_close_producer_files($captured_hook_producer)
+  if $captured_hook_producer;
+my ($runner_arg_index) = grep { $captured_spawn_argv->[$_] eq '-e' }
+  0 .. $#{ $captured_spawn_argv || [] };
+ok( defined $runner_arg_index, 'hook worker launch captures an explicit Perl runner payload' );
+my $captured_runner_source = defined $runner_arg_index
+  ? $captured_spawn_argv->[ $runner_arg_index + 1 ] : '';
+unlike( $captured_runner_source, qr/\buse Developer::Dashboard::WebSocket\b/,
+    'hook worker runner does not compile the full WebSocket server module' );
+my $captured_hook_request = defined $runner_arg_index
+  ? decode_json( $captured_spawn_argv->[ $runner_arg_index + 2 ] ) : {};
+is_deeply( $captured_hook_request->{paths}{workspace_roots}, [$home],
+    'hook worker payload preserves non-empty workspace roots as an array' );
+is_deeply( $captured_hook_request->{paths}{project_roots}, [],
+    'hook worker payload preserves empty project roots as an array' );
+is_deeply( $captured_hook_request->{paths}{named_paths}, $payload_named_paths,
+    'hook worker payload keeps named paths aligned after empty path arrays' );
 my ( $producer, $producer_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
     { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
     $parsed_zero,
@@ -353,7 +410,7 @@ ok( $producer, 'WebSocket command road starts command 0' ) or diag $producer_err
 if ($producer) {
     my $producer_state = { producers => {}, dying => [] };
     my $websocket_output = '';
-    for ( 1 .. 40 ) {
+    for ( 1 .. 100 ) {
         Developer::Dashboard::WebSocket::_tick_command(
             { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), idle_seconds => 1 },
             $producer_state, $producer );
@@ -386,7 +443,7 @@ ok( $ordinary_ws_producer, 'WebSocket starts ordinary command control' ) or diag
 if ($ordinary_ws_producer) {
     my $ordinary_producer_state = { producers => {}, dying => [] };
     my $ordinary_ws_output = '';
-    for ( 1 .. 40 ) {
+    for ( 1 .. 100 ) {
         Developer::Dashboard::WebSocket::_tick_command(
             { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), idle_seconds => 1 },
             $ordinary_producer_state, $ordinary_ws_producer );
@@ -412,13 +469,16 @@ else {
 
 my ( $slow_hook_producer, $slow_hook_error );
 my $slow_hook_started = Time::HiRes::time();
-my $slow_dispatch = bless { %{$dispatch} }, 'Issue766::SlowDispatcher';
+my $slow_hook_script = write_runnable(
+    File::Spec->catfile( $skill, 'cli', '0.d', '01-slow.pl' ),
+    q{select undef, undef, undef, 1.5; print "slow-hook-finished\n";},
+);
 {
     local *Developer::Dashboard::WebSocket::_command_env_overlay = sub { return {} };
     ( $slow_hook_producer, $slow_hook_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
         { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
         $parsed_zero,
-        $slow_dispatch,
+        $dispatch,
     );
 }
 my $slow_hook_elapsed = Time::HiRes::time() - $slow_hook_started;
@@ -426,8 +486,8 @@ ok( $slow_hook_elapsed < 0.75, 'WebSocket command producer does not block the se
   or diag sprintf 'hook call took %.3f seconds; producer error: %s', $slow_hook_elapsed, $slow_hook_error // '';
 ok( $slow_hook_producer && $slow_hook_producer->{hook_pending},
     'WebSocket keeps a command subscription pending while hooks run' );
-ok( $slow_hook_producer && !defined $slow_hook_producer->{pid},
-    'WebSocket does not spawn the command before hook completion' );
+ok( $slow_hook_producer && $slow_hook_producer->{hook_pending} && $slow_hook_producer->{pid},
+    'WebSocket supervises the hook worker without starting the command before hook completion' );
 if ($slow_hook_producer) {
     my $slow_hook_state = { producers => {}, dying => [] };
     for ( 1 .. 100 ) {
@@ -441,18 +501,28 @@ if ($slow_hook_producer) {
     Developer::Dashboard::WebSocket::_terminate_command($slow_hook_producer);
     unlink $slow_hook_producer->{file} if $slow_hook_producer->{file} && -e $slow_hook_producer->{file};
 }
+unlink $slow_hook_script if -e $slow_hook_script;
 
 my $hook_failure_state = { producers => {}, dying => [], clients => {} };
 my $hook_failure_client = {
     fd => 901, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
 };
 $hook_failure_state->{clients}{ $hook_failure_client->{fd} } = $hook_failure_client;
-my $failing_dispatch = bless { %{$dispatch} }, 'Issue766::FailingDispatcher';
-my ( $hook_failure_producer, $hook_failure_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
-    { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
-    $parsed_zero,
-    $failing_dispatch,
-);
+my $hook_failure_file = File::Spec->catfile( $state, 'hook-worker-malformed.json' );
+open my $hook_failure_result_fh, '>', $hook_failure_file
+  or die "Unable to prepare malformed hook result: $!";
+print {$hook_failure_result_fh} '{not-json';
+close $hook_failure_result_fh or die "Unable to close malformed hook result: $!";
+my $hook_failure_producer = {
+    kind => 'cmd', command => 'zero-skill.0', identity => $parsed_zero->{identity},
+    hook_pending => 1, hook_result_file => $hook_failure_file, file => File::Spec->catfile( $state, 'hook-failure.wslog' ),
+    subscribers => { $hook_failure_client->{fd} => $hook_failure_client },
+    pending_attempts => { $hook_failure_client->{fd} => 'ws:cmd@zero-skill.0' },
+    offset => 0, partial => '', in_queue => '',
+};
+open my $hook_failure_log_fh, '>', $hook_failure_producer->{file}
+  or die "Unable to prepare hook failure log: $!";
+close $hook_failure_log_fh or die "Unable to close hook failure log: $!";
 my $hook_failure_identity = $hook_failure_producer->{identity};
 $hook_failure_state->{producers}{$hook_failure_identity} = $hook_failure_producer;
 $hook_failure_state->{clients}{ $hook_failure_client->{fd} } = $hook_failure_client;
@@ -464,6 +534,7 @@ ok( $hook_failure_producer && $hook_failure_producer->{hook_pending},
     'WebSocket retains the failed hook chain as a pending producer until its result is polled' );
 if ($hook_failure_producer) {
     for ( 1 .. 40 ) {
+        local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
         Developer::Dashboard::WebSocket::_tick_command(
             { idle_seconds => 1 }, $hook_failure_state, $hook_failure_producer );
         last if !$hook_failure_producer->{hook_pending};
@@ -539,6 +610,143 @@ ok( !keys %{ $pending_identity_state->{producers} },
     'the cancelled pending producer is removed after its hook result is drained' );
 ok( !defined $pending_identity_producer->{pid},
     'a cancelled pending hook result never starts its command' );
+
+my $cancel_hook_pid_file = File::Spec->catfile( $state, 'cancel-hook-child.pid' );
+my $cancel_hook_body = q{open my $fh, '>', "__ISSUE766_PID_FILE__" or die "pid marker: $!";
+print {$fh} $$;
+close $fh or die "pid marker close: $!";
+sleep 30;};
+$cancel_hook_body =~ s/__ISSUE766_PID_FILE__/$cancel_hook_pid_file/g;
+my $cancel_hook_script = write_runnable(
+    File::Spec->catfile( $skill, 'cli', '0.d', '99-hang.pl' ),
+    $cancel_hook_body,
+);
+my ( $cancel_hook_parsed, $cancel_hook_parse_error ) =
+  Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd@zero-skill.0');
+my $cancel_hook_state = { producers => {}, dying => [], clients => {} };
+my $cancel_hook_client = {
+    fd => 909, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+$cancel_hook_state->{clients}{ $cancel_hook_client->{fd} } = $cancel_hook_client;
+{
+    local *Developer::Dashboard::WebSocket::_no_editor_now = sub { return 0 };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+    Developer::Dashboard::WebSocket::_route_subscription(
+        {
+            paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1,
+            command_environment => { %ENV, ISSUE766_HOOK_PID_FILE => $cancel_hook_pid_file },
+        },
+        $cancel_hook_state, $cancel_hook_client, 'ws:cmd@zero-skill.0', undef, undef, $dispatch,
+    );
+}
+my $cancel_hook_identity = $cancel_hook_parsed->{identity};
+my $cancel_hook_producer = $cancel_hook_state->{producers}{$cancel_hook_identity};
+for ( 1 .. 200 ) {
+    last if -s $cancel_hook_pid_file;
+    sleep 0.025;
+}
+my $cancel_hook_child_pid;
+if ( open my $cancel_pid_fh, '<', $cancel_hook_pid_file ) {
+    $cancel_hook_child_pid = <$cancel_pid_fh>;
+    close $cancel_pid_fh or die "Unable to close cancel hook pid marker: $!";
+    chomp $cancel_hook_child_pid if defined $cancel_hook_child_pid;
+}
+ok( $cancel_hook_child_pid && $cancel_hook_child_pid =~ /\A\d+\z/,
+    'a pending hook starts a child that can be supervised' );
+ok( $cancel_hook_child_pid && kill( 0, $cancel_hook_child_pid ),
+    'the cancellation fixture child is still alive before idle expiry' );
+if ($cancel_hook_producer) {
+    $cancel_hook_producer->{last_empty_at} = 0;
+    delete $cancel_hook_producer->{subscribers}{ $cancel_hook_client->{fd} };
+    delete $cancel_hook_client->{subs}{$cancel_hook_identity};
+    Developer::Dashboard::WebSocket::_reap_idle( { idle_seconds => 0 }, $cancel_hook_state );
+}
+my $cancel_retry_client = {
+    fd => 910, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+$cancel_hook_state->{clients}{ $cancel_retry_client->{fd} } = $cancel_retry_client;
+{
+    local *Developer::Dashboard::WebSocket::_no_editor_now = sub { return 0 };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+    Developer::Dashboard::WebSocket::_route_subscription(
+        {
+            paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1,
+            command_environment => { %ENV, ISSUE766_HOOK_PID_FILE => $cancel_hook_pid_file },
+        },
+        $cancel_hook_state, $cancel_retry_client, 'ws:cmd@zero-skill.0', undef, undef, $dispatch,
+    );
+}
+like( $cancel_retry_client->{out}, qr/(?:stopping|cancelled|terminating)/i,
+    'same-identity retry is refused while the idle hook child is being stopped' );
+if ($cancel_hook_producer) {
+    for ( 1 .. 80 ) {
+        Developer::Dashboard::WebSocket::_tick_command(
+            { idle_seconds => 1 }, $cancel_hook_state, $cancel_hook_producer );
+        Developer::Dashboard::WebSocket::_reap_idle( { idle_seconds => 0 }, $cancel_hook_state );
+        last if !$cancel_hook_state->{producers}{$cancel_hook_identity};
+        sleep 0.025;
+    }
+}
+if ( $cancel_hook_child_pid && kill( 0, $cancel_hook_child_pid ) ) {
+    my ( $child_state, $child_ppid, $child_pgrp ) = ( 'unknown', 'unknown', 'unknown' );
+    if ( open my $proc_stat_fh, '<', "/proc/$cancel_hook_child_pid/stat" ) {
+        my $proc_stat = <$proc_stat_fh> // '';
+        close $proc_stat_fh or die "Unable to close hook child proc stat: $!";
+        ( $child_state, $child_ppid, $child_pgrp ) =
+          $proc_stat =~ /\A\d+ \(.*\) (\S) (\d+) (\d+)/;
+    }
+    my $wchan = 'unavailable';
+    if ( open my $proc_wchan_fh, '<', "/proc/$cancel_hook_child_pid/wchan" ) {
+        $wchan = <$proc_wchan_fh> // 'unknown';
+        close $proc_wchan_fh or die "Unable to close hook child wchan: $!";
+        chomp $wchan;
+    }
+    my $targets = join ',', sort keys %{ $cancel_hook_producer->{termination_targets} || {} };
+    diag "hook child pid=$cancel_hook_child_pid state=$child_state ppid=$child_ppid pgrp=$child_pgrp wchan=$wchan worker_pid="
+      . ( $cancel_hook_producer->{pid} // 'released' )
+      . ' root_token=' . ( $cancel_hook_producer->{root_token} // 'none' )
+      . " termination_targets=$targets";
+}
+ok( !$cancel_hook_child_pid || !kill( 0, $cancel_hook_child_pid ),
+    'idle expiry stops the hook child process before the identity is released' );
+ok( !$cancel_hook_state->{producers}{$cancel_hook_identity},
+    'the idle hook producer is reaped before its identity can be reused' );
+if ( $cancel_hook_child_pid && kill( 0, $cancel_hook_child_pid ) ) {
+    kill 'TERM', $cancel_hook_child_pid;
+}
+unlink $cancel_hook_pid_file if -e $cancel_hook_pid_file;
+unlink $cancel_hook_script if -e $cancel_hook_script;
+
+my $retry_after_reap_client = {
+    fd => 911, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+$cancel_hook_state->{clients}{ $retry_after_reap_client->{fd} } = $retry_after_reap_client;
+{
+    local *Developer::Dashboard::WebSocket::_no_editor_now = sub { return 0 };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+    Developer::Dashboard::WebSocket::_route_subscription(
+        { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1 },
+        $cancel_hook_state, $retry_after_reap_client, 'ws:cmd@zero-skill.0', undef, undef, $dispatch,
+    );
+}
+my $retry_after_reap_producer = $cancel_hook_state->{producers}{$cancel_hook_identity};
+ok( $retry_after_reap_producer && $retry_after_reap_producer != $cancel_hook_producer,
+    'the same command identity can start a fresh producer after the hook child is reaped' );
+if ($retry_after_reap_producer) {
+    for ( 1 .. 80 ) {
+        local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+        Developer::Dashboard::WebSocket::_tick_command(
+            { idle_seconds => 1 }, $cancel_hook_state, $retry_after_reap_producer );
+        last if !$retry_after_reap_producer->{hook_pending};
+        sleep 0.025;
+    }
+    Developer::Dashboard::WebSocket::_terminate_command($retry_after_reap_producer)
+      if $retry_after_reap_producer->{pid};
+    Developer::Dashboard::WebSocket::_close_producer_files($retry_after_reap_producer);
+}
 
 my ( $parsed_input_echo, $input_parse_error ) =
   Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd@zero-skill.input-echo');
@@ -624,7 +832,10 @@ if ($threadless_producer) {
 }
 
 my ( $environment_producer, $environment_error );
-my $environment_dispatch = bless { %{$dispatch} }, 'Issue766::EnvironmentDispatcher';
+my $environment_hook_script = write_runnable(
+    File::Spec->catfile( $skill, 'cli', '0.d', '02-env.pl' ),
+    q{print "hook-env:" . ($ENV{ISSUE766_HOOK_INPUT} // '<missing>') . "\n";},
+);
 {
     local *Developer::Dashboard::WebSocket::_command_env_overlay = sub { return { ISSUE766_HOOK_INPUT => 'from-service' } };
     ( $environment_producer, $environment_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
@@ -633,13 +844,13 @@ my $environment_dispatch = bless { %{$dispatch} }, 'Issue766::EnvironmentDispatc
             command_environment => { ISSUE766_HOOK_INPUT => 'from-service' },
         },
         $parsed_zero,
-        $environment_dispatch,
+        $dispatch,
     );
 }
 {
     local *Developer::Dashboard::WebSocket::_command_env_overlay = sub { return { ISSUE766_HOOK_INPUT => 'from-service' } };
     if ($environment_producer) {
-        for ( 1 .. 80 ) {
+        for ( 1 .. 200 ) {
             Developer::Dashboard::WebSocket::_tick_command(
                 { idle_seconds => 1 }, { producers => {}, dying => [] }, $environment_producer );
             last if !$environment_producer->{hook_pending};
@@ -653,12 +864,23 @@ if ( $environment_producer && open my $environment_fh, '<', $environment_produce
     $environment_output = <$environment_fh> // '';
     close $environment_fh or die "Unable to close environment hook log: $!";
 }
+if ( $environment_output !~ /hook-env:from-service/ ) {
+    my $worker_state = $environment_producer
+      && ref $environment_producer->{hook_worker_status} eq 'HASH'
+      ? encode_json( $environment_producer->{hook_worker_status} ) : '<not collected>';
+    my $result_size = $environment_producer && -e $environment_producer->{hook_result_file}
+      ? -s $environment_producer->{hook_result_file} : '<missing>';
+    diag( 'environment hook diagnostic: pending=' . ( $environment_producer && $environment_producer->{hook_pending} ? 1 : 0 )
+        . ' worker_status=' . $worker_state . ' result_size=' . $result_size
+        . ' output=' . substr( $environment_output, -2000 ) );
+}
 like( $environment_output, qr/hook-env:from-service/,
     'WebSocket hooks inherit the original command environment snapshot' );
 if ($environment_producer) {
     Developer::Dashboard::WebSocket::_terminate_command($environment_producer);
     unlink $environment_producer->{file} if $environment_producer->{file} && -e $environment_producer->{file};
 }
+unlink $environment_hook_script if -e $environment_hook_script;
 
 my ( $idle_producer, $idle_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
     { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
@@ -703,7 +925,6 @@ $replacement_state->{clients}{906} = $replacement_new_client;
 $replacement_state->{producers}{$replacement_old_identity} = $replacement_old;
 my ( $replacement_new_parsed, $replacement_parse_error ) =
   Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd:named:zero-skill.0?new');
-my $replacement_dispatch = bless { %{$dispatch} }, 'Issue766::FailingDispatcher';
 {
     local *Developer::Dashboard::WebSocket::_no_editor_now = sub { return 0 };
     local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
@@ -712,7 +933,7 @@ my $replacement_dispatch = bless { %{$dispatch} }, 'Issue766::FailingDispatcher'
     Developer::Dashboard::WebSocket::_route_subscription(
         { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1 },
         $replacement_state, $replacement_new_client, 'ws:cmd:named:zero-skill.0?new', undef, undef,
-        $replacement_dispatch,
+        $dispatch,
     );
 }
 ok( !$replacement_old->{terminating_at}
@@ -721,7 +942,8 @@ ok( !$replacement_old->{terminating_at}
 my $replacement_new_identity = $replacement_new_parsed->{identity};
 my $replacement_new_producer = $replacement_state->{producers}{$replacement_new_identity};
 if ($replacement_new_producer) {
-    for ( 1 .. 40 ) {
+    for ( 1 .. 200 ) {
+        local *Developer::Dashboard::WebSocket::_command_env_overlay = sub { return undef };
         local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
         Developer::Dashboard::WebSocket::_tick_command(
             { idle_seconds => 1 }, $replacement_state, $replacement_new_producer );
@@ -931,6 +1153,14 @@ my ( $dotted_stdout, $dotted_stderr, $dotted_exit ) = capture {
 is( $dotted_exit >> 8, 0, 'd2 skill.0 exits successfully for a skill command named 0' );
 like( $dotted_stdout, qr/^skill-hook-zero$/m, 'dotted command road runs the anchored command-0 hook marker' );
 like( $dotted_stdout, qr/^skill-zero:arg$/m, 'dotted command road runs the anchored command-0 command marker' );
+my ( $composed_cli_stdout, $composed_cli_stderr, $composed_cli_exit ) = capture {
+    system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, '0.0', 'composed-cli-arg' );
+};
+is( $composed_cli_exit >> 8, 0, 'd2 0.0 exits successfully for skill 0 with command 0' );
+like( $composed_cli_stdout, qr/^numeric-skill-hook-zero$/m, 'd2 0.0 runs the hook under skill 0' );
+like( $composed_cli_stdout, qr/^numeric-skill-command-zero:composed-cli-arg$/m,
+    'd2 0.0 runs command 0 under skill 0 with its argument' );
+is( $composed_cli_stderr, '', 'd2 0.0 keeps stderr empty for the composed identity' );
 
 my ( $skills_stdout, $skills_stderr, $skills_exit ) = capture {
     system( $^X, '-I', File::Spec->catdir( $repo_root, 'lib' ), $bin, 'skills', '_exec', 'zero-skill', '0', 'arg' );

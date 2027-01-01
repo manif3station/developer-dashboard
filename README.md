@@ -844,6 +844,16 @@ WebSocket command road. `d2 which 0` and `d2 which example-skill.0` report the
 resolved file and hook paths. Empty or missing command names remain invalid,
 and custom command lookup rejects path traversal outside its CLI root.
 
+WebSocket command hooks run in an owned worker process, so a slow hook chain
+does not block the serving loop. The service polls completion without waiting,
+starts the command only after hooks finish, and retains the service environment
+snapshot for the hook and command. A pending subscription keeps its command
+identity while hooks run. When its last subscriber leaves and the idle period
+expires, the worker and its subprocesses are stopped and reaped before that
+identity can be reused. Failed hook results refuse the subscription
+explicitly, and a replacement does not take subscribers from the existing
+command until the new command has started successfully.
+
 If you add `--edit`, `d2 which` skips the
 inspection output and re-enters `d2 open-file` with the resolved
 command file path so the normal editor-selection behaviour is reused.

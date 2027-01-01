@@ -3,10 +3,13 @@ Unreleased
   - WebSocket command hooks now run asynchronously so a slow hook chain does
     not block subscriptions for other clients. Pending producers share one
     command identity, refuse attached subscriptions clearly when hooks fail,
-    and are discarded after all subscribers leave. Hook output retains layer
-    execution order, including multiple same-named hooks across three layers.
-    Command-zero coverage also verifies inherited runtime isolation and
-    traversal refusal.
+    and are discarded after all subscribers leave and owned hook processes are
+    stopped and reaped. Completion is polled without blocking the serving
+    loop, service environment is retained for hook execution, and replacement
+    subscribers transfer only after the new command starts. Hook output
+    retains layer execution order, including multiple same-named hooks across
+    three layers. Command-zero coverage also verifies inherited runtime
+    isolation and traversal refusal.
 
   - A failed Windows owner-only ACL update now permits runtime startup to
     continue only after a fresh ACL read verifies the path is already
