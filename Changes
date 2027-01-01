@@ -15,9 +15,16 @@ Unreleased
     three layers. Queue replay requires a registered, non-draining client,
     shares one producer across duplicate declarations and acknowledges every
     declaration token. Replay reuses a live matching producer and displaces a
-    terminating one before starting a replacement. Worker JSON preserves UTF-8
-    filesystem paths through hook lookup. Command-zero coverage also verifies
-    inherited runtime isolation and traversal refusal.
+    terminating one before starting a replacement. Unsubscribing a queued
+    replacement also removes the client's held standing subscription and starts
+    its idle clock when empty. Only adjacent live same-identity declarations
+    coalesce, and producer cleanup removes a slot only when it still holds that
+    record. Worker JSON preserves valid UTF-8 paths as text and uses a validated
+    hexadecimal envelope for non-UTF-8 filesystem bytes. The 8 MiB-limited
+    request uses a private temp file with mode 0600 on POSIX, bounded worker
+    reads, and worker and producer cleanup. Invalid WebSocket text remains
+    rejected. Command-zero coverage verifies both path encodings, request-file
+    transport, inherited runtime isolation and traversal refusal.
 
   - A failed Windows owner-only ACL update now permits runtime startup to
     continue only after a fresh ACL read verifies the path is already

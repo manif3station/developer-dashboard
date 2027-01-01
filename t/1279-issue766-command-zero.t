@@ -393,8 +393,6 @@ my $captured_hook_error;
         $payload_dispatch,
     );
 }
-Developer::Dashboard::WebSocket::_close_producer_files($captured_hook_producer)
-  if $captured_hook_producer;
 my ($runner_arg_index) = ref $captured_spawn_argv eq 'ARRAY'
   ? grep { $captured_spawn_argv->[$_] eq '-e' } 0 .. $#$captured_spawn_argv
   : ();
@@ -404,12 +402,28 @@ my $captured_runner_source = defined $runner_arg_index
   ? $captured_spawn_argv->[ $runner_arg_index + 1 ] : '';
 unlike( $captured_runner_source, qr/\buse Developer::Dashboard::WebSocket\b/,
     'hook worker runner does not compile the full WebSocket server module' );
+my $captured_request_path = defined $runner_arg_index
+  ? $captured_spawn_argv->[ $runner_arg_index + 2 ] : '';
+ok( $captured_request_path && -f $captured_request_path,
+    'hook worker receives its JSON request through a private file' );
+SKIP: {
+    skip 'POSIX mode bits are not a Windows ACL assertion', 1 if $^O eq 'MSWin32';
+    is( ( stat($captured_request_path) )[2] & 0777, 0600,
+        'hook request file permissions are owner-only' );
+}
 unlike( join( "\0", @{$captured_spawn_argv} ), qr/do-not-expose-in-argv/,
     'hook worker argv does not expose the service environment snapshot' );
+unlike( join( "\0", @{$captured_spawn_argv} ), qr/\{"paths"/,
+    'hook worker argv does not carry the serialized request payload' );
 is( $captured_spawn_options->{env}{ISSUE766_ARGV_SECRET}, 'do-not-expose-in-argv',
     'hook worker receives the service environment through spawn env' );
-my $captured_hook_request = defined $runner_arg_index
-  ? decode_json( $captured_spawn_argv->[ $runner_arg_index + 2 ] ) : {};
+my $captured_request_text = '';
+if ( $captured_request_path && open my $captured_request_fh, '<:raw', $captured_request_path ) {
+    local $/;
+    $captured_request_text = <$captured_request_fh> // '';
+    close $captured_request_fh or die "Unable to close captured hook request: $!";
+}
+my $captured_hook_request = length($captured_request_text) ? decode_json($captured_request_text) : {};
 is_deeply( $captured_hook_request->{paths}{workspace_roots}, [$home],
     'hook worker payload preserves non-empty workspace roots as an array' );
 is_deeply( $captured_hook_request->{paths}{project_roots}, [],
@@ -417,6 +431,35 @@ is_deeply( $captured_hook_request->{paths}{project_roots}, [],
 is_deeply( $captured_hook_request->{paths}{named_paths},
     { issue766_payload_probe => decode_utf8($unicode_named_path) },
     'hook worker payload keeps UTF-8 named paths aligned after empty path arrays' );
+Developer::Dashboard::WebSocket::_close_producer_files($captured_hook_producer)
+  if $captured_hook_producer;
+ok( !$captured_request_path || !-e $captured_request_path,
+    'hook request file is removed during producer cleanup' );
+my $large_request_args = join ' ', ('x') x 40_000;
+my ( $large_request_parsed, $large_request_parse_error ) =
+  Developer::Dashboard::WebSocket::_parse_subscription("ws:cmd\@zero-skill.0?$large_request_args");
+my ( $large_request_producer, $large_request_error, $large_request_argv );
+{
+    local *Developer::Dashboard::WebSocket::spawn = sub {
+        $large_request_argv = $_[0];
+        return 2147483647;
+    };
+    ( $large_request_producer, $large_request_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
+        { paths => $payload_paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+        $large_request_parsed,
+        $payload_dispatch,
+    ) if $large_request_parsed;
+}
+ok( $large_request_producer, 'large command arguments start with file-backed worker request' )
+  or diag $large_request_parse_error || $large_request_error;
+my $large_request_file = $large_request_producer ? $large_request_producer->{hook_request_file} : undef;
+cmp_ok( -s $large_request_file, '>', 131_072,
+    'large JSON worker payload exceeds the single-argument size while staying in its file' )
+  if $large_request_file;
+ok( $large_request_file && !scalar( grep { length($_) > 131_072 } @{$large_request_argv} ),
+    'large JSON payload is not passed as a process argument' );
+Developer::Dashboard::WebSocket::_close_producer_files($large_request_producer)
+  if $large_request_producer;
 my ( $unicode_producer, $unicode_producer_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
     { paths => $payload_paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
     $parsed_zero,
@@ -511,6 +554,61 @@ if ($unicode_skill_producer) {
 }
 unlink $unicode_zero_command if -e $unicode_zero_command;
 unlink $unicode_zero_hook if -e $unicode_zero_hook;
+
+# Filesystem names are byte strings on the supported Unix runtimes. This
+# fixture proves that an invalid UTF-8 byte is transported without loss.
+my $byte_home = File::Spec->catdir( $state, "home-\xFF" );
+make_path($byte_home);
+my $byte_paths = Developer::Dashboard::PathRegistry->new( home => $byte_home );
+my $byte_dispatch = Developer::Dashboard::SkillDispatcher->new( paths => $byte_paths );
+my $byte_skill_root = $byte_paths->skill_root('zero-skill');
+my $byte_zero_command = write_runnable(
+    File::Spec->catfile( $byte_skill_root, 'cli', '0' ),
+    q{print "byte-path-command-zero\n";},
+);
+my $byte_zero_hook = write_runnable(
+    File::Spec->catfile( $byte_skill_root, 'cli', '0.d', '00-byte-marker.pl' ),
+    q{print "byte-path-hook-zero\n";},
+);
+my ( $byte_path_producer, $byte_path_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
+    { paths => $byte_paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
+    $parsed_zero,
+    $byte_dispatch,
+);
+ok( $byte_path_producer, 'hook worker starts with a filesystem path containing a non-UTF-8 byte' )
+  or diag $byte_path_error;
+if ($byte_path_producer) {
+    for ( 1 .. 200 ) {
+        local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+        Developer::Dashboard::WebSocket::_tick_command(
+            { idle_seconds => 1 }, { producers => {}, dying => [] }, $byte_path_producer );
+        my $byte_output = '';
+        if ( $byte_path_producer->{file} && open my $byte_poll_fh, '<', $byte_path_producer->{file} ) {
+            local $/;
+            $byte_output = <$byte_poll_fh> // '';
+            close $byte_poll_fh or die "Unable to close byte-path poll: $!";
+        }
+        last if !$byte_path_producer->{hook_pending}
+          && $byte_output =~ /byte-path-command-zero/;
+        sleep 0.025;
+    }
+    my $byte_output = '';
+    if ( $byte_path_producer->{file} && open my $byte_output_fh, '<', $byte_path_producer->{file} ) {
+        local $/;
+        $byte_output = <$byte_output_fh> // '';
+        close $byte_output_fh or die "Unable to close byte-path output: $!";
+    }
+    like( $byte_output, qr/byte-path-hook-zero.*byte-path-command-zero/s,
+        'non-UTF-8 filesystem path bytes survive worker JSON and hook lookup' );
+    ok( !$byte_path_producer->{hook_request_file}
+          || !-e $byte_path_producer->{hook_request_file},
+        'completed hook worker request file is removed before command output is polled' );
+    Developer::Dashboard::WebSocket::_terminate_command($byte_path_producer)
+      if $byte_path_producer->{pid};
+    Developer::Dashboard::WebSocket::_close_producer_files($byte_path_producer);
+}
+unlink $byte_zero_command if -e $byte_zero_command;
+unlink $byte_zero_hook if -e $byte_zero_hook;
 
 my ( $producer, $producer_error ) = Developer::Dashboard::WebSocket::_new_command_producer(
     { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ) },
@@ -1113,6 +1211,44 @@ is( scalar @{ $withdraw_pending->{replacement_queue} }, 0,
 is( $withdraw_client->{out}, '',
     'withdrawing a queued replacement is silent and does not emit a refusal' );
 
+my $withdraw_held_client = {
+    fd => 928, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $withdraw_held_producer = {
+    kind => 'cmd', form => 'colon', name => $queued_parsed_a->{name},
+    command => $queued_parsed_a->{command}, identity => $queued_parsed_a->{identity},
+    args => $queued_parsed_a->{args}, subscribers => { 928 => $withdraw_held_client },
+};
+my $withdraw_held_pending = {
+    kind => 'cmd', hook_pending => 1, replacement_for => $withdraw_held_producer,
+    replacement_queue => [
+        { parsed => $queued_parsed_b, raw => 'ws:cmd:zero-skill:0?queued-b',
+          client => $withdraw_held_client },
+    ],
+};
+my $withdraw_held_state = {
+    producers => {
+        $withdraw_held_producer->{identity} => $withdraw_held_producer,
+        pending => $withdraw_held_pending,
+    },
+    dying => [], clients => { $withdraw_held_client->{fd} => $withdraw_held_client },
+};
+$withdraw_held_client->{subs}{ $withdraw_held_producer->{identity} } = 1;
+{
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+    Developer::Dashboard::WebSocket::_route_subscription(
+        { windows => ( $^O eq 'MSWin32' ? 1 : 0 ) }, $withdraw_held_state, $withdraw_held_client,
+        'unsubscribe ws:cmd:zero-skill:0?queued-b', undef, undef, $dispatch,
+    );
+}
+is( scalar @{ $withdraw_held_pending->{replacement_queue} }, 0,
+    'unsubscribe removes the queued replacement while a prior run is held' );
+ok( !$withdraw_held_client->{subs}{ $withdraw_held_producer->{identity} },
+    'unsubscribe also releases the held standing command for that identity' );
+ok( !$withdraw_held_producer->{subscribers}{ $withdraw_held_client->{fd} }
+      && defined $withdraw_held_producer->{last_empty_at},
+    'held command loses the client and starts its idle clock after queued withdrawal' );
+
 my $attach_pending = {
     kind => 'cmd', form => 'colon', name => $queued_parsed_a->{name},
     command => $queued_parsed_a->{command}, identity => $queued_parsed_a->{identity},
@@ -1508,6 +1644,66 @@ ok( $successful_replacement_old->{terminating_at}
 delete $successful_replacement_state->{producers}{ $replacement_competing_parsed->{identity} };
 Developer::Dashboard::WebSocket::_close_producer_files($successful_replacement_new_producer);
 unlink $successful_replacement_log_path if -e $successful_replacement_log_path;
+
+my $ordered_queue_state = { producers => {}, dying => [], clients => {} };
+my $ordered_queue_old = {
+    kind => 'cmd', form => 'colon', name => 'named', command => 'zero-skill.0', args => 'old',
+    identity => $replacement_old_identity, subscribers => {},
+};
+$ordered_queue_state->{producers}{$replacement_old_identity} = $ordered_queue_old;
+my @ordered_queue_entries;
+my @ordered_queue_clients;
+for my $entry ( [ red => 'red' ], [ blue => 'blue' ], [ red => 'red' ] ) {
+    my ( $label, $argument ) = @{$entry};
+    my ( $parsed, $error ) = Developer::Dashboard::WebSocket::_parse_subscription(
+        "ws:cmd:named:zero-skill.0?$argument" );
+    die "Unable to parse ordered queue fixture: $error" if !$parsed;
+    my $client = {
+        fd => 930 + @ordered_queue_clients, peer_is_loopback => 1,
+        subs => {}, ended_subs => {}, out => '', phase => 'ready',
+    };
+    push @ordered_queue_clients, $client;
+    $ordered_queue_state->{clients}{ $client->{fd} } = $client;
+    push @ordered_queue_entries, {
+        parsed => $parsed, raw => "ws:cmd:named:zero-skill.0?$argument", client => $client,
+    };
+}
+my $ordered_queue_completed = { replacement_queue => \@ordered_queue_entries };
+my $ordered_queue_started;
+{
+    local *Developer::Dashboard::WebSocket::_new_command_producer = sub {
+        my ( $cfg, $parsed ) = @_;
+        my $created = {
+            kind => 'cmd', form => 'colon', name => $parsed->{name}, command => $parsed->{command},
+            args => $parsed->{args}, identity => $parsed->{identity}, hook_pending => 1,
+            subscribers => {}, pending_attempts => {},
+        };
+        $ordered_queue_started = $created;
+        return ( $created, undef );
+    };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    Developer::Dashboard::WebSocket::_start_queued_id_replacement(
+        { windows => ( $^O eq 'MSWin32' ? 1 : 0 ) }, $ordered_queue_state,
+        $ordered_queue_completed, $ordered_queue_old, $dispatch,
+    );
+}
+is( $ordered_queue_started->{args}, 'red',
+    'queued C,D,C starts the first C replacement first' );
+is_deeply(
+    [ map { $_->{parsed}{args} } @{ $ordered_queue_started->{replacement_queue} || [] } ],
+    [ 'blue', 'red' ],
+    'queued C,D,C keeps the later C behind intervening D in arrival order',
+);
+
+my $forget_identity = 'issue766-forget-identity';
+my $forget_old = { identity => $forget_identity };
+my $forget_replacement = { identity => $forget_identity };
+my $forget_state = { producers => { $forget_identity => $forget_replacement }, dying => [$forget_old] };
+Developer::Dashboard::WebSocket::_forget_producer( $forget_state, $forget_old );
+is( $forget_state->{producers}{$forget_identity}, $forget_replacement,
+    '_forget_producer preserves a different record that owns the same identity slot' );
+is_deeply( $forget_state->{dying}, [],
+    '_forget_producer still removes the old record from the dying list' );
 
 my $cancelled_queue_state = { producers => {}, dying => [], clients => {} };
 my $cancelled_queue_client = {
@@ -1987,7 +2183,9 @@ The public traversal case C<d2 ../outside-command> is pinned at both command
 and per-command hook resolution. The command and its sibling hook directory
 must stay outside the public CLI root. The skill-root traversal case is tested
 separately. WebSocket coverage checks the command and its matching hook marker
-for both command C<0> and an ordinary control.
+for both command C<0> and an ordinary control. Further WebSocket regressions pin
+same-identity queue ordering, producer-slot ownership, held unsubscribe cleanup,
+lossless filesystem-path bytes, and bounded private-file worker requests.
 
 Run this ticket-specific test from the repository root with:
 
@@ -2036,6 +2234,7 @@ When command identity validation changes, keep the marker checks separate for
 dispatch, hook discovery, nested lookup, and the public switchboard. Do not
 replace them with substring checks that could pass when a different command
 or hook printed the marker. Preserve the public traversal refusal and WebSocket
-hook marker checks alongside the ordinary command controls.
+hook marker checks alongside the ordinary command controls. Keep request-file
+mode, size and cleanup checks aligned with the worker's launch and teardown.
 
 =cut

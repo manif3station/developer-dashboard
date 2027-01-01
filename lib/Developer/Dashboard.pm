@@ -960,12 +960,21 @@ A failed replacement leaves the last running command and its subscribers
 intact. If cancellation stops a producer that owns queued replacements, each
 connected queued client receives an explicit refusal before that producer is
 released. Queue replay only starts for the same client record while it remains
-registered and is not draining. Duplicate declarations for one queued identity
-share a producer while each keeps its own declaration acknowledgement. Replay
-reuses a live matching producer and moves a terminating producer out of the
-identity slot before starting its replacement. Worker requests preserve valid
-UTF-8 filesystem paths through JSON and reconstruct their original path bytes
-before hook lookup.
+registered and is not draining. Only adjacent live requests for the same
+identity coalesce, so intervening replacements retain their position. Duplicate
+adjacent declarations share a producer while each keeps its own declaration
+acknowledgement. Replay reuses a live matching producer and moves a terminating
+producer out of the identity slot before starting its replacement. Producer
+cleanup removes an identity slot only while it still points to that producer.
+Unsubscribing a queued replacement also removes this client's held standing
+command subscription and starts its idle clock when no subscribers remain.
+Worker requests preserve valid UTF-8 filesystem paths as JSON text; paths
+containing bytes that are not valid UTF-8 use a validated hexadecimal byte
+envelope, so the worker can reconstruct the exact filesystem bytes before hook
+lookup. The request is limited to 8 MiB and stored in a private temp file
+rather than passed as one process argument. It uses mode 0600 on POSIX; bounded
+worker reads and both cleanup paths remove it. Invalid WebSocket text remains
+rejected by the frame decoder.
 
 If you add C<--edit>, C<d2 which> skips the
 inspection output and re-enters C<d2 open-file> with the resolved

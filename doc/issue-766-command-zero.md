@@ -25,13 +25,24 @@ confused with an absent or empty name.
   cancellation stops a producer that owns queued replacements, each connected
   queued client receives an explicit refusal before that producer is released.
   Queue replay only starts for the same client record while it remains
-  registered and is not draining. Duplicate declarations for one queued
-  identity share a producer while each keeps its own declaration acknowledgement.
-  Replay reuses a live matching producer and moves a terminating producer out
-  of the identity slot before starting its replacement.
-- Worker requests carry filesystem paths as JSON text and reconstruct their
-  UTF-8 bytes before path lookup. Non-ASCII HOME, skill and named-path fixtures
-  verify that hook discovery and execution survive the worker boundary.
+  registered and is not draining. Only adjacent live requests for the same
+  identity coalesce, so intervening replacements retain their position.
+  Duplicate adjacent declarations share a producer while each keeps its own
+  declaration acknowledgement. Replay reuses a live matching producer and
+  moves a terminating producer out of the identity slot before starting its
+  replacement. Cleanup removes an identity slot only if it still holds that
+  exact producer record.
+- Worker requests carry valid UTF-8 filesystem paths as JSON text. Paths with
+  bytes that are not valid UTF-8 use a validated hexadecimal byte envelope, and
+  the worker reconstructs the exact bytes before path lookup. Non-ASCII and
+  non-UTF-8 HOME fixtures verify hook discovery and execution across the worker
+  boundary. The request is limited to 8 MiB, stored in a private temp file
+  rather than passed as one process argument, and read in bounded chunks. It
+  uses mode 0600 on POSIX. The worker and producer cleanup paths remove it.
+  Invalid WebSocket frame text remains rejected by the frame decoder.
+- Unsubscribing a queued replacement also removes that client's held standing
+  command subscription; when no subscribers remain, the standing producer's
+  idle clock starts.
 - Lookup and discovery: `d2 which 0`, `d2 which example-skill.0`, skill usage,
   suggestions and shell completion include the command.
 

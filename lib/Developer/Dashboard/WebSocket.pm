@@ -3174,7 +3174,7 @@ sub _route_subscription {
                 }
                 $pending->{replacement_queue} = \@keep;
             }
-            return if $withdrawn;
+            return if $withdrawn && !$client->{subs}{$identity};
         }
         if ( $client->{subs}{$identity} ) {
             my $producer = $state->{producers}{$identity};
@@ -4115,11 +4115,13 @@ sub _capture_root_token {
 
 # _new_command_producer($cfg, $parsed, $dispatcher)
 # Resolves the dotted command, preflights its environment, and starts an
-# owned hook worker with a JSON request containing UTF-8 path text. The worker
-# runs the hook chain before the command; command output is redirected to a
-# fresh file the producer tails. Service environment values are passed through
-# spawn's env option, never in argv. When preflight or worker setup fails, the
-# producer is not started and the subscription receives a terminal refusal.
+# owned hook worker with a bounded JSON request in a private file. Valid UTF-8
+# paths stay text; other filesystem bytes use a validated hexadecimal envelope.
+# The worker runs the hook chain before the command; command output is
+# redirected to a fresh file the producer tails. Service environment values
+# are passed through spawn's env option, never in argv. When preflight or worker
+# setup fails, the producer is not started and the subscription receives a
+# terminal refusal.
 # Input: configuration, the parsed subscription, and the dispatcher.
 # Output: (producer record, undef) or (undef, refusal string).
 sub _new_command_producer {
@@ -4202,7 +4204,9 @@ sub _new_command_producer {
             my ($value) = @_;
             return $value if !defined $value || ref $value || utf8::is_utf8($value);
             my $bytes = $value;
-            return Encode::decode( 'UTF-8', $bytes, Encode::FB_CROAK() );
+            my $text = eval { Encode::decode( 'UTF-8', $bytes, Encode::FB_CROAK() ) };
+            return $text if !$@;
+            return { __dd_path_bytes_hex => unpack( 'H*', $value ) };
         };
         my $named_paths = $paths->named_paths;
         encode_json( {
@@ -4224,6 +4228,25 @@ sub _new_command_producer {
         _close_producer_files($producer);
         return ( undef, "Subscription refused: command '$parsed->{command}' hook request could not be encoded: $payload_error" );
     }
+    return ( undef, "Subscription refused: command '$parsed->{command}' hook request exceeds the size limit" )
+      if length($payload) > 8 * 1024 * 1024;
+    my $hook_request_tmp = eval { File::Temp->new( UNLINK => 0, SUFFIX => '.hook.request.json' ) };
+    if ( !$hook_request_tmp ) {
+        _close_producer_files($producer);
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook request could not be prepared" );
+    }
+    my $hook_request_file = $hook_request_tmp->filename;
+    $producer->{hook_request_file} = $hook_request_file;
+    if ( !chmod 0600, $hook_request_file ) {
+        _close_producer_files($producer);
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook request permissions could not be set" );
+    }
+    my $request_write_ok = binmode($hook_request_tmp) && print {$hook_request_tmp} $payload;
+    my $request_close_ok = close $hook_request_tmp;
+    if ( !$request_write_ok || !$request_close_ok ) {
+        _close_producer_files($producer);
+        return ( undef, "Subscription refused: command '$parsed->{command}' hook request could not be recorded" );
+    }
     my $lib_root = dirname( dirname( dirname( $INC{'Developer/Dashboard/WebSocket.pm'} || '' ) ) );
     if ( !length $lib_root || !-d $lib_root ) {
         _close_producer_files($producer);
@@ -4236,21 +4259,54 @@ use Encode qw(encode_utf8);
 use JSON::XS qw(encode_json decode_json);
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::SkillDispatcher;
-my ( $request, $result_path ) = @ARGV;
+my ( $request_path, $result_path ) = @ARGV;
 my $response;
 my $ok = eval {
+    my $request_size = -s $request_path;
+    die "hook request is missing or exceeds the size limit\n"
+      if !defined $request_size || $request_size > 8 * 1024 * 1024;
+    open my $request_fh, '<', $request_path or die "Unable to open hook request: $!\n";
+    binmode $request_fh;
+    my $request = '';
+    while ( length($request) <= 8 * 1024 * 1024 ) {
+        my $chunk;
+        my $remaining = 8 * 1024 * 1024 + 1 - length($request);
+        my $read_size = $remaining < 65_536 ? $remaining : 65_536;
+        my $read_count = read( $request_fh, $chunk, $read_size );
+        die "Unable to read hook request: $!\n" if !defined $read_count;
+        last if !$read_count;
+        $request .= $chunk;
+    }
+    close $request_fh or die "Unable to close hook request: $!\n";
+    die "hook request is malformed or exceeds the size limit\n"
+      if length($request) > 8 * 1024 * 1024 || length($request) != $request_size;
     my $payload = decode_json($request);
     my $path_spec = $payload->{paths};
+    my $path_bytes = sub {
+        my ($value) = @_;
+        return undef if !defined $value;
+        if ( ref $value eq 'HASH' ) {
+            die "invalid encoded filesystem path payload\n"
+              if keys(%{$value}) != 1
+                || !defined $value->{__dd_path_bytes_hex}
+                || ref $value->{__dd_path_bytes_hex}
+                || $value->{__dd_path_bytes_hex} !~ /\A(?:[0-9a-f]{2})*\z/;
+            return pack( 'H*', $value->{__dd_path_bytes_hex} );
+        }
+        die "invalid filesystem path payload type\n" if ref $value;
+        return encode_utf8($value);
+    };
     for my $key (qw(home cwd)) {
-        $path_spec->{$key} = encode_utf8( $path_spec->{$key} )
-          if defined $path_spec->{$key};
+        $path_spec->{$key} = $path_bytes->( $path_spec->{$key} );
     }
     for my $key (qw(workspace_roots project_roots)) {
-        $path_spec->{$key} = [ map { encode_utf8($_) } @{ $path_spec->{$key} || [] } ];
+        die "invalid filesystem path array payload\n"
+          if ref( $path_spec->{$key} ) ne 'ARRAY';
+        $path_spec->{$key} = [ map { $path_bytes->($_) } @{ $path_spec->{$key} } ];
     }
     if ( ref $path_spec->{named_paths} eq 'HASH' ) {
         $path_spec->{named_paths} = {
-            map { $_ => encode_utf8( $path_spec->{named_paths}{$_} ) }
+            map { $_ => $path_bytes->( $path_spec->{named_paths}{$_} ) }
               keys %{ $path_spec->{named_paths} }
         };
     }
@@ -4282,7 +4338,7 @@ HOOK_RUNNER
       grep { defined $_ && !ref $_ && -d $_ } @INC;
     my $hook_pid = eval {
         spawn( [ _spawn_bytes($^X), @hook_include_args, '-I', _spawn_bytes($lib_root), '-e', $hook_runner,
-                _spawn_bytes($payload), _spawn_bytes($hook_result_file) ],
+                _spawn_bytes($hook_request_file), _spawn_bytes($hook_result_file) ],
             \%hook_spawn_options );
     };
     if ( !$hook_pid ) {
@@ -5277,6 +5333,13 @@ sub _tick_command {
 # Output: decoded result hash or a failed result hash.
 sub _read_command_hook_result {
     my ($producer) = @_;
+    if ( $producer->{hook_request_file} ) {
+        my $request_path = $producer->{hook_request_file};
+        if ( !unlink($request_path) && -e $request_path ) {
+            return { ok => 0, failure => 'hook request file could not be removed' };
+        }
+        $producer->{hook_request_file} = undef;
+    }
     my $path = $producer->{hook_result_file};
     return { ok => 0, failure => 'hook result file is missing' } if !defined $path || !-f $path;
     my $size = -s $path;
@@ -5311,11 +5374,12 @@ sub _read_command_hook_result {
 
 # _start_queued_id_replacement($cfg, $state, $completed, $replacement_for, $dispatcher)
 # Starts the next queued replacement only after the current hook worker has
-# succeeded or failed. It coalesces identical live requests, reuses a matching
-# producer, preserves each declaration acknowledgement, and skips disconnected
-# or draining clients. A terminating producer is moved out of the identity slot
-# before a replacement starts. Failed starts are refused individually and the
-# queue continues against the same last successfully running producer.
+# succeeded or failed. It coalesces adjacent identical live requests, reuses a
+# matching producer, preserves each declaration acknowledgement, and skips
+# disconnected or draining clients. Intervening replacements retain their
+# position. A terminating producer is moved out of the identity slot before a
+# replacement starts. Failed starts are refused individually and the queue
+# continues against the same last successfully running producer.
 # Input: serving configuration and state, completed pending producer, and the
 # producer that must remain standing until the queued replacement starts.
 # Output: the newly pending producer, or undef when no queued request starts.
@@ -5329,16 +5393,16 @@ sub _start_queued_id_replacement {
         my $identity = $request->{parsed}{identity};
         my @same_identity = ($request);
         my @remaining;
+        my $coalescing = 1;
         for my $queued_request (@queued) {
-            if ( $queued_request->{parsed}
-                && $queued_request->{parsed}{identity} eq $identity
-                && _queued_client_is_live( $state, $queued_request->{client} ) )
-            {
+            next if !_queued_client_is_live( $state, $queued_request->{client} );
+            if ( $coalescing && $queued_request->{parsed}
+                && $queued_request->{parsed}{identity} eq $identity ) {
                 push @same_identity, $queued_request;
+                next;
             }
-            elsif ( _queued_client_is_live( $state, $queued_request->{client} ) ) {
-                push @remaining, $queued_request;
-            }
+            $coalescing = 0;
+            push @remaining, $queued_request;
         }
         my $existing = $state->{producers}{$identity};
         if ($existing) {
@@ -6293,8 +6357,8 @@ sub _detach_all {
 }
 
 # _close_producer_files($producer)
-# Removes a command producer's output file and its input channel
-# (the write and keeper handles and the FIFO itself, item 85).
+# Removes command producer request, result and output files and its input
+# channel (the write and keeper handles and the FIFO itself, item 85).
 # Collector producers own no files (the log is the collector's).
 # Input: producer record.
 # Output: nothing.
@@ -6307,6 +6371,10 @@ sub _close_producer_files {
     if ( $producer->{hook_result_file} ) {
         unlink $producer->{hook_result_file};
         $producer->{hook_result_file} = undef;
+    }
+    if ( $producer->{hook_request_file} ) {
+        unlink $producer->{hook_request_file};
+        $producer->{hook_request_file} = undef;
     }
     if ( $producer->{in_fh} ) {
         close $producer->{in_fh};
