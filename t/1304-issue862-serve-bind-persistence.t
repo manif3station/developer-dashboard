@@ -227,25 +227,49 @@ is( $init_rc, 0, 'premise: d2 init succeeds in the staged home' )
     is( $saved->{workers}, 2, 'D2: the one-off --workers is not saved back to the global settings' );
 }
 
+# ---------------------------------------------------------------- D2b
+# The same save-back carries ssl, no_editor and no_indicators: a
+# one-off serve carrying those flags must not persist them either.
+{
+    my $saved_port  = _free_port();
+    my $oneoff_port = _free_port();
+    _seed_global_web( host => '127.0.0.1', port => $saved_port, workers => 2, ssl => 0, no_editor => 0, no_indicators => 0 );
+    is( _global_web()->{no_editor}, 0, 'D2b premise: saved no_editor seeded as 0' );
+    is( _global_web()->{no_indicators}, 0, 'D2b premise: saved no_indicators seeded as 0' );
+
+    my ( $out, $err, $rc ) = _run_cli( $home_cwd, 'serve', '--port', $oneoff_port, '--ssl', '--no-editor', '--no-indicators' );
+    is( $rc, 0, 'D2b: one-off serve with --ssl --no-editor --no-indicators exits 0' ) or diag "serve output: $out $err";
+    my $record = _wait_record( { port => $oneoff_port, ssl => 1 }, 90 );
+    ok( $record && ( $record->{port} || 0 ) == $oneoff_port && ( $record->{ssl} || 0 ) == 1,
+        'D2b premise: the one-off --ssl flag did take effect for this serve session' )
+      or diag 'last web record: ' . json_encode( $record || {} );
+    ok( _stop_and_wait_down($oneoff_port), 'D2b cleanup: d2 stop brings the one-off serve down' );
+
+    my $saved = _global_web();
+    is( $saved->{ssl}, 0, 'D2b: the one-off --ssl is not saved back to the global settings' );
+    is( $saved->{no_editor}, 0, 'D2b: the one-off --no-editor is not saved back to the global settings' );
+    is( $saved->{no_indicators}, 0, 'D2b: the one-off --no-indicators is not saved back to the global settings' );
+}
+
 # ---------------------------------------------------------------- D3
 # Project-layer web values must not be written into the global store.
 {
     my $saved_port   = _free_port();
     my $project_port = _free_port();
-    _seed_global_web( host => '127.0.0.1', port => $saved_port, workers => 2, ssl => 0 );
+    _seed_global_web( host => '127.0.0.1', port => $saved_port, workers => 2, ssl => 0, no_editor => 0, no_indicators => 0 );
 
     my $project = tempdir( CLEANUP => 1 );
     make_path( File::Spec->catdir( $project, '.git' ) );
     my $project_config = File::Spec->catfile( $project, '.developer-dashboard.json' );
     open my $pfh, '>:raw', $project_config or die "Unable to write $project_config: $!";
-    print {$pfh} json_encode( { web => { host => '0.0.0.0', port => $project_port, workers => 5 } } );
+    print {$pfh} json_encode( { web => { host => '0.0.0.0', port => $project_port, workers => 5, ssl => 1, no_editor => 1, no_indicators => 1 } } );
     close $pfh or die "Unable to close $project_config: $!";
 
     my ( $out, $err, $rc ) = _run_cli( $project, 'serve' );
     is( $rc, 0, 'D3: plain serve inside the project exits 0' ) or diag "serve output: $out $err";
-    my $record = _wait_record( { port => $project_port }, 90 );
-    ok( $record && ( $record->{port} || 0 ) == $project_port,
-        'D3 premise: the project layer did steer this serve session (project port bound)' )
+    my $record = _wait_record( { port => $project_port, ssl => 1 }, 90 );
+    ok( $record && ( $record->{port} || 0 ) == $project_port && ( $record->{ssl} || 0 ) == 1,
+        'D3 premise: the project layer did steer this serve session (project port bound, project SSL on)' )
       or diag 'last web record: ' . json_encode( $record || {} );
     ok( _stop_and_wait_down($project_port), 'D3 cleanup: d2 stop brings the project serve down' );
 
@@ -253,6 +277,9 @@ is( $init_rc, 0, 'premise: d2 init succeeds in the staged home' )
     is( $saved->{host}, '127.0.0.1', 'D3: the project web.host 0.0.0.0 is not written into the global settings' );
     is( $saved->{port}, $saved_port, 'D3: the project web.port is not written into the global settings' );
     is( $saved->{workers}, 2, 'D3: the project web.workers is not written into the global settings' );
+    is( $saved->{ssl}, 0, 'D3: the project web.ssl is not written into the global settings' );
+    is( $saved->{no_editor}, 0, 'D3: the project web.no_editor is not written into the global settings' );
+    is( $saved->{no_indicators}, 0, 'D3: the project web.no_indicators is not written into the global settings' );
 }
 
 # ---------------------------------------------------------------- D4
@@ -304,3 +331,71 @@ is( $init_rc, 0, 'premise: d2 init succeeds in the staged home' )
 }
 
 done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1304-issue862-serve-bind-persistence.t - serve bind and settings persistence pins for issue 862
+
+=head1 PURPOSE
+
+Pins the four serve bind/persistence defects of issue 862 (the 588
+group 2 ticket): serve workers starting a stopped server on the
+hardcoded 0.0.0.0:7890 instead of the saved host, port and SSL
+settings; every plain serve saving its effective settings back to
+the global store, so one-off flags persist; project-layer web values
+from a .developer-dashboard.json leaking into the global store
+through that same save; and the configured worker count never being
+passed to the server runner on Windows.
+
+=head1 WHY IT EXISTS
+
+The saved web settings are the operator's standing choice of where
+the dashboard listens. A command that silently binds the wildcard
+address on a fixed port, or that turns a one-off flagged serve or a
+project-local override into the permanent global setting, rebinds
+every later serve without the operator ever choosing it. These pins
+hold each of the four shapes separately, with the serve under test
+proven live (web record and listener) before any saved-store
+assertion is read, so no pin can pass vacuously.
+
+=head1 WHEN TO USE
+
+Run this test when changing the serve or serve workers commands in
+the private CLI core, the web settings read and save paths in
+Config, the layered config merge, or the server runner options in
+the web server.
+
+=head1 HOW TO USE
+
+From the CODE checkout, run:
+
+  prove -b -j 10 -lv t/1304-issue862-serve-bind-persistence.t
+
+=head1 WHAT USES IT
+
+The issue 862 TDD cycle and the Perl test harness use this test to
+prove the four defects before implementation and to hold the fixed
+behaviour afterwards: the original tester's hostile read and the
+release proofs run it against the implementation head.
+
+=head1 EXAMPLES
+
+The D1 blocks seed a saved loopback host, a free saved port and a
+saved SSL flag, run serve workers with no steering flags, and read
+the product's own web record and listeners back: the record must
+name the saved host, port and SSL, and no listener may stand on the
+hardcoded 7890. The D2 blocks run one-off serves carrying flagged
+host, port, workers, SSL, editor and indicator values, prove from
+the web record that the flags took effect for the session, stop,
+and require the global store to still hold the seeded values. The
+D3 block serves inside a staged project whose config carries a
+wildcard host and its own port, workers, SSL, editor and indicator
+values, proves the project layer steered the session, and requires
+none of the six values in the global store afterwards. The D4 block
+captures the options the web server hands its runner with the
+platform stubbed to Windows and requires the configured worker
+count among them, with the off-Windows capture as its control.
+
+=cut
