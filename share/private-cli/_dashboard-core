@@ -314,14 +314,16 @@ sub _refuse_explicit_windows_workers {
 }
 
 # _refuse_invalid_serve_port($port)
-# Issue 862: the plain serve's selected port is validated at
-# the CLI seat, before serve_all is handed it. The option
-# takes any integer ('port=i'), so 0, a negative value and a
-# value above 65535 all reached serve_all unvalidated - port
-# 0 would bind an ephemeral port while the web record claimed
-# 0. The refusal names the port; nothing is started and
-# nothing is saved behind it.
-# Input: the selected port.
+# Issue 862: a port the user explicitly supplied to the plain
+# serve is validated at the CLI seat, before serve_all is
+# handed it. The option takes any integer ('port=i'), so 0, a
+# negative value and a value above 65535 all reached serve_all
+# unvalidated - port 0 would bind an ephemeral port while the
+# web record claimed 0. The refusal names the port; nothing is
+# started and nothing is saved behind it. Only a supplied port
+# is judged here: with no port named, the saved or default
+# port keeps its existing resolution path unrefused.
+# Input: the explicitly supplied port.
 # Output: true when the port may proceed; dies on a refusal.
 sub _refuse_invalid_serve_port {
     my ($port) = @_;
@@ -1496,10 +1498,16 @@ elsif ( $cmd eq 'serve' ) {
     # accepts, where grepping @ARGV for the full --workers
     # spelling alone misses the abbreviated ones.
     my $workers_named = 0;
+    # Issue 862: a port option in this command is likewise an
+    # explicitly supplied port, judged apart from the saved
+    # value it overrides; the parse records it through the
+    # same callback discipline as the workers count, so every
+    # spelling Getopt accepts counts as supplied.
+    my $port_named = 0;
     GetOptionsFromArray(
         \@ARGV,
         'host=s'        => \$host,
-        'port=i'        => \$port,
+        'port=i'        => sub { my ( undef, $value ) = @_; $port = $value; $port_named = 1; },
         'workers=i'     => sub { my ( undef, $value ) = @_; $workers = $value; $workers_named = 1; },
         'ssl!'          => \$ssl,
         'editor!'       => \$editor_enabled,
@@ -1513,10 +1521,11 @@ elsif ( $cmd eq 'serve' ) {
     # from the saved or project settings alone proceeds, and
     # the web record reports the platform's effective count.
     _refuse_explicit_windows_workers($workers) if $workers_named;
-    # Issue 862: the selected port is validated at this seat
-    # before serve_all, settings unpersisted - see
-    # _refuse_invalid_serve_port.
-    _refuse_invalid_serve_port($port);
+    # Issue 862: an explicitly supplied port is validated at
+    # this seat before serve_all, settings unpersisted - see
+    # _refuse_invalid_serve_port. No port named: the saved or
+    # default port proceeds unrefused on its existing path.
+    _refuse_invalid_serve_port($port) if $port_named;
     # Issue 862: the session's editor and indicators values ride
     # into serve_all, which records them in the serve's own web
     # record; they are never saved back to the global settings.
