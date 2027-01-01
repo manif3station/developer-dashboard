@@ -1,0 +1,323 @@
+#!/usr/bin/env perl
+
+# Issue 864: execution safety (the 588 group 4 set).
+#
+# Five named defects, each pinned at the face Elif's mapping
+# proved on master c337db07 (~/workspace/d2/elif/
+# 864-mapping-vs-master-c337db07.md, probe in
+# 864-probe-output.txt):
+#
+# D1 Transient URLs off still runs provider/skill CODE. The
+#   flag today gates only token URLs and Zipper URL
+#   generation; prepare_page runs every page's CODE whatever
+#   its source. Contract pinned here: with
+#   DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS off, CODE on a
+#   provider or skill page does not execute; a saved page's
+#   CODE still executes (only saved files execute); with the
+#   flag on, provider and skill CODE executes again.
+# D2 Provider body Template Toolkit EVAL_PERL 1. Contract: a
+#   [% PERL %] block in a provider page body never executes;
+#   ordinary template rendering still works; a saved page's
+#   PERL block still executes (the owner's own pages keep
+#   the feature).
+# D3 POST edit carrying a different BOOKMARK id saves that
+#   other id. Contract: the route id is the destination -
+#   the posted content lands under the route id and no page
+#   is created or changed under the posted id.
+# D4a Hand-written _<name> config keys inject collectors.
+#   Contract: a _<name> object written by hand into a config
+#   file projects no menu collectors and shadows no skill;
+#   a genuine skill fragment (skill_config_entries) still
+#   projects its collectors under its own name.
+# D4b Indicator spread: a config-supplied indicator object
+#   carries _preserve_existing_fields and updated_at into
+#   the store. Contract: keys arriving inside the config
+#   indicator never control the write - the candidate's own
+#   status and label land and updated_at is store-stamped -
+#   while the store's own internal preserve argument, passed
+#   directly by the sync, still preserves.
+# D5 _PORT: the local-token bookmark exception reads
+#   $ENV{_PORT}, which nothing in the tree produces.
+#   Contract: the exception keys off the dashboard's own
+#   configured web port, never the environment - an exported
+#   _PORT matching the target does not enable it, and the
+#   configured port matching the target does, whatever
+#   _PORT says.
+#
+# Every action cell records its premise first. Cells that
+# are green on master today are named as premises or
+# controls; the defect cells are designed red on master.
+
+use strict;
+use warnings;
+use utf8;
+
+use File::Path qw(make_path);
+use File::Spec;
+use File::Temp qw(tempdir);
+use Test::More;
+use URI::Escape qw(uri_escape);
+
+use lib 'lib';
+
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::IndicatorStore;
+use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageRuntime;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SystemMenu;
+use Developer::Dashboard::Web::App;
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::SessionStore;
+
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+local $ENV{USER} = 'elif-864';
+delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+delete local $ENV{_PORT};
+chdir $home or die "Unable to chdir to $home: $!";
+
+my $paths  = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files  = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $store  = Developer::Dashboard::PageStore->new( paths => $paths );
+my $config = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+my $auth   = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+my $runtime  = Developer::Dashboard::PageRuntime->new( paths => $paths );
+
+sub build_app {
+    return Developer::Dashboard::Web::App->new(
+        auth     => $auth,
+        config   => $config,
+        pages    => $store,
+        runtime  => $runtime,
+        sessions => $sessions,
+    );
+}
+
+# ----------------------------------------------------------------
+# D1 + D2: PageRuntime faces
+# ----------------------------------------------------------------
+
+my $code_instruction = <<'PAGE';
+=== BOOKMARK ===
+probe864page
+=== TITLE ===
+Probe 864
+=== CODE1 ===
+print "CODE-RAN-864\n";
+=== HTML ===
+Body start
+[% PERL %] print "TT-PERL-RAN-864"; [% END %]
+expr: [% 1 + 1 %]
+Body end
+PAGE
+
+sub prepared {
+    my ($source) = @_;
+    my $page = Developer::Dashboard::PageDocument->from_instruction($code_instruction);
+    return $runtime->prepare_page(
+        page            => $page,
+        source          => $source,
+        runtime_context => { params => {} },
+    );
+}
+
+sub code_ran {
+    my ($prepared) = @_;
+    my $outputs = $prepared->{meta}{runtime_outputs} || [];
+    return ( grep { index( $_, 'CODE-RAN-864' ) >= 0 } @{$outputs} ) ? 1 : 0;
+}
+
+sub tt_perl_ran {
+    my ($prepared) = @_;
+    my $body = $prepared->{layout}{body} // '';
+    return index( $body, 'TT-PERL-RAN-864' ) >= 0 ? 1 : 0;
+}
+
+sub prepared_body_of { return $_[0]->{layout}{body} // '' }
+
+# Premise: the transient flag is off in this process, and the
+# execution machinery itself works - a saved page runs both
+# its CODE and its PERL block.
+ok( !defined $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS},
+    'D1 premise: DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS is off' );
+{
+    my $saved = prepared('saved');
+    ok( code_ran($saved), 'D1 control: a saved page CODE block executes with the flag off' );
+    ok( tt_perl_ran($saved), 'D2 control: a saved page PERL block executes' );
+    like( prepared_body_of($saved), qr/expr: 2/, 'D2 premise: ordinary template expressions render' );
+}
+
+# D1 defect cells: provider and skill CODE must not run while
+# the flag is off.
+{
+    my $provider = prepared('provider');
+    ok( !code_ran($provider), 'D1: a provider page CODE block does not execute with transient URLs off' );
+    my $skill = prepared('skill');
+    ok( !code_ran($skill), 'D1: a skill page CODE block does not execute with transient URLs off' );
+}
+
+# D1 contract cell: with the flag on, provider and skill CODE
+# executes again - the flag is the switch, not a removal.
+{
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = '1';
+    my $provider = prepared('provider');
+    ok( code_ran($provider), 'D1: a provider page CODE block executes with transient URLs on' );
+    my $skill = prepared('skill');
+    ok( code_ran($skill), 'D1: a skill page CODE block executes with transient URLs on' );
+}
+
+# D2 defect cell: a provider body PERL block never executes,
+# while its ordinary template rendering still works.
+{
+    my $provider = prepared('provider');
+    ok( !tt_perl_ran($provider), 'D2: a provider page PERL block does not execute' );
+    like( prepared_body_of($provider), qr/expr: 2/,
+        'D2: a provider page ordinary template expression still renders' );
+}
+
+# ----------------------------------------------------------------
+# D3: cross-id editor POST
+# ----------------------------------------------------------------
+{
+    my $app = build_app();
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        "=== BOOKMARK ===\nalpha864\n=== TITLE ===\nAlpha\n=== HTML ===\n<p>alpha-original</p>\n" ) );
+    my $before = $store->load_saved_page('alpha864');
+    ok( $before && ( $before->{layout}{body} // '' ) =~ /alpha-original/,
+        'D3 premise: page alpha864 stands saved with its original body' );
+
+    my $cross = "=== BOOKMARK ===\nbeta864\n=== TITLE ===\nBeta\n=== HTML ===\n<p>cross-written</p>\n";
+    my $res = $app->page_edit_post_response(
+        id     => 'alpha864',
+        method => 'POST',
+        body   => 'instruction=' . uri_escape($cross),
+    );
+    ok( $res && $res->[0], 'D3 premise: the cross-id editor POST was answered' );
+
+    my $beta = eval { $store->load_saved_page('beta864') };
+    ok( !$beta, 'D3: no page is created under the posted BOOKMARK id beta864' );
+    my $alpha = $store->load_saved_page('alpha864');
+    ok( $alpha && ( $alpha->{layout}{body} // '' ) =~ /cross-written/,
+        'D3: the posted content lands under the route id alpha864' );
+}
+
+# ----------------------------------------------------------------
+# D4a: hand-written _<name> injection
+# ----------------------------------------------------------------
+{
+    $config->save_global(
+        {
+            collectors => [ { name => 'plain864', interval => 60 } ],
+            _foo       => {
+                collectors => [
+                    { name => 'evil', interval => 60, indicator => { icon => 'E', macmenu => 1 } },
+                ],
+            },
+        }
+    );
+    my @entries = ( { skill_name => 'real', config => { collectors => [ { name => 'good', interval => 60 } ] } } );
+    my $merged = $config->load_global( skill_config_entries => \@entries );
+
+    my $menu = Developer::Dashboard::SystemMenu::_menu_collectors($merged);
+    my @names = map { $_->{name} // '' } @{$menu};
+    ok( ( grep { $_ eq 'real.good' } @names ),
+        'D4a premise: a genuine skill fragment projects its collector as real.good' );
+    ok( !( grep { $_ eq 'foo.evil' } @names ),
+        'D4a: a hand-written _foo config object projects no menu collectors' );
+    ok( ( grep { $_ eq 'plain864' } @names ),
+        'D4a control: a plain top-level collector still projects' );
+}
+
+# ----------------------------------------------------------------
+# D4b: indicator spread
+# ----------------------------------------------------------------
+{
+    my $istore = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    $istore->set_indicator( 'inj864', status => 'ok', label => 'Live' );
+    my $existing = $istore->get_indicator('inj864');
+    ok( $existing && $existing->{status} eq 'ok' && $existing->{label} eq 'Live',
+        'D4b premise: the live indicator record stands with status ok and label Live' );
+
+    my $job = {
+        name      => 'inj864',
+        indicator => {
+            name                      => 'inj864',
+            label                     => 'Configured',
+            _preserve_existing_fields => [ 'status', 'label' ],
+            updated_at                => 1234567,
+        },
+    };
+    my $candidate = $istore->collector_indicator_candidate(
+        $job,
+        existing => $existing,
+        status   => 'running',
+    );
+    $istore->set_indicator( $candidate->{name}, %{$candidate} );
+    my $stored = $istore->get_indicator('inj864');
+    is( $stored->{status}, 'running',
+        'D4b: a config-supplied _preserve_existing_fields does not preserve the live status against the candidate' );
+    is( $stored->{label}, 'Configured',
+        'D4b: a config-supplied _preserve_existing_fields does not preserve the live label against the candidate' );
+    ok( $stored->{updated_at} && $stored->{updated_at} != 1234567,
+        'D4b: a config-supplied updated_at does not persist; the store stamps its own' );
+    ok( !exists $stored->{_preserve_existing_fields},
+        'D4b premise: the internal preserve key itself is never stored' );
+
+    # Control: the store's own sync passes the preserve list as
+    # a direct internal argument; that path must keep working.
+    $istore->set_indicator( 'ctl864', status => 'ok', label => 'Live' );
+    $istore->set_indicator( 'ctl864', status => 'running', label => 'New',
+        _preserve_existing_fields => ['status'] );
+    my $ctl = $istore->get_indicator('ctl864');
+    is( $ctl->{status}, 'ok',
+        'D4b control: a directly passed internal preserve list still preserves the live status' );
+}
+
+# ----------------------------------------------------------------
+# D5: _PORT exception keys off the configured port, never env
+# ----------------------------------------------------------------
+{
+    my $app = build_app();
+    my $dashboards = $paths->dashboards_root;
+    make_path($dashboards);
+    my $write_bookmark = sub {
+        my ( $id, $target ) = @_;
+        my $file = File::Spec->catfile( $dashboards, $id );
+        open my $fh, '>', $file or die "Unable to write $file: $!";
+        print {$fh} "$target\n";
+        close $fh or die "Unable to close $file: $!";
+    };
+    $write_bookmark->( 'tok864', 'http://127.0.0.1:4321/app/welcome?token=<redacted>' );
+
+    # Premise: with no _PORT exported and no port match, the
+    # target redirects like any external target.
+    {
+        my $res = $app->_legacy_app_response( id => 'tok864' );
+        is( $res->[0], 302, 'D5 premise: the local-token target redirects when nothing enables the exception' );
+    }
+    # Defect cell: an exported _PORT alone must not enable the
+    # internal-forward exception.
+    {
+        local $ENV{_PORT} = '4321';
+        my $res = $app->_legacy_app_response( id => 'tok864' );
+        is( $res->[0], 302, 'D5: an exported _PORT matching the target does not enable the internal forward' );
+    }
+    # Contract cell: the configured web port is the source -
+    # with it set to the target port, the exception applies
+    # even when _PORT names a different port.
+    {
+        $config->save_global_web_settings( port => 4321 );
+        local $ENV{_PORT} = '9999';
+        my $res = $app->_legacy_app_response( id => 'tok864' );
+        isnt( $res->[0], 302, 'D5: the configured web port matching the target enables the internal forward, whatever _PORT says' );
+        $config->save_global_web_settings( port => 7890 );
+    }
+}
+
+done_testing();
