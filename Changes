@@ -45,7 +45,9 @@ Unreleased
     allocated. A replacement retires a pending-hook producer through
     cancellation, so a completed old hook result cannot start a command with
     no subscribers. Its command identity remains reserved until worker
-    descendants finish terminating.
+    descendants finish terminating. Queued replay checks that reservation
+    before starting another worker, while listeners may still join the
+    already-running replacement during old-worker teardown.
     Command-zero coverage verifies
     that a terminating exact-identity run queues behind its active replacement,
     both path encodings, request-file transport, inherited runtime isolation

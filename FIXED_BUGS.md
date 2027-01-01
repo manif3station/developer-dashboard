@@ -48,7 +48,9 @@
   hook-result allocation failure also removes the output tempfile already
   created. A replaced hook-pending producer is marked cancelled, drains its
   completed hook result without starting its retired command, and reserves its
-  command identity until worker descendants finish terminating.
+  command identity until worker descendants finish terminating. Queued replay
+  checks that reservation before starting another worker, while listeners may
+  still join the already-running replacement during old-worker teardown.
 
 - Issue 595: Windows owner-only ACL requests encoded unflagged native path and
   account bytes as Latin-1, changing characters outside ASCII before

@@ -1004,6 +1004,86 @@ ok( !-e $retired_old_producer->{file},
 ok( !exists $retired_run_state->{producers}{$retired_identity},
     'the retired producer record is released after cancellation and termination settle' );
 
+my $join_replacement_client = {
+    fd => 945, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $join_replacement_producer = {
+    kind => 'cmd', form => 'colon', name => 'named', command => 'zero-skill.0',
+    args => 'replacement', identity => $retired_replacement_parsed->{identity},
+    pid => 12346, subscribers => {}, pending_attempts => {},
+};
+my $join_cancelled_old = {
+    kind => 'cmd', form => 'colon', name => 'named', command => 'zero-skill.0',
+    args => 'old', identity => $retired_old_parsed->{identity}, hook_cancelled => 1,
+    terminating_at => time() - 1, termination_targets => { 12345 => 1 }, subscribers => {},
+};
+my $join_replacement_state = {
+    producers => { $join_replacement_producer->{identity} => $join_replacement_producer },
+    dying => [$join_cancelled_old], clients => { $join_replacement_client->{fd} => $join_replacement_client },
+};
+my $join_competing_spawn_count = 0;
+{
+    local *Developer::Dashboard::WebSocket::_no_editor_now = sub { return 0 };
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_new_command_producer = sub {
+        ++$join_competing_spawn_count;
+        return ( { kind => 'cmd', identity => $retired_replacement_parsed->{identity}, subscribers => {} }, undef );
+    };
+    Developer::Dashboard::WebSocket::_route_subscription(
+        { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1 },
+        $join_replacement_state, $join_replacement_client,
+        'ws:cmd:named:zero-skill.0?replacement', undef, undef, $dispatch,
+    );
+}
+ok( $join_replacement_producer->{subscribers}{ $join_replacement_client->{fd} }
+      && $join_replacement_client->{subs}{ $join_replacement_producer->{identity} },
+    'a listener can join the running replacement while the old hook producer tears down' );
+is( $join_competing_spawn_count, 0,
+    'joining the running replacement does not create another worker during old-hook teardown' );
+
+my $queued_cancel_client = {
+    fd => 946, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my ( $queued_cancel_parsed, $queued_cancel_parse_error ) =
+  Developer::Dashboard::WebSocket::_parse_subscription('ws:cmd:named:zero-skill.0?retry');
+my $queued_cancel_old = {
+    kind => 'cmd', form => 'colon', name => 'named', command => 'zero-skill.0', args => 'old',
+    identity => $retired_old_parsed->{identity}, hook_cancelled => 1,
+    terminating_at => time() - 1, termination_targets => { 12345 => 1 }, subscribers => {},
+};
+my $queued_cancel_completed = {
+    kind => 'cmd', form => 'colon', name => 'named', command => 'zero-skill.0',
+    identity => $retired_replacement_parsed->{identity}, args => 'replacement',
+    pid => 12347, subscribers => {}, replacement_queue => [
+        { parsed => $queued_cancel_parsed, raw => 'ws:cmd:named:zero-skill.0?retry',
+          client => $queued_cancel_client },
+    ],
+};
+my $queued_cancel_state = {
+    producers => { $queued_cancel_completed->{identity} => $queued_cancel_completed },
+    dying => [$queued_cancel_old], clients => { $queued_cancel_client->{fd} => $queued_cancel_client },
+};
+my $queued_cancel_spawn_count = 0;
+{
+    local *Developer::Dashboard::WebSocket::_new_command_producer = sub {
+        ++$queued_cancel_spawn_count;
+        return ( { kind => 'cmd', identity => $queued_cancel_parsed->{identity}, subscribers => {} }, undef );
+    };
+    local *Developer::Dashboard::WebSocket::_producer_run_id = sub { return 'queued-cancel-run' };
+    local *Developer::Dashboard::WebSocket::_owner_label = sub { return 'queued-cancel-owner' };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+    Developer::Dashboard::WebSocket::_start_queued_id_replacement(
+        {}, $queued_cancel_state, $queued_cancel_completed,
+        $queued_cancel_completed, $dispatch,
+    );
+}
+like( $queued_cancel_client->{out}, qr/Subscription refused.*stopping/i,
+    'queued replay refuses a competing replacement while cancelled hook targets remain' );
+is( $queued_cancel_spawn_count, 0,
+    'queued replay does not start a competing worker while cancelled hook targets remain' );
+
 my $cancel_hook_pid_file = File::Spec->catfile( $state, 'cancel-hook-child.pid' );
 my $cancel_hook_body = q{$SIG{TERM} = 'IGNORE';
 open my $fh, '>', $ENV{ISSUE766_HOOK_PID_FILE} or die "pid marker: $!";

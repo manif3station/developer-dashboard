@@ -1171,6 +1171,28 @@ sub _all_producers {
     return ( values %{ $state->{producers} }, @{ $state->{dying} || [] } );
 }
 
+# _cancelled_named_command_run($state, $parsed)
+# Finds a cancelled colon-form command whose hook descendants are still
+# terminating for the parsed named command.
+# Input: serving state and parsed command subscription.
+# Output: the matching cancelled producer, or undef when no reservation applies.
+sub _cancelled_named_command_run {
+    my ( $state, $parsed ) = @_;
+    return undef if ref $parsed ne 'HASH'
+      || $parsed->{kind} ne 'cmd'
+      || ( $parsed->{form} // '' ) ne 'colon';
+    for my $candidate ( _all_producers($state) ) {
+        next if $candidate->{kind} ne 'cmd'
+          || !$candidate->{hook_cancelled}
+          || !$candidate->{terminating_at}
+          || ( $candidate->{form} // '' ) ne 'colon'
+          || $candidate->{name} ne $parsed->{name}
+          || $candidate->{command} ne $parsed->{command};
+        return $candidate;
+    }
+    return undef;
+}
+
 # _displace_terminating($state, $producer)
 # Moves a record in its terminating window out of its identity
 # slot (issue 342): a subscribe landing in the window starts a
@@ -3365,15 +3387,8 @@ sub _route_subscription {
             return;
         }
     }
-    if ( $parsed->{kind} eq 'cmd' && ( $parsed->{form} // '' ) eq 'colon' ) {
-        my ($cancelled_run) = grep {
-            $_->{kind} eq 'cmd'
-              && $_->{hook_cancelled}
-              && $_->{terminating_at}
-              && ( $_->{form} // '' ) eq 'colon'
-              && $_->{name} eq $parsed->{name}
-              && $_->{command} eq $parsed->{command}
-        } _all_producers($state);
+    if ( !$producer && $parsed->{kind} eq 'cmd' && ( $parsed->{form} // '' ) eq 'colon' ) {
+        my $cancelled_run = _cancelled_named_command_run( $state, $parsed );
         if ($cancelled_run) {
             _queue_subscription_refusal( $client, $raw,
                 "Subscription refused: command '$cancelled_run->{command}' hooks are stopping" );
@@ -5540,6 +5555,18 @@ sub _start_queued_id_replacement {
                 @queued = @remaining;
                 next;
             }
+        }
+        my $cancelled_run = _cancelled_named_command_run( $state, $request->{parsed} );
+        if ($cancelled_run) {
+            for my $refused (@same_identity) {
+                _queue_subscription_refusal( $refused->{client}, $refused->{raw},
+                    "Subscription refused: command '$cancelled_run->{command}' hooks are stopping",
+                    ( defined $refused->{declaration_id}
+                        ? ( declaration_id => $refused->{declaration_id} ) : () ) );
+                _flush_client( $state, $refused->{client} );
+            }
+            @queued = @remaining;
+            next;
         }
         my ( $created, $error ) = _new_command_producer(
             $cfg, $request->{parsed}, $dispatcher );

@@ -963,7 +963,10 @@ instead of starting a competing producer.
 A failed replacement leaves the last running command and its subscribers
 intact. If cancellation stops a producer that owns queued replacements, each
 connected queued client receives an explicit refusal before that producer is
-released, including when TERM collects the worker immediately. Queue replay only
+released, including when TERM collects the worker immediately. While cancelled
+hook descendants are still terminating, queued replay refuses a competing
+producer for the same named command. A listener may still join the already-running
+replacement during that teardown. Queue replay only
 starts for the same client record while it remains
 registered and is not draining. Only adjacent live requests for the same
 identity coalesce, so intervening replacements retain their position. Duplicate

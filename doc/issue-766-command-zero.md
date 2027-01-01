@@ -65,7 +65,9 @@ confused with an absent or empty name.
   and its files are cleaned up without starting the retired command; the
   successful replacement starts normally. The cancelled command identity
   remains reserved until worker descendants finish terminating, so another
-  subscription cannot start a competing worker during teardown.
+  subscription cannot start a competing worker during teardown. Queued replay
+  applies the same reservation before starting another worker, and a listener
+  may still join the already-running replacement while old descendants stop.
   Invalid WebSocket frame text remains rejected by the frame decoder.
 - Unsubscribing a queued replacement removes only that queued request. Any
   standing command subscription the client already holds remains attached and
