@@ -21,7 +21,7 @@ use Local::WebSocketProbe;
 # is answered with a close frame carrying 1002 before the
 # connection closes, and the drop is logged and counted on the
 # counted-drop pattern - the silent half of that contract is
-# pinned in t/1306; this file pins the close frame itself on the
+# pinned in t/1311; this file pins the close frame itself on the
 # three shapes it has always owned.
 
 my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
@@ -172,7 +172,7 @@ the stack did not agree to. These pins hold the strict reading.
 Issue 869 later found the treatment itself silent - the drop
 carried no close frame, no log and no counter - and its ruling
 made the close loud: a 1002 close frame on the wire first, the
-counted log line pinned in t/1306.
+counted log line pinned in t/1311.
 
 =head1 WHEN TO USE
 

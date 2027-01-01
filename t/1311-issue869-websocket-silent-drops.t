@@ -301,7 +301,7 @@ __END__
 
 =head1 NAME
 
-t/1306-issue869-websocket-silent-drops.t - pins for issue 869's seated silent-drop fix and WebSocket frame benchmark
+t/1311-issue869-websocket-silent-drops.t - pins for issue 869's seated silent-drop fix and WebSocket frame benchmark
 
 =head1 PURPOSE
 
@@ -332,7 +332,7 @@ benchmark's command-line contract changes.
 
 =head1 HOW TO USE
 
-prove -Ilib t/1306-issue869-websocket-silent-drops.t
+prove -Ilib t/1311-issue869-websocket-silent-drops.t
 
 =head1 WHAT USES IT
 
