@@ -1042,6 +1042,48 @@ ok( $join_replacement_producer->{subscribers}{ $join_replacement_client->{fd} }
 is( $join_competing_spawn_count, 0,
     'joining the running replacement does not create another worker during old-hook teardown' );
 
+my $terminating_replacement_client = {
+    fd => 947, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
+};
+my $terminating_replacement_producer = {
+    kind => 'cmd', form => 'colon', name => 'named', command => 'zero-skill.0',
+    args => 'replacement', identity => $retired_replacement_parsed->{identity},
+    terminating_at => time() - 1, pid => 12348, subscribers => {},
+};
+my $terminating_replacement_old = {
+    kind => 'cmd', form => 'colon', name => 'named', command => 'zero-skill.0',
+    args => 'old', identity => $retired_old_parsed->{identity}, hook_cancelled => 1,
+    terminating_at => time() - 2, termination_targets => { 12345 => 1 }, subscribers => {},
+};
+my $terminating_replacement_state = {
+    producers => { $terminating_replacement_producer->{identity} => $terminating_replacement_producer },
+    dying => [$terminating_replacement_old],
+    clients => { $terminating_replacement_client->{fd} => $terminating_replacement_client },
+};
+my $terminating_replacement_spawn_count = 0;
+{
+    local *Developer::Dashboard::WebSocket::_no_editor_now = sub { return 0 };
+    local *Developer::Dashboard::WebSocket::_flush_client = sub { return };
+    local *Developer::Dashboard::WebSocket::_publish_registry = sub { return 1 };
+    local *Developer::Dashboard::WebSocket::_new_command_producer = sub {
+        ++$terminating_replacement_spawn_count;
+        return ( { kind => 'cmd', identity => $retired_replacement_parsed->{identity}, subscribers => {} }, undef );
+    };
+    Developer::Dashboard::WebSocket::_route_subscription(
+        { paths => $paths, windows => ( $^O eq 'MSWin32' ? 1 : 0 ), wide_open => 1 },
+        $terminating_replacement_state, $terminating_replacement_client,
+        'ws:cmd:named:zero-skill.0?replacement', undef, undef, $dispatch,
+    );
+}
+like( $terminating_replacement_client->{out}, qr/Subscription refused.*hooks are stopping/i,
+    'a terminating replacement cannot be restarted while its cancelled predecessor still tears down' );
+is( $terminating_replacement_spawn_count, 0,
+    'a terminating replacement does not start a worker while predecessor targets remain' );
+ok( !exists $terminating_replacement_state->{producers}{ $terminating_replacement_producer->{identity} }
+      && scalar( grep { $_ == $terminating_replacement_producer }
+          @{ $terminating_replacement_state->{dying} } ),
+    'the terminating replacement leaves its identity slot but remains tracked while refusing the new worker' );
+
 my $queued_cancel_client = {
     fd => 946, peer_is_loopback => 1, subs => {}, ended_subs => {}, out => '', phase => 'ready',
 };

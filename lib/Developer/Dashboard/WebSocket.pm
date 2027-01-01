@@ -3387,15 +3387,6 @@ sub _route_subscription {
             return;
         }
     }
-    if ( !$producer && $parsed->{kind} eq 'cmd' && ( $parsed->{form} // '' ) eq 'colon' ) {
-        my $cancelled_run = _cancelled_named_command_run( $state, $parsed );
-        if ($cancelled_run) {
-            _queue_subscription_refusal( $client, $raw,
-                "Subscription refused: command '$cancelled_run->{command}' hooks are stopping" );
-            _flush_client( $state, $client );
-            return;
-        }
-    }
     if ( $producer && $producer->{kind} eq 'cmd'
         && ( ( $producer->{hook_pending}
                 && ( $producer->{hook_cancelled} || $producer->{terminating_at} ) )
@@ -3415,6 +3406,15 @@ sub _route_subscription {
         # under the identity for this client.
         _displace_terminating( $state, $producer );
         $producer = undef;
+    }
+    if ( !$producer && $parsed->{kind} eq 'cmd' && ( $parsed->{form} // '' ) eq 'colon' ) {
+        my $cancelled_run = _cancelled_named_command_run( $state, $parsed );
+        if ($cancelled_run) {
+            _queue_subscription_refusal( $client, $raw,
+                "Subscription refused: command '$cancelled_run->{command}' hooks are stopping" );
+            _flush_client( $state, $client );
+            return;
+        }
     }
     my $replaced;
     if ( !$producer
