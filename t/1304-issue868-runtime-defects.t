@@ -1,0 +1,365 @@
+# t/1304-issue868-runtime-defects.t
+#
+# Issue 868: Runtime/GoRoutine defects from Tim's 588 group 8,
+# mapped against master c337db07 by Ruth's investigation
+# (~/workspace/d2/ruth/868-investigation-c337db07.md) and seated
+# by Ryan's ruling on the ticket (comment 8280826567, 1 Jan 2027).
+# Four defects are pinned here; three mapped items are NOT pinned
+# because the mapping showed them gone or ruled out (torn counter,
+# wait_all interpreter blindness, select past 64, FIFO bound).
+#
+# Defect 1 - plain go abandoned at exit. A plain go routine never
+# registers in the table the END drain reads (GoRoutine.pm plain
+# road), so a plain routine started and never waited for is
+# abandoned at exit, its work unfinished. The fix contract: finite
+# plain routines are drained at normal exit under the same bound
+# as triggered ones. Cells 1-3 stage child processes that exit
+# without wait_all; the routine's marker file is the verdict.
+# wait_all is not called in these children on purpose: it is the
+# documented way round today, and a pin that called it would judge
+# the way round, not the defect.
+#
+# Defect 2 - the END drain deadline is checked only between pump
+# calls, so one blocking callback hangs exit past the 30 second
+# bound, and one pump dispatching many due callbacks overruns it
+# even when every callback returns. Cells 4-5 stage children whose
+# exit elapsed time is the verdict: a single callback blocking 40
+# seconds must not hold exit past the bound (cell 4), and nine due
+# callbacks of 4 seconds each must not run the drain to 36 seconds
+# (cell 5). Cells 6-7 are controls that stand green on master
+# today and must stay green: a triggered callback inside the bound
+# completes before exit, and a repeating service is cancelled at
+# exit, never drained forever.
+#
+# Defect 4 - a misspelled trigger key is silently dropped by the
+# go() options snapshot (only known keys are copied), so the call
+# becomes a plain routine and the intended timer never exists.
+# Cells 8-10 judge in-process: an unknown option key dies, naming
+# the key, whether its value is defined or undef, alone or beside
+# a valid key; the callback never runs. Cells 11-13 are controls:
+# the known keys after and readable still stage and fire, and an
+# empty options hash is still a plain routine.
+#
+# Defect 5 - Handle::run shifts $? right by 8 and dies only on a
+# nonzero exit byte, so a subcommand killed by a signal (exit byte
+# 0, signal in the low bits) returns its stdout as success. Cells
+# 14-15 stage a fake d2 on PATH that prints flushed partial output
+# and then kills itself (SIGTERM, SIGKILL): run() must die, and
+# the death must identify a signal death - a bare "failed" that
+# hides the signal would leave the next reader where December's
+# reader stood. Cells 16-18 are controls standing green today: a
+# nonzero exit dies with stderr attached, a clean exit returns its
+# trimmed stdout, and JSON stdout returns decoded.
+# Signal staging is POSIX in this file; on Windows cells 14-15 are
+# named skips, never passes.
+#
+# Child staging follows the t/1280 house shape: one child program,
+# shape named in argv, marker files written and closed per stage,
+# one run per shape under a hard bound, a hang reds as a hang.
+# No retry, no sleep masking in the parent beyond the poll slice.
+#
+# HOW TO USE: prove -Iblib/lib -Iblib/arch t/1304-issue868-runtime-defects.t
+
+use strict;
+use warnings;
+
+use Config ();
+use File::Path qw(make_path);
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin ();
+use IPC::Open3 qw(open3);
+use POSIX qw(WNOHANG);
+use Symbol qw(gensym);
+use Test::More;
+use Time::HiRes ();
+
+use Developer::Dashboard::GoRoutine qw(go wait_all);
+
+plan skip_all => 'this perl is built without interpreter threads'
+  if !$Config::Config{useithreads};
+
+my $repo = File::Spec->rel2abs( File::Spec->catdir( $FindBin::Bin, '..' ) );
+my $root = tempdir( CLEANUP => 1 );
+
+# ------------------------------------------------------------------
+# The child program: one program, shape named in argv.
+# ------------------------------------------------------------------
+my $child = File::Spec->catfile( $root, 'child.pl' );
+{
+    open my $fh, '>', $child or die $!;
+    print {$fh} <<'CHILD';
+use strict;
+use warnings;
+use File::Spec;
+my ( $shape, $dir ) = @ARGV;
+sub mark {
+    my ( $name, $value ) = @_;
+    my $p = File::Spec->catfile( $dir, $name );
+    open my $fh, '>', $p or die "$p: $!";
+    print {$fh} ( $value // '1' );
+    close $fh or die $!;
+}
+sub append_mark {
+    my ( $name, $value ) = @_;
+    my $p = File::Spec->catfile( $dir, $name );
+    open my $fh, '>>', $p or die "$p: $!";
+    print {$fh} "$value\n";
+    close $fh or die $!;
+}
+use Developer::Dashboard::GoRoutine qw(go);
+
+if ( $shape eq 'plain-exit' ) {
+    go { select undef, undef, undef, 1; mark('done'); };
+}
+elsif ( $shape eq 'plain-many' ) {
+    for my $i ( 1 .. 3 ) {
+        go { select undef, undef, undef, 1; mark("done$i"); };
+    }
+}
+elsif ( $shape eq 'plain-slow' ) {
+    go { select undef, undef, undef, 3; mark('done'); };
+}
+elsif ( $shape eq 'drain-block' ) {
+    go { select undef, undef, undef, 40; } { after => 0.05 };
+}
+elsif ( $shape eq 'drain-multi' ) {
+    for my $i ( 1 .. 9 ) {
+        go { append_mark( 'multi', $i ); select undef, undef, undef, 4; }
+          { after => 0.05 };
+    }
+}
+elsif ( $shape eq 'drain-under' ) {
+    go { select undef, undef, undef, 3; mark('done'); } { after => 0.05 };
+}
+elsif ( $shape eq 'drain-repeat' ) {
+    go { mark('tick') } { every => 0.1 };
+    # A repeating service runs only while the program pumps; main
+    # pumps for about a second, then returns, and the END drain
+    # must cancel the service, never drain it forever.
+    Developer::Dashboard::GoRoutine::pump(0.15) for 1 .. 7;
+}
+else { die "unknown shape $shape" }
+CHILD
+    close $fh or die $!;
+}
+
+# run_child($shape, $bound_seconds)
+# Runs one child shape under a hard bound.
+# Output: hashref { exited, status, elapsed, dir }.
+sub run_child {
+    my ( $shape, $bound ) = @_;
+    my $dir = File::Spec->catdir( $root, $shape );
+    make_path($dir);
+    my $err = gensym;
+    my $pid = open3( my $in, my $out, $err, $^X,
+        '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
+        '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
+        $child, $shape, $dir );
+    close $in;
+    my $start   = Time::HiRes::time();
+    my $status;
+    while (1) {
+        my $done = waitpid( $pid, WNOHANG );
+        if ( $done == $pid ) { $status = $?; last; }
+        if ( Time::HiRes::time() - $start > $bound ) {
+            kill 9, $pid;
+            waitpid( $pid, 0 );
+            return { exited => 0, status => undef,
+                elapsed => Time::HiRes::time() - $start, dir => $dir };
+        }
+        Time::HiRes::sleep(0.05);
+    }
+    return { exited => 1, status => $status,
+        elapsed => Time::HiRes::time() - $start, dir => $dir };
+}
+
+sub marker {
+    my ( $dir, $name ) = @_;
+    my $p = File::Spec->catfile( $dir, $name );
+    return undef if !-e $p;
+    open my $fh, '<', $p or die $!;
+    local $/;
+    my $v = <$fh>;
+    close $fh;
+    return $v;
+}
+
+# ------------------------------------------------------------------
+# Defect 1 - plain go abandoned at exit (cells 1-3)
+# ------------------------------------------------------------------
+{
+    my $r = run_child( 'plain-exit', 15 );
+    ok( $r->{exited} && $r->{status} == 0, 'D1: plain-exit child exits clean' );
+    is( marker( $r->{dir}, 'done' ), '1',
+        'D1: plain routine finished before exit without wait_all' );
+    cmp_ok( $r->{elapsed}, '<', 10, 'D1: plain-exit child exits promptly' );
+}
+{
+    my $r = run_child( 'plain-many', 15 );
+    ok( $r->{exited} && $r->{status} == 0, 'D1: plain-many child exits clean' );
+    is( marker( $r->{dir}, 'done1' ), '1', 'D1: plain routine 1 of 3 finished' );
+    is( marker( $r->{dir}, 'done2' ), '1', 'D1: plain routine 2 of 3 finished' );
+    is( marker( $r->{dir}, 'done3' ), '1', 'D1: plain routine 3 of 3 finished' );
+}
+{
+    my $r = run_child( 'plain-slow', 20 );
+    is( marker( $r->{dir}, 'done' ), '1',
+        'D1: slow plain routine (3s) finished before exit' );
+    cmp_ok( $r->{elapsed}, '>=', 2.5,
+        'D1: exit waited for the slow plain routine' );
+    cmp_ok( $r->{elapsed}, '<', 15, 'D1: plain-slow child exits promptly' );
+}
+
+# ------------------------------------------------------------------
+# Defect 2 - END drain deadline only between pump calls (cells 4-7)
+# ------------------------------------------------------------------
+{
+    my $r = run_child( 'drain-block', 50 );
+    ok( $r->{exited}, 'D2: drain-block child exits at all' );
+    cmp_ok( $r->{elapsed}, '<', 37,
+        'D2: one callback blocking 40s does not hold exit past the 30s bound' );
+}
+{
+    my $r = run_child( 'drain-multi', 50 );
+    ok( $r->{exited}, 'D2: drain-multi child exits at all' );
+    cmp_ok( $r->{elapsed}, '<', 34,
+        'D2: nine due callbacks of 4s do not overrun the 30s bound' );
+    my $log = marker( $r->{dir}, 'multi' ) // '';
+    my @ran = grep { length } split /\n/, $log;
+    ok( @ran >= 1, 'D2: drain ran at least the first due callback' );
+}
+{
+    my $r = run_child( 'drain-under', 20 );
+    is( marker( $r->{dir}, 'done' ), '1',
+        'D2 control: callback inside the bound completes before exit' );
+    cmp_ok( $r->{elapsed}, '>=', 2.5, 'D2 control: drain waited inside the bound' );
+    cmp_ok( $r->{elapsed}, '<', 15, 'D2 control: drain-under child exits promptly' );
+}
+{
+    my $r = run_child( 'drain-repeat', 15 );
+    ok( $r->{exited} && $r->{status} == 0,
+        'D2 control: repeating service child exits clean' );
+    is( marker( $r->{dir}, 'tick' ), '1', 'D2 control: repeating service ran' );
+    cmp_ok( $r->{elapsed}, '<', 10,
+        'D2 control: repeating service cancelled at exit, not drained' );
+}
+
+# ------------------------------------------------------------------
+# Defect 4 - misspelled trigger silently becomes plain (cells 8-13)
+# ------------------------------------------------------------------
+sub d4_marker {    # a go callback runs in a cloned interpreter, so
+    my ($name) = @_;    # only a file can witness that it ran at all
+    return File::Spec->catfile( $root, $name );
+}
+sub d4_ran {
+    my ($name) = @_;
+    return -e d4_marker($name) ? 1 : 0;
+}
+sub d4_write {
+    my ($name) = @_;
+    my $p = d4_marker($name);
+    open my $fh, '>', $p or die $!;
+    print {$fh} '1';
+    close $fh or die $!;
+}
+{
+    my $err = do { local $@; eval { go { d4_write('d4-afetr') } { afetr => 60 }; 1 } ? '' : $@ };
+    ok( $err ne '', 'D4: misspelled key afetr dies' );
+    like( $err, qr/afetr/, 'D4: the death names the misspelled key' );
+    wait_all();
+    is( d4_ran('d4-afetr'), 0, 'D4: the misspelled call never ran as a plain routine' );
+}
+{
+    my $err = do { local $@; eval { go { d4_write('d4-undef') } { afetr => undef }; 1 } ? '' : $@ };
+    ok( $err ne '', 'D4: misspelled key with undef value still dies' );
+    like( $err, qr/afetr/, 'D4: the undef death names the key' );
+    wait_all();
+    is( d4_ran('d4-undef'), 0, 'D4: the undef misspelling never ran either' );
+}
+{
+    my $err = do { local $@; eval { go { d4_write('d4-evrey') } { after => 5, evrey => 5 }; 1 } ? '' : $@ };
+    ok( $err ne '', 'D4: unknown key beside a valid key dies' );
+    like( $err, qr/evrey/, 'D4: the beside-valid death names the unknown key' );
+    is( d4_ran('d4-evrey'), 0, 'D4: the beside-valid call never ran' );
+}
+{
+    my $fired = 0;
+    go { $fired = 1 } { after => 0.05 };
+    wait_all();
+    is( $fired, 1, 'D4 control: known key after still fires' );
+}
+{
+    pipe( my $rdr, my $wtr ) or die $!;
+    my $fired = 0;
+    go { my $b; sysread( $rdr, $b, 1 ); $fired = 1 } { readable => $rdr };
+    syswrite( $wtr, 'x' );
+    wait_all();
+    is( $fired, 1, 'D4 control: known key readable still fires' );
+    close $wtr;
+    close $rdr;
+}
+{
+    go { d4_write('d4-empty') } {};
+    wait_all();
+    is( d4_ran('d4-empty'), 1,
+        'D4 control: empty options hash is a plain routine and runs' );
+}
+
+# ------------------------------------------------------------------
+# Defect 5 - signal-killed Handle reports success (cells 14-18)
+# ------------------------------------------------------------------
+my $fakebin = File::Spec->catdir( $root, 'fakebin' );
+make_path($fakebin);
+sub write_fake_d2 {
+    my ( $name, $body ) = @_;
+    my $p = File::Spec->catfile( $fakebin, $name );
+    open my $fh, '>', $p or die $!;
+    print {$fh} "#!$^X\n\$| = 1;\n$body\n";
+    close $fh or die $!;
+    chmod 0755, $p or die $!;
+    return $p;
+}
+write_fake_d2( 'd2', q{print "partial-output\n";} );
+require Developer::Dashboard::Handle;
+my $handle = Developer::Dashboard::Handle->new( cwd => $root );
+
+SKIP: {
+    skip 'signal-death staging is POSIX in this file', 4 if $^O eq 'MSWin';
+    {
+        local $ENV{PATH} = "$fakebin$Config::Config{path_sep}$ENV{PATH}";
+        write_fake_d2( 'd2', q{print "partial-output\n"; kill 15, $$;} );
+        my $err = do { local $@; eval { $handle->run('whatever'); 1 } ? '' : $@ };
+        ok( $err ne '', 'D5: SIGTERM-killed subcommand dies, never returns success' );
+        like( $err, qr/signal/i, 'D5: the SIGTERM death identifies a signal death' );
+    }
+    {
+        local $ENV{PATH} = "$fakebin$Config::Config{path_sep}$ENV{PATH}";
+        write_fake_d2( 'd2', q{print "partial-output\n"; kill 9, $$;} );
+        my $err = do { local $@; eval { $handle->run('whatever'); 1 } ? '' : $@ };
+        ok( $err ne '', 'D5: SIGKILL-killed subcommand dies, never returns success' );
+        like( $err, qr/signal/i, 'D5: the SIGKILL death identifies a signal death' );
+    }
+}
+{
+    local $ENV{PATH} = "$fakebin$Config::Config{path_sep}$ENV{PATH}";
+    write_fake_d2( 'd2', q{print STDERR "boom-err\n"; exit 3;} );
+    my $err = do { local $@; eval { $handle->run('whatever'); 1 } ? '' : $@ };
+    ok( $err ne '', 'D5 control: nonzero exit still dies' );
+    like( $err, qr/boom-err/, 'D5 control: nonzero death carries stderr' );
+}
+{
+    local $ENV{PATH} = "$fakebin$Config::Config{path_sep}$ENV{PATH}";
+    write_fake_d2( 'd2', q{print "hello\n";} );
+    is( $handle->run('whatever'), 'hello',
+        'D5 control: clean exit returns trimmed stdout' );
+}
+{
+    local $ENV{PATH} = "$fakebin$Config::Config{path_sep}$ENV{PATH}";
+    write_fake_d2( 'd2', q{print "{\"a\":1}\n";} );
+    my $v = $handle->run('whatever');
+    is( ref $v eq 'HASH' ? $v->{a} : undef, 1,
+        'D5 control: JSON stdout returns decoded' );
+}
+
+done_testing();
