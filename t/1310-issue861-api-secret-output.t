@@ -278,7 +278,7 @@ __END__
 
 =head1 NAME
 
-t/1304-issue861-api-secret-output.t - pins for issue 861 defects 3 and narrowed 1b
+t/1310-issue861-api-secret-output.t - pins for issue 861 defects 3 and narrowed 1b
 
 =head1 PURPOSE
 
@@ -312,7 +312,7 @@ changes.
 Run it with prove from the repository root, with the built
 library on the include path:
 
-  prove -Ilib -Iblib/lib -Iblib/arch t/1304-issue861-api-secret-output.t
+  prove -Ilib -Iblib/lib -Iblib/arch t/1310-issue861-api-secret-output.t
 
 It drives CLI::API in-process in one hermetic HOME (the t/83
 shape) and the real bin/d2 in a second hermetic HOME (the
