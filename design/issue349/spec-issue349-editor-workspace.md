@@ -159,4 +159,6 @@ Update, issue 708 (20 Dec 2026): trued up to issue 687 - a missing ICON reads "A
 
 Update, issue 671 (20 Dec 2026), Ada pass 31: the blank introduction card claims only that this editor is blank, heading "Start a new page - here is what you actually have" and paragraph opening "This blank editor contains only two blocks", in every blank state, fresh or established with saved pages and no index. Nothing else changes; earlier notes are history and keep the sentences they recorded.
 
+Update, issue 827 (22 Dec 2026), Ada autopilot pass 44: the existing-page intro reads "the section list carries the state of every section it lists, on the page or not." - the section list ends at the highest code block present on the page, so the earlier claim of coverage up to CODE9999 does not stand. Earlier notes are history and keep the sentences they recorded.
+
 Update, issue 836 (24 Dec 2026): the How Tab works paragraph closes with "Every section named in the section list that is not on this page yet carries a purpose line there." This supersedes "Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one." The section list and all other guidance remain unchanged. Earlier notes are history and keep the sentences they recorded.
