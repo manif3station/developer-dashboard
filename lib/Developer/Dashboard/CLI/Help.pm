@@ -499,16 +499,26 @@ sub help_request {
         # action named nowhere and exit 0 (d2 files --bogus867 zzz867
         # help). Recover the first positional after such an option as
         # the action, so the fallback names it. A known option keeps
-        # its value: the token after it is a value, never an action.
+        # its value: the token after it is a value, never an action -
+        # and the same holds for a known option the recovery scan
+        # meets on its way to that positional.
         my %known_option = map { $_ => 1 } options_for( _canonical_command($command) );
         for my $index ( 0 .. $#before ) {
             my $token = $before[$index];
             next if !defined $token || $token !~ /^-/;
             ( my $option = $token ) =~ s/=.*\z//s;
             next if $known_option{$option};
-            for my $later ( $index + 1 .. $#before ) {
+            my $later = $index + 1;
+            while ( $later <= $#before ) {
                 my $candidate = $before[$later];
-                next if !defined $candidate || $candidate =~ /^-/;
+                $later++;
+                next if !defined $candidate;
+                if ( $candidate =~ /^-/ ) {
+                    ( my $met_option = $candidate ) =~ s/=.*\z//s;
+                    $later++
+                      if $known_option{$met_option} && $candidate !~ /=/;
+                    next;
+                }
                 @path = ($candidate);
                 last;
             }
