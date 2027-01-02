@@ -380,6 +380,20 @@ subtest 'defect 4: with no helper standing, the macmenu collector is not silentl
     );
     my ( $home, $paths, $config ) = _fixture_home(@jobs);
 
+    # The lock seam is set to this fixture's lock path before the
+    # first render, and the same path serves the live-record and
+    # zero-boundary cases below: every standing judgement in this
+    # subtest reads the fixture's record state, never the record
+    # of the account running the suite (issue 871).
+    my $lock_file = File::Spec->catfile( $home, 'system-menu.lock' );
+    my $write_lock = sub {
+        my ($record) = @_;
+        open my $lfh, '>', $lock_file or die "write lock record: $!";
+        print {$lfh} $record;
+        close $lfh;
+    };
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock_file;
+
     require Developer::Dashboard::Collector;
     my $collector = Developer::Dashboard::Collector->new( paths => $paths );
     for my $name (qw(nohelp plain stopped)) {
@@ -450,15 +464,9 @@ subtest 'defect 4: with no helper standing, the macmenu collector is not silentl
     # lock-path seam into this fixture; the live-record premises
     # first prove the staged record governs the judgement on both
     # surfaces, so the zero cells cannot pass vacuously on an
-    # unread seam.
-    my $lock_file = File::Spec->catfile( $home, 'system-menu.lock' );
-    my $write_lock = sub {
-        my ($record) = @_;
-        open my $lfh, '>', $lock_file or die "write lock record: $!";
-        print {$lfh} $record;
-        close $lfh;
-    };
-    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock_file;
+    # unread seam. The seam and the record writer stand from
+    # before the first render above; the same fixture path serves
+    # here.
 
     $write_lock->("spawning $$\n");
     my $live_rendered = do {
