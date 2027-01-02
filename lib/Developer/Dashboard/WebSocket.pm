@@ -2401,15 +2401,20 @@ sub _consume_frames {
             if (   ( $opcode == 0 && !defined $client->{frag_opcode} )
                 || ( $opcode != 0 && defined $client->{frag_opcode} ) )
             {
-                # Issue 752: keep the protocol close behind pending
-                # output until it drains or the shared bound passes.
-                # The draining phase stops reads and routing at once,
-                # while avoiding an abnormal 1006 drop on EAGAIN.
-                _begin_draining_close(
-                    $state, $client, 1002, '',
-                    $cfg->{liveness_seconds}, Time::HiRes::time()
-                );
-                _flush_client( $state, $client );
+                # Issue 869: this seat ends loudly through
+                # _fail_frame_layer, like the other frame-layer
+                # errors - the counted line lands, and a latched
+                # output overflow keeps its 4002 d2-overflow close
+                # at its server priority instead of an ordinary
+                # 1002. The draining close inside it keeps the
+                # protocol close behind pending output until it
+                # drains or the shared bound passes (issue 752),
+                # stops reads and routing at once, and avoids an
+                # abnormal 1006 drop on EAGAIN.
+                _fail_frame_layer( $cfg, $state, $client,
+                    $opcode == 0
+                    ? 'a continuation frame arrived with no fragmented message in progress'
+                    : 'a data frame arrived while a fragmented message was incomplete' );
                 return;
             }
             if ( $opcode != 0 ) {
