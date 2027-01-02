@@ -224,17 +224,21 @@ STUB
 # this leg, so the pin judges the selection point itself:
 # Makefile.PL must not select the Windows helper source for a
 # build. The shipped-artefact judgement for the same helper, in
-# the defect 1 subtest above, runs on every leg.
+# the defect 1 subtest above, runs on every leg. The selection is
+# judged in every quote spelling ('...', "..." and q{...}): the
+# hostile read of the fix found a q{}-spelled splice of the
+# MSWin32 branch reddened nothing under single-quote-only
+# patterns (Nora's hostile read, issue 871).
 # ----------------------------------------------------------------
 
 my $makefile_pl = _slurp( _repo_path('Makefile.PL') );
 
 subtest 'defect 1: Makefile.PL does not select the Windows helper for a build' => sub {
     plan tests => 2;
-    like( $makefile_pl, qr/\$helper_source\s*=\s*'native\/system_menu_helper_mac\.m'/,
-        'positive control: Makefile.PL still selects the supported macOS helper source' );
-    unlike( $makefile_pl, qr/\$helper_source\s*=\s*'native\/system_menu_helper_win\.c'/,
-        'defect 1: Makefile.PL does not select native/system_menu_helper_win.c as a helper source' );
+    like( $makefile_pl, qr/\$helper_source\s*=\s*(?:'native\/system_menu_helper_mac\.m'|"native\/system_menu_helper_mac\.m"|q\{native\/system_menu_helper_mac\.m\})/,
+        'positive control: Makefile.PL still selects the supported macOS helper source, in any quote spelling' );
+    unlike( $makefile_pl, qr/\$helper_source\s*=\s*(?:'native\/system_menu_helper_win\.c'|"native\/system_menu_helper_win\.c"|q\{native\/system_menu_helper_win\.c\})/,
+        'defect 1: Makefile.PL does not select native/system_menu_helper_win.c as a helper source, in any quote spelling' );
 };
 
 # ----------------------------------------------------------------
