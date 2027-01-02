@@ -269,8 +269,8 @@ PKG_CONFIG_FIXTURE
                 chdir $original or die "Unable to return to $original: $!";
                 return $exit;
             };
-            is( $available_exit, 0,
-                'Linux configure succeeds when GTK/Ayatana modules are available and the helper is required' )
+            isnt( $available_exit, 0,
+                'Linux configure fails when GTK/Ayatana modules are available and the helper is required: the helper is unsupported on Linux' )
               or diag("stdout:\n$available_stdout\nstderr:\n$available_stderr");
             $generated_makefile = _slurp( File::Spec->catfile( $fixture, 'Makefile' ) );
             unlike( $generated_makefile, qr/^build-system-menu-helper:/m,
