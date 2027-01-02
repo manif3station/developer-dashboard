@@ -65,8 +65,13 @@ jobs:
 
       - name: Add 127.0.0.2 loopback alias for the D2 serve binds
         run: |
-          sudo ifconfig lo0 alias 127.0.0.2 up
-          ifconfig lo0 | grep '127.0.0.2'
+          sudo ifconfig lo0 alias 127.0.0.2 netmask 255.255.255.255
+          if ifconfig lo0 | grep -q '127\.0\.0\.2'; then
+            echo "loopback alias 127.0.0.2 present on lo0"
+          else
+            echo "::warning::loopback alias 127.0.0.2 NOT visible on lo0 after the ifconfig alias step - D2 serve binds to 127.0.0.2 will fail; lo0 state follows"
+            ifconfig lo0 || true
+          fi
 
       - name: Run Issue 862 deciding pack on macOS
         shell: bash
@@ -79,9 +84,14 @@ jobs:
             set -o pipefail
             prove -j 8 -b -lv "$f" 2>&1 | tee "/tmp/862-$base.tap.txt"
             rc=${PIPESTATUS[0]}
+            tee_rc=${PIPESTATUS[1]}
             set -e
-            echo "$f prove exit $rc"
+            echo "$f prove exit $rc, TAP capture (tee) exit $tee_rc"
             if [ "$rc" != "0" ]; then rc_all=1; fi
+            if [ "$tee_rc" != "0" ] || [ ! -s "/tmp/862-$base.tap.txt" ]; then
+              echo "::error::TAP capture failed for $f (tee exit $tee_rc) - this file is NOT evidenced"
+              rc_all=1
+            fi
             echo "::endgroup::"
           done
           exit $rc_all
@@ -90,6 +100,13 @@ jobs:
         if: always()
         shell: bash
         run: |
+          capture_missing=0
+          for base in 1304-issue862-serve-bind-persistence 88-web-server-coverage 17-web-server-ssl; do
+            if [ ! -s "/tmp/862-$base.tap.txt" ]; then
+              echo "## ERROR: TAP capture /tmp/862-$base.tap.txt missing or empty - that file is NOT evidenced" >> "$GITHUB_STEP_SUMMARY"
+              capture_missing=1
+            fi
+          done
           for tap in /tmp/862-*.tap.txt; do
             [ -f "$tap" ] || continue
             total=$(grep -cE '^(ok|not ok) ' "$tap" || true)
@@ -98,6 +115,20 @@ jobs:
             echo "## $tap: $total tests, $fails failed, $skips skipped" >> "$GITHUB_STEP_SUMMARY"
           done
           echo "--- t/1304 deciding cells on macOS (selected by description: D2b one-off serve, D3 plain serve) ---" >> "$GITHUB_STEP_SUMMARY"
-          grep -E '^(ok|not ok) [0-9]+ - D2b: one-off serve with ' /tmp/862-1304-issue862-serve-bind-persistence.tap.txt >> "$GITHUB_STEP_SUMMARY" || true
-          grep -E '^(ok|not ok) [0-9]+ - D3: plain serve inside the project exits 0' /tmp/862-1304-issue862-serve-bind-persistence.tap.txt >> "$GITHUB_STEP_SUMMARY" || true
+          d2b_line=$(grep -E '^(ok|not ok) [0-9]+ - D2b: one-off serve with ' /tmp/862-1304-issue862-serve-bind-persistence.tap.txt || true)
+          if [ -n "$d2b_line" ]; then
+            echo "$d2b_line" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## WARNING: no match for 'D2b: one-off serve with' in the t/1304 TAP capture - deciding cell NOT evidenced" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          d3_line=$(grep -E '^(ok|not ok) [0-9]+ - D3: plain serve inside the project exits 0' /tmp/862-1304-issue862-serve-bind-persistence.tap.txt || true)
+          if [ -n "$d3_line" ]; then
+            echo "$d3_line" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## WARNING: no match for 'D3: plain serve inside the project exits 0' in the t/1304 TAP capture - deciding cell NOT evidenced" >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "A skip-only green is not proof: a file whose skips equal its total proved nothing." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$capture_missing" != "0" ]; then
+            echo "TAP capture missing for at least one pack file - failing the job" >&2
+            exit 1
+          fi
