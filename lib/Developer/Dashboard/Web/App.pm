@@ -1156,6 +1156,22 @@ sub dispatch_request {
           if $invalid_id;
     }
 
+    # Issue 866 D1/D2: a runtime custom route declared for this exact
+    # path is an operator override, not a fallback. It is served before
+    # the built-in patterns, so a built-in pattern no longer shadows a
+    # declared custom path and a built-in handler's result (404
+    # included) no longer stands over one. Skill custom routes keep
+    # the fallback order at the end of this dispatch, and a custom
+    # route's own re-dispatch (which carries its kind in the target
+    # path) does not re-enter this check.
+    if ( $method eq 'GET' && $path ne '/' && !$self->{_custom_route_redispatch} ) {
+        my $early_spec = $self->_skill_dispatcher->resolve_custom_route_path($path);
+        if ( $early_spec && ( $early_spec->{skill_name} // '' ) eq '' ) {
+            my $early_route = $self->_custom_skill_route_response( %args, route_path => $path );
+            return $early_route if $early_route;
+        }
+    }
+
     return $self->root_response(%args) if $path eq '/';
     return $self->authorized_login_redirect_response(%args) if $path eq '/login';
     return $self->apps_redirect_response(%args) if $path eq '/apps';
@@ -7553,8 +7569,10 @@ sub _resolve_skill_route_spec {
 }
 
 # _custom_skill_route_response(%args)
-# Resolves one non-smart custom skill route path after all primary routes have
-# already declined to handle the request.
+# Resolves one non-smart custom route path. Runtime custom routes are
+# served by dispatch_request before the primary routes (issue 866);
+# skill custom routes still resolve here after the primary routes have
+# declined to handle the request.
 # Input: normalized request metadata plus route_path.
 # Output: response array reference or undef when no custom skill route matches.
 sub _custom_skill_route_response {
@@ -7576,6 +7594,7 @@ sub _custom_skill_route_response {
             $dispatch_path = '/' . $kind . '/' . ( $spec->{file} // '' );
         }
         return if $dispatch_path eq '';
+        local $self->{_custom_route_redispatch} = 1;
         return $self->dispatch_request(
             %args,
             path => $dispatch_path,
