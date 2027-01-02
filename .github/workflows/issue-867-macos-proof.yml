@@ -14,7 +14,8 @@ name: Issue 867 macOS fallback proof
 # stand as proof.
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    branches:
+      - master
   workflow_dispatch:
 
 permissions:
@@ -27,8 +28,9 @@ concurrency:
 jobs:
   macos-fallback-proof:
     name: macOS 15 fallback (867 pack)
+    if: github.event_name != 'pull_request' || github.head_ref == 'proof/issue867-macos-fallback'
     runs-on: macos-15
-    timeout-minutes: 90 # trigger via git push
+    timeout-minutes: 90
     steps:
       - name: Check out proof branch head
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
