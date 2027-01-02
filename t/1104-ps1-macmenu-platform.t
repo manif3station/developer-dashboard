@@ -146,6 +146,13 @@ my ( $home, $paths, $config, $store ) = _fixture_home();
 my $mac_rec = $store->get_indicator('macprobe');
 ok( $mac_rec && $mac_rec->{macmenu}, 'premise: the synced record carries macmenu true' );
 
+# The no-helper cells below judge this fixture's own record state,
+# so the lock seam points at a path inside the fixture home where
+# no record stands: a helper record on the account running the
+# suite must not reach them (issue 871).
+my $no_helper_lock = File::Spec->catfile( $home, 'no-helper-standing.lock' );
+local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $no_helper_lock;
+
 my $prompt = Developer::Dashboard::Prompt->new(
     paths      => $paths,
     indicators => $store,

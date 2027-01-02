@@ -228,6 +228,12 @@ SKIP: {
 # -------------------------------------------------------------------
 my $home2 = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home2;
+# This case stands no helper, judged on its own record state: the
+# lock seam points at a path inside the fixture home where no
+# record stands, so a helper record on the account running the
+# suite cannot reach the renders (issue 871).
+local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} =
+  File::Spec->catfile( $home2, 'no-helper-standing.lock' );
 chdir $home2 or die "Unable to chdir to $home2: $!";
 my $paths2 = Developer::Dashboard::PathRegistry->new(
     home            => $home2,
