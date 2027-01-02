@@ -130,7 +130,13 @@ sub run_outputs {
 }
 
 {
-    my @sep = map { chr } ( 33 .. 47, 58 .. 64, 91 .. 96, 123 .. 126 );
+    # The separator is generated from the byte range itself: every
+    # byte value except the grammar's own digits (a digit there
+    # makes a genuine CODE number, judged by the order cells) sits
+    # in the separator position singly beside CODE1. Any
+    # one-character tolerance in that position - punctuation,
+    # whitespace, letter, control or high byte - reds here.
+    my @sep = map { chr } grep { $_ < 48 || $_ > 57 } ( 0 .. 255 );
     my @codes = map { { id => 'CODE' . $_ . '1', body => 'print "BAD|";' } } @sep;
     push @codes, { id => 'CODE1', body => 'print "ONE|";' };
     my $battery = Developer::Dashboard::PageDocument->from_hash( {
@@ -140,9 +146,25 @@ sub run_outputs {
     } );
     my $bout = run_outputs($battery);
     is( $bout, 'ONE|',
-        'item1 battery: every printable punctuation separator generated singly beside CODE1 runs nothing' );
+        'item1 battery: every byte-value separator generated singly beside CODE1 runs nothing' );
     unlike( $bout, qr/BAD/,
         'item1 battery: no generated-separator block output appears at all' );
+
+    my $multi = Developer::Dashboard::PageDocument->from_hash( {
+        id    => 'prov865f',
+        title => 'Provider 865 doubled and trailing separators',
+        meta  => { codes => [
+            { id => 'CODE--1', body => 'print "DOUBLE|";' },
+            { id => 'CODE!!1', body => 'print "DOUBLE|";' },
+            { id => 'CODE1!',  body => 'print "TRAIL|";' },
+            { id => 'CODE1',   body => 'print "ONE|";' },
+        ] },
+    } );
+    my $mout = run_outputs($multi);
+    is( $mout, 'ONE|',
+        'item1 battery: doubled and trailing separator forms do not run beside CODE1' );
+    unlike( $mout, qr/DOUBLE|TRAIL/,
+        'item1 battery: no doubled or trailing separator output appears at all' );
 }
 
 # ---------------------------------------------------------------- item 2
@@ -325,6 +347,28 @@ sub stash_roundtrip {
             'item5 battery extended: control-character and non-ASCII keys, singly and in combination, round-trip beside a plain key, whole stash intact' );
     }
 
+    {
+        # The non-ASCII arm is generated from classes, not named
+        # points: every byte value singly in a key (which sweeps
+        # chr 0, the C1 controls and the whole Latin-1 range,
+        # NBSP included), plus astral and wide representatives
+        # beyond the byte range. A quoting fix enumerating exactly
+        # the earlier batteries' classes reds here.
+        my %full_state = ( plain => 1 );
+        my $n = 300;
+        $full_state{ 'a' . chr($_) . 'b' } = $n++ for ( 0 .. 255 );
+        $full_state{ 'a' . chr(0x1F600) . 'b' } = 900;
+        $full_state{ 'a' . chr(0x2028) . 'b' }  = 901;
+        $full_state{ 'a' . chr(0x2019) . 'b' }  = 902;
+        $full_state{ 'a' . chr(0x263A) . 'b' }  = 903;
+        $full_state{ 'a' . chr(0x4E2D) . 'b' }  = 904;
+        my $combo = join '', map { 'x' . chr($_) } ( 0 .. 255 );
+        $combo .= chr(0x1F600) . chr(0x2028);
+        $full_state{$combo} = 999;
+        is_deeply( stash_roundtrip( \%full_state ), \%full_state,
+            'item5 battery full range: every byte value, C1 and Latin-1 ranges, and astral and wide keys round-trip beside a plain key, whole stash intact' );
+    }
+
     my $json_state = JSON::PP->new->decode('{"my-key": 7, "plain": 1}');
     is_deeply( stash_roundtrip($json_state), { 'my-key' => 7, plain => 1 },
         'item5: a JSON-authored stash survives its canonical save' );
@@ -438,7 +482,10 @@ third re-attack remainders, closed battery-shaped: a separator-family
 id battery for item 1 and a printable-punctuation key battery for item 5,
 as are her fourth re-attack remainders: the id battery is now generated
 from the printable punctuation class, and the key battery extends past
-printable ASCII to control-character and non-ASCII keys.
+printable ASCII to control-character and non-ASCII keys, as are her
+fifth re-attack remainders: the id battery now generates its separator
+from the whole byte range, and the key battery generates its non-ASCII
+arm from the byte, C1 and Latin-1 ranges plus astral and wide keys.
 
 =head1 EXAMPLES
 
