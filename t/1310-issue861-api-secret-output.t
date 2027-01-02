@@ -43,7 +43,7 @@
 # A third block below stages corrupt records (undecodable
 # bytes, an unreadable file) and judges the replace.
 #
- use strict;
+use strict;
 use warnings;
 
 use Capture::Tiny qw(capture);
@@ -426,33 +426,55 @@ sub clean_of {
       or diag("output: $cor_out");
 
     # --- Shape 2: a standing record file that cannot be opened ---
+    # Root guard (Gitar point (d) on PR 889): root reads through
+    # chmod 0000, so on a root-run leg the unreadable road is
+    # never staged and these cells would judge an ordinary
+    # healthy-record replace. When the shape cannot be staged -
+    # the run is root, the chmod fails, or the file stays
+    # readable after it - the four cells skip by name instead
+    # of greening on an unstaged road.
     my ( $unr_create_out, $unr_create_exit ) =
       $run_d2->( 'auth', 'add-user', 'unr861', 'first-pass-unr' );
-    my $unr_file = $record_file->('unr861');
-    chmod 0000, $unr_file;
-    my ( $unr_err, $unr_user ) = $load_user->('unr861');
-    ok( $unr_create_exit == 0 && -f $unr_file && $unr_err ne '' && !defined $unr_user,
-        'premise: a standing record made unreadable makes get_user die (the unreadable shape of the same road)' )
-      or diag("create exit $unr_create_exit, get_user error: $unr_err");
+    my $unr_file     = $record_file->('unr861');
+    my $unr_chmod_ok = chmod 0000, $unr_file;
+    my $unr_skip     = '';
+    if ( $> == 0 ) {
+        $unr_skip = 'running as root (euid 0): root reads through chmod 0000';
+    }
+    elsif ( !$unr_chmod_ok ) {
+        $unr_skip = "chmod 0000 on the staged record file failed: $!";
+    }
+    elsif ( -r $unr_file ) {
+        $unr_skip = 'the staged record file stays readable after chmod 0000';
+    }
+  SKIP: {
+        skip "unreadable-record shape not staged: $unr_skip", 4
+          if $unr_skip;
 
-    my ( $unr_out, $unr_exit ) =
-      $run_d2->( 'auth', 'add-user', 'unr861', 'second-pass-unr' );
-    is( $unr_exit, 0,
-        '(1b corrupt) add-user over an unreadable record exits 0 instead of dying pre-write' )
-      or diag("exit $unr_exit, output: $unr_out");
-    ok( $unr_out =~ $signal,
-        '(1b corrupt) the add-user output over an unreadable record carries the replace signal' )
-      or diag("output: $unr_out");
+        my ( $unr_err, $unr_user ) = $load_user->('unr861');
+        ok( $unr_create_exit == 0 && -f $unr_file && $unr_err ne '' && !defined $unr_user,
+            'premise: a standing record made unreadable makes get_user die (the unreadable shape of the same road)' )
+          or diag("create exit $unr_create_exit, get_user error: $unr_err");
 
-    my ( $unr_post_err, $unr_post ) = $load_user->('unr861');
-    $unr_post ||= {};
-    ok( $unr_post_err eq ''
-          && length( $unr_post->{salt} || '' ) >= 32
-          && length( $unr_post->{password_hash} || '' ) >= 32
-          && $auth->verify_user( username => 'unr861', password => 'second-pass-unr' )
-          && !$auth->verify_user( username => 'unr861', password => 'first-pass-unr' ),
-        '(1b corrupt) the record stored over the unreadable one is healthy: the new password verifies and the old one is refused' )
-      or diag("get_user error: $unr_post_err");
+        my ( $unr_out, $unr_exit ) =
+          $run_d2->( 'auth', 'add-user', 'unr861', 'second-pass-unr' );
+        is( $unr_exit, 0,
+            '(1b corrupt) add-user over an unreadable record exits 0 instead of dying pre-write' )
+          or diag("exit $unr_exit, output: $unr_out");
+        ok( $unr_out =~ $signal,
+            '(1b corrupt) the add-user output over an unreadable record carries the replace signal' )
+          or diag("output: $unr_out");
+
+        my ( $unr_post_err, $unr_post ) = $load_user->('unr861');
+        $unr_post ||= {};
+        ok( $unr_post_err eq ''
+              && length( $unr_post->{salt} || '' ) >= 32
+              && length( $unr_post->{password_hash} || '' ) >= 32
+              && $auth->verify_user( username => 'unr861', password => 'second-pass-unr' )
+              && !$auth->verify_user( username => 'unr861', password => 'first-pass-unr' ),
+            '(1b corrupt) the record stored over the unreadable one is healthy: the new password verifies and the old one is refused' )
+          or diag("get_user error: $unr_post_err");
+    }
 
     # --- Control: a corrupt record under a different name ---
     my $other =
