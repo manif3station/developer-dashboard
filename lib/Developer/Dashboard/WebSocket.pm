@@ -2270,6 +2270,40 @@ sub _spawn_bytes {
     return Encode::is_utf8($text) ? Encode::encode_utf8($text) : $text;
 }
 
+# _fail_frame_layer($cfg, $state, $client, $what)
+# Issue 869: the loud end for a frame-layer protocol error.
+# What stood before was a bare _drop_client: the peer saw a
+# plain TCP close (1006 on its side, indistinguishable from a
+# network failure) and the server recorded nothing. The ruling
+# gives these errors the counted-drop shape the TLS seats
+# already use: the drop is counted and logged through
+# _note_counted, and the peer first receives a protocol close
+# frame carrying 1002 through the bounded draining close, so
+# the close is on the wire before the transport ends and
+# nothing is routed on the way.
+# A client whose output overflow is already latched keeps
+# that ending: the same latch check the sibling loud closes
+# make - the close is the latched 4002 d2-overflow at its
+# server priority, not an ordinary 1002, and the counted
+# line above still lands either way.
+# Input: configuration, serving state, client record, and a
+#        short statement of the error shape.
+# Output: nothing.
+sub _fail_frame_layer {
+    my ( $cfg, $state, $client, $what ) = @_;
+    _note_counted( $state, 'frame_errors',
+        "a frame-layer protocol error ended the connection: $what" );
+    my $overflow = $client->{overflow} ? 1 : 0;
+    _begin_draining_close(
+        $state, $client,
+        $overflow ? 4002 : 1002,
+        $overflow ? 'd2-overflow' : '',
+        ( $state->{cfg} || {} )->{liveness_seconds},
+        _monotonic_now(), $overflow );
+    _flush_client( $state, $client );
+    return;
+}
+
 # _consume_frames($cfg, $state, $client, $collectors, $sessions, $dispatcher)
 # Parses and acts on every complete frame in the client's in-buffer:
 # text messages go to the subscription router decoded once
@@ -2277,7 +2311,9 @@ sub _spawn_bytes {
 # unjudged bytes), a close is
 # answered with a close and drops the client, a ping is answered
 # with a pong. Fragmented messages are accumulated until their
-# final fragment.
+# final fragment. A frame-layer protocol error (a parser refusal,
+# a fragmented message over the cap, a reserved opcode) ends
+# loudly through _fail_frame_layer (issue 869).
 # Input: configuration, serving state, client record, and the
 #        worker-side helpers.
 # Output: nothing.
@@ -2287,7 +2323,8 @@ sub _consume_frames {
         my ( $consumed, $fin, $opcode, $payload ) = _parse_frame( $client->{in} );
         last if !defined $consumed;
         if ( $consumed < 0 ) {    # beyond the payload cap, or a protocol error
-            _drop_client( $cfg, $state, $client );
+            _fail_frame_layer( $cfg, $state, $client,
+                'a frame failed strict parsing (an RSV bit set, an unmasked frame, a non-minimal length, a declared payload over the cap, or a fragmented or oversized control frame)' );
             return;
         }
         substr( $client->{in}, 0, $consumed ) = '';
@@ -2364,15 +2401,20 @@ sub _consume_frames {
             if (   ( $opcode == 0 && !defined $client->{frag_opcode} )
                 || ( $opcode != 0 && defined $client->{frag_opcode} ) )
             {
-                # Issue 752: keep the protocol close behind pending
-                # output until it drains or the shared bound passes.
-                # The draining phase stops reads and routing at once,
-                # while avoiding an abnormal 1006 drop on EAGAIN.
-                _begin_draining_close(
-                    $state, $client, 1002, '',
-                    $cfg->{liveness_seconds}, Time::HiRes::time()
-                );
-                _flush_client( $state, $client );
+                # Issue 869: this seat ends loudly through
+                # _fail_frame_layer, like the other frame-layer
+                # errors - the counted line lands, and a latched
+                # output overflow keeps its 4002 d2-overflow close
+                # at its server priority instead of an ordinary
+                # 1002. The draining close inside it keeps the
+                # protocol close behind pending output until it
+                # drains or the shared bound passes (issue 752),
+                # stops reads and routing at once, and avoids an
+                # abnormal 1006 drop on EAGAIN.
+                _fail_frame_layer( $cfg, $state, $client,
+                    $opcode == 0
+                    ? 'a continuation frame arrived with no fragmented message in progress'
+                    : 'a data frame arrived while a fragmented message was incomplete' );
                 return;
             }
             if ( $opcode != 0 ) {
@@ -2380,7 +2422,8 @@ sub _consume_frames {
                 $client->{frag_data}   = '';
             }
             if ( length( $client->{frag_data} ) + length($payload) > MAX_FRAME_PAYLOAD ) {
-                _drop_client( $cfg, $state, $client );
+                _fail_frame_layer( $cfg, $state, $client,
+                    'a fragmented message grew past the payload cap' );
                 return;
             }
             $client->{frag_data} .= $payload;
@@ -2421,7 +2464,8 @@ sub _consume_frames {
             # A reserved opcode (3 to 7, 11 to 15) names no frame this
             # protocol speaks: a protocol error, closing the
             # connection like the other frame-layer errors.
-            _drop_client( $cfg, $state, $client );
+            _fail_frame_layer( $cfg, $state, $client,
+                "a frame carried the reserved opcode $opcode" );
             return;
         }
     }
@@ -2452,8 +2496,9 @@ sub _parse_frame {
     my $offset  = 2;
     # Issue 752: RFC 6455 requires the minimal length encoding,
     # so a length a shorter form can hold is a frame error in
-    # this seat, like RSV or a missing mask - the connection is
-    # dropped, no close code invented.
+    # this seat, like RSV or a missing mask. The parser only
+    # reports the error; the caller answers it with the 1002
+    # protocol close (issue 869, _fail_frame_layer).
     if ( $length == 126 ) {
         return if length $buffer < $offset + 2;
         $length = unpack 'n', substr( $buffer, $offset, 2 );
