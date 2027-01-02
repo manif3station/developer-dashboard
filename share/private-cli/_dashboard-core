@@ -894,7 +894,17 @@ elsif ( $cmd eq 'collector' ) {
         exit 0;
     }
     elsif ( $action eq 'status' ) {
+        # Issue 898: the strict road (the 867 pattern). This
+        # road takes no options: an option-shaped name
+        # argument or any trailing argument is refused -
+        # GetOptions names the unknown option on stderr and
+        # the road dies with the status usage, warning plus
+        # non-zero exit, nothing on stdout - instead of the
+        # silent ignore that printed an empty result.
+        my $parsed = GetOptionsFromArray( \@ARGV );
+        die "Usage: d2 collector status <name>\n" if !$parsed;
         my $name = shift @ARGV || die "Usage: d2 collector status <name>\n";
+        die "Usage: d2 collector status <name>\n" if @ARGV;
         print json_encode( $collectors->read_status($name) || {} );
         exit 0;
     }
