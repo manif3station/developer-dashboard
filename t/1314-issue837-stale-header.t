@@ -296,6 +296,44 @@ my $stale_rec = stage( 'staleok837',
     }
 }
 
+# The same two treatments on a non-ok road (Sana's delta
+# attack round 2 fault 1, 2 Jan 2027): the icon cells
+# staged the ok road only, so a per-state split - icon
+# from is_stale for ok, a copied age rule for error,
+# running and missing - passed whole. One non-ok road
+# staged at both treatments closes the class; the error
+# road is the one the ticket's own stale cells stand on.
+{
+    my $rec  = stage( 'edgeerr837',
+        status => 'error', managed_by_collector => 1, updated_at => $now - 400 );
+    my $item = header_item($rec);
+    ok( $store->is_stale($rec) && $item->{state} eq 'stale'
+          && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $RED,
+        '837 boundary: the icon of a just-stale error indicator (400 seconds) follows the definition beside the state, not the fresh red' )
+      or diag "icon $item->{status} state $item->{state}";
+}
+{
+    my $rec = stage( 'moveerr837',
+        status => 'error', managed_by_collector => 1, updated_at => $now - 200 );
+    my $item;
+    {
+        local *Developer::Dashboard::IndicatorStore::is_stale = sub {
+            my ( $self, $item, %opts ) = @_;
+            return if ref($item) ne 'HASH';
+            return 1 if $item->{stale};
+            my $max_age = defined $opts{max_age} ? $opts{max_age} : 120;
+            return if !$item->{updated_at};
+            return ( time - $item->{updated_at} ) > $max_age ? 1 : 0;
+        };
+        my $verdict = $store->is_stale($rec);
+        $item = header_item($rec);
+        ok( $verdict && $item->{state} eq 'stale'
+              && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $RED,
+            '837 definition-move: with is_stale redefined in-process, the error icon follows the redefined definition beside the state - an icon split by status keeps its copied rule here and reds' )
+          or diag "icon $item->{status} state $item->{state}";
+    }
+}
+
 # ------------------------------------------------------------------
 # Requirement 2: rendering stale changes nothing stored.
 # ------------------------------------------------------------------
