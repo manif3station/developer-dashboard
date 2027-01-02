@@ -99,6 +99,20 @@ sub run_outputs {
         'item1: near-miss ids CODE1x, code2 and CODE 3 do not run on the provider road' );
     unlike( $nout, qr/TRAILX|LOWER|SPACED/,
         'item1: no near-miss block output appears at all' );
+
+    my $nodigit = Developer::Dashboard::PageDocument->from_hash( {
+        id    => 'prov865c',
+        title => 'Provider 865 no-digit',
+        meta  => { codes => [
+            { id => 'CODE',  body => 'print "NODIGIT|";' },
+            { id => 'CODE1', body => 'print "ONE|";' },
+        ] },
+    } );
+    my $dout = run_outputs($nodigit);
+    is( $dout, 'ONE|',
+        'item1: the no-digit id CODE does not run beside CODE1 on the provider road' );
+    unlike( $dout, qr/NODIGIT/,
+        'item1: no no-digit block output appears at all' );
 }
 
 # ---------------------------------------------------------------- item 2
@@ -235,6 +249,15 @@ sub stash_roundtrip {
     is_deeply( stash_roundtrip( { 'a=>b' => 7, plain => 1 } ),
         { 'a=>b' => 7, plain => 1 },
         'item5: an arrow key round-trips beside a plain key, whole stash intact' );
+    is_deeply( stash_roundtrip( { 'a:b' => 8, plain => 1 } ),
+        { 'a:b' => 8, plain => 1 },
+        'item5: a colon key round-trips beside a plain key, whole stash intact' );
+    is_deeply( stash_roundtrip( { 'a,b' => 9, plain => 1 } ),
+        { 'a,b' => 9, plain => 1 },
+        'item5: a comma key round-trips beside a plain key, whole stash intact' );
+    is_deeply( stash_roundtrip( { '' => 10, plain => 1 } ),
+        { '' => 10, plain => 1 },
+        'item5: an empty key round-trips beside a plain key, whole stash intact' );
 
     my $json_state = JSON::PP->new->decode('{"my-key": 7, "plain": 1}');
     is_deeply( stash_roundtrip($json_state), { 'my-key' => 7, plain => 1 },
@@ -340,7 +363,9 @@ implementation lands on this branch.
 Issue 865 and PR 886. The pins were attacked by Faye as second
 tester; her five faults (near-miss ids, separator-line body and
 arrayref entry, extra STASH key forms, empty long-home ddfile,
-and this missing POD) are corrected in this file.
+and this missing POD) are corrected in this file, as are her
+delta re-attack remainders (the no-digit CODE id, and the colon,
+comma and empty STASH keys).
 
 =head1 EXAMPLES
 
