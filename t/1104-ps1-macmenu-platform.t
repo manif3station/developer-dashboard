@@ -28,6 +28,7 @@ use utf8;
 
 use Config ();
 use File::Path qw(make_path);
+use File::Temp qw(tempdir);
 use File::Spec;
 use Test::More;
 
@@ -228,6 +229,114 @@ for my $platform ( 'ubuntu', 'linux', 'windows', undef ) {
     unlike( $flat, qr/macprobe/, 'menu (ubuntu): no menu item carries the macmenu collector' );
 }
 
+
+# Issue 871 (CodeRabbit Major 4): the C ps1 engine takes the
+# standing rule. The engine's macos branch is compile-time, so
+# the gated skip's runtime on a real Mac is UNRUN on this leg -
+# named here, not claimed. What this leg can judge, it judges
+# executed: the engine's own system_menu_helper_standing(),
+# compiled from the shipped header, must answer exactly as the
+# Perl function answers on the same staged records, case for
+# case; and the wiring that consults it in indicator_parts is
+# judged on the header text, in the shape of t/1081's guard
+# pins. A restore of the unconditional skip - the standing
+# consult gone from the render path - reds the wiring cells,
+# and a standing rule that drifts from the Perl rule reds the
+# battery.
+{
+    require Developer::Dashboard::Platform;
+
+    my $header_path = File::Spec->catfile( $REPO, 'xlib', 'Ps1Engine.h' );
+    my $header_src  = do {
+        open my $hh, '<', $header_path or die "cannot read $header_path: $!";
+        local $/;
+        <$hh>;
+    };
+    my ($parts_body) = $header_src =~ /(static Parts indicator_parts\(.*?\n\}\n)/s;
+    ok( $parts_body, 'engine wiring premise: indicator_parts stands in the shipped header' );
+    ok( $parts_body && $parts_body =~ /system_menu_helper_standing\s*\(\s*\)/,
+        'engine wiring: indicator_parts consults the helper standing' );
+    ok( $parts_body
+          && $parts_body =~ /menu_helper_standing\s*=\s*platform && strcmp\(platform, "macos"\) == 0\s*\?\s*system_menu_helper_standing\(\) : 0/,
+        'engine wiring: the standing is judged once per render, for the macos platform only' );
+    ok( $parts_body
+          && $parts_body =~ /if \(menu_helper_standing && val_truthy\(hash_get\(indicator, "macmenu"\)\)\)/,
+        'engine wiring: the macmenu skip stands only while a helper stands' );
+
+    my $battery_lock = File::Spec->catfile( $home, 'engine-standing.lock' );
+    my $driver_dir   = tempdir( CLEANUP => 1 );
+    my $driver_src   = File::Spec->catfile( $driver_dir, 'standing_driver.c' );
+    my $driver_bin   = File::Spec->catfile( $driver_dir, 'standing_driver' );
+    {
+        open my $dfh, '>', $driver_src or die "cannot write $driver_src: $!";
+        print {$dfh} "#include <EXTERN.h>\n#include <perl.h>\n#include <XSUB.h>\n"
+          . "#include \"Ps1Engine.h\"\n"
+          . "int main(void) { printf(\"%d\\n\", system_menu_helper_standing()); return 0; }\n";
+        close $dfh;
+    }
+    my $ccopts = `$^X -MExtUtils::Embed -e ccopts`;
+    my $ldopts = `$^X -MExtUtils::Embed -e ldopts`;
+    chomp $ccopts;
+    chomp $ldopts;
+    my $xlib = File::Spec->catdir( $REPO, 'xlib' );
+    my $compile_log = File::Spec->catfile( $driver_dir, 'compile.log' );
+    my $compiled = system(
+        "$Config::Config{cc} -I$xlib $ccopts -o $driver_bin $driver_src $ldopts >$compile_log 2>&1"
+    ) == 0 && -x $driver_bin;
+
+  SKIP: {
+        skip 'the standing driver does not compile on this leg, so the engine battery cannot execute', 20
+          if !$compiled;
+
+        my $dead_pid = do {
+            my $child = fork();
+            die 'cannot fork for a dead pid' if !defined $child;
+            if ( $child == 0 ) { require POSIX; POSIX::_exit(0); }
+            waitpid( $child, 0 );
+            $child;
+        };
+
+        my @cases = (
+            [ 'no record',        undef,                0 ],
+            [ 'live pid',         $$,                   1 ],
+            [ 'spawning live',    "spawning $$",        1 ],
+            [ 'dead pid',         $dead_pid,            0 ],
+            [ 'garbage',          'abc',                0 ],
+            [ 'zero',             '0',                  0 ],
+            [ 'zeroes',           '000',                0 ],
+            [ 'spawning zero',    'spawning 0',         0 ],
+            [ 'negative',         '-5',                 0 ],
+            [ 'live with token',  "$$ 12345",           1 ],
+        );
+
+        for my $case (@cases) {
+            my ( $name, $content, $expected ) = @{$case};
+            if ( defined $content ) {
+                open my $lfh, '>', $battery_lock or die "cannot stage $battery_lock: $!";
+                print {$lfh} "$content\n";
+                close $lfh;
+            }
+            else {
+                unlink $battery_lock;
+            }
+            my $engine_verdict;
+            my $perl_verdict;
+            {
+                local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $battery_lock;
+                $perl_verdict = Developer::Dashboard::Platform::system_menu_helper_standing();
+                my $pid = open my $ofh, '-|', $driver_bin;
+                die "cannot run the standing driver: $!" if !$pid;
+                my $out = <$ofh>;
+                close $ofh;
+                $engine_verdict = defined $out ? $out : '';
+                $engine_verdict =~ s/\s+//g;
+            }
+            is( $perl_verdict, $expected, "perl standing rule ($name): reads $expected" );
+            is( $engine_verdict, "$expected", "engine standing rule ($name): matches the perl rule" );
+        }
+        unlink $battery_lock;
+    }
+}
 done_testing();
 
 __END__
