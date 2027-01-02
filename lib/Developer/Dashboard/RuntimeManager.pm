@@ -8825,6 +8825,33 @@ sub _supervise_one_collector {
     my $loop_job = $self->_loop_job_for_named_start($job);
     my $pid = eval { $self->{runner}->start_loop($loop_job) };
     my $start_error = $@;
+    if ( !$start_error && !defined $pid ) {
+        # Issue 733: a start that refused under REFUSE-AND-REPORT
+        # is not a restart and not a failure of the loop to stay
+        # up - a live unproven record stands in the way. The
+        # outcome is written blocked with attention raised and
+        # NO running verdict: the survivor's own record keeps
+        # its standing, and this collector's refusal never
+        # bricks the rest of the supervise round.
+        my $refusal = eval { $self->{runner}->last_start_refusal };
+        if ($refusal) {
+            $self->{collectors}->write_status(
+                $name,
+                {
+                    watchdog_attention_required              => 1,
+                    watchdog_last_error                      => $refusal,
+                    watchdog_last_unexpected_stop_at         => $observed_at,
+                    watchdog_last_unexpected_stop_at_epoch   => $observed_at_epoch,
+                    watchdog_restart_count                   => $restart_count,
+                    watchdog_restart_window_started_at       => $window_started_at,
+                    watchdog_restart_window_started_at_epoch => $window_started_epoch,
+                    watchdog_status                          => 'blocked',
+                }
+            );
+            $self->_log_collector_watchdog_event( $name, $refusal );
+            return { bucket => 'attention', entry => { name => $name, reason => $refusal } };
+        }
+    }
     my @cleanup_failures;
     if ( !$start_error && defined $pid && !$self->_collector_runtime_ready( $name, $pid ) ) {
         @cleanup_failures = $self->_stop_loop_failures($name);
@@ -9065,6 +9092,82 @@ sub _remove_collector_supervisor_targets {
     return $self->_set_collector_supervisor_targets( \@remaining );
 }
 
+# _collector_supervisor_start_refusal()
+# Issue 733 REFUSE-AND-REPORT gate for the supervisor road,
+# judged before any state rewrite and before any spawn: a live
+# pid named by the supervisor pidfile or state record that
+# identity proof cannot prove is this runtime's own supervisor
+# refuses, naming the record - the held pid, the supervisor
+# seat, what proof failed, and the remedy tied to the found
+# record. A proven holder never refuses: the running check is
+# its road. A dead or zombie holder never refuses: the
+# dead-record road is its road. A torn state record with no
+# live holder warns loud and lets the start proceed (the
+# supervisor mirror of the loop road's torn split). The gate
+# writes nothing.
+# Input: none.
+# Output: refusal message string, or undef when the start may
+# proceed.
+sub _collector_supervisor_start_refusal {
+    my ($self) = @_;
+    # The gate judges records, so it must never die on the
+    # record machinery itself: a manager whose record paths or
+    # state cannot be resolved has no live record standing in
+    # the seat, and the start proceeds on the ordinary road.
+    my $pidfile   = eval { $self->_collector_supervisor_pidfile };
+    my $statefile = eval { $self->_collector_supervisor_statefile };
+
+    my $state = eval { $self->_collector_supervisor_state };
+    my $state_hash = ref($state) eq 'HASH' ? $state : undef;
+
+    my $pidfile_pid;
+    if ( defined $pidfile && -f $pidfile ) {
+        my $recorded = eval {
+            open my $fh, '<', $pidfile or die "Unable to read $pidfile: $!";
+            local $/;
+            my $data = <$fh>;
+            CORE::close($fh);
+            $data;
+        };
+        if ( defined $recorded ) {
+            chomp $recorded;
+            $pidfile_pid = $recorded
+              if $recorded =~ /\A[1-9][0-9]*\z/;
+        }
+    }
+
+    my %seen;
+    my @candidates;
+    for my $pid ( $pidfile_pid, $state_hash ? $state_hash->{pid} : undef ) {
+        next if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/ || $seen{$pid}++;
+        push @candidates, $pid + 0;
+    }
+    for my $pid (@candidates) {
+        next if !kill 0, $pid;
+        next if Developer::Dashboard::CollectorRunner::_pid_is_zombie($pid);
+        return undef if $self->_is_collector_supervisor($pid);
+    }
+    for my $pid (@candidates) {
+        next if !kill 0, $pid;
+        next if Developer::Dashboard::CollectorRunner::_pid_is_zombie($pid);
+        # A record naming the starting process itself is stale
+        # by construction: this process is the starter, not the
+        # supervisor it is starting, so the named pid is proven
+        # not to hold the seat and the ordinary road replaces
+        # the record.
+        next if $pid == $$;
+        return sprintf
+          "d2: refusing to start the collector supervisor: live pid %d stands in the supervisor record (pidfile %s, state record %s) and no proof proves it is this runtime's own supervisor - the record is unproven and identity proof does not prove the holder is this runtime's collector supervisor. Nothing was spawned over it and its record files were left unchanged. To clear it, stop pid %d and remove the record files %s and %s, then start the supervisor again",
+          $pid, $pidfile, $statefile, $pid, $pidfile, $statefile;
+    }
+
+    if ( defined $statefile && -f $statefile && !$state_hash ) {
+        warn "d2: the collector supervisor state record $statefile is torn or unreadable; "
+          . "no live supervisor was discovered, so a fresh supervisor will be started and the torn record replaced\n";
+    }
+    return undef;
+}
+
 # _set_collector_supervisor_targets($names)
 # Replaces the persisted watchdog target set, starting or stopping the
 # supervisor process to match the desired collector fleet.
@@ -9076,6 +9179,14 @@ sub _set_collector_supervisor_targets {
     my @targets = $self->_normalized_collector_watch_names($names);
     if ( !@targets ) {
         return $self->_stop_collector_supervisor;
+    }
+
+    # Issue 733: the gate sits before the state rewrite below -
+    # a live unproven supervisor record refuses here, with both
+    # record files still byte-identical.
+    if ( my $refusal = $self->_collector_supervisor_start_refusal ) {
+        warn "$refusal\n";
+        return undef;
     }
 
     my $existing = $self->_collector_supervisor_state || {};
@@ -9149,12 +9260,27 @@ sub _set_collector_supervisor_targets {
 # Output: supervisor pid integer or undef when no watched targets exist.
 sub _start_collector_supervisor {
     my ($self) = @_;
+    # Issue 733: the direct start judges the record it found
+    # before it consults targets or spawns - a live unproven
+    # supervisor record refuses, naming the record.
+    if ( my $refusal = $self->_collector_supervisor_start_refusal ) {
+        warn "$refusal\n";
+        return undef;
+    }
     my $state = $self->_collector_supervisor_state || {};
     my @targets = $self->_normalized_collector_watch_names( $state->{watched_names} );
     return if !@targets;
 
     if ( my $running = $self->_collector_supervisor_running ) {
-        return $running;
+        # Issue 733: the direct start is the supervisor road's
+        # zombie judgement seam. A proven supervisor that is dead
+        # but unreaped is not returned as the running generation;
+        # the start falls through and spawns a fresh one. The
+        # running check itself keeps its proof shape for the
+        # targets caller, whose proven-supervisor control returns
+        # the recorded pid unchanged.
+        return $running
+          if !Developer::Dashboard::CollectorRunner::_pid_is_zombie($running);
     }
 
     require Developer::Dashboard::GoRoutine;
