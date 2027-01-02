@@ -368,6 +368,29 @@ sub _sweep_scoping {
     # value-flag letter (F4). And a path-qualified command
     # name is judged by its final path component, as a quoted
     # name already is (F5).
+    # Delta correction round six, Nora FAULTS 5: the next
+    # ring, all in the round-five machinery. The generator
+    # exemption now judges the opener line's head as well as
+    # its tail: a generator statement is a line whose first
+    # word is the Perl statement seat (return, print, or a
+    # my/our/state assignment the heredoc is the value of)
+    # and whose tail is the lone ; with at most a comment
+    # after it, so a trailing comment on a generator opener
+    # no longer collapses the master count and a semicolon
+    # on a shell opener no longer fires the exemption (F1).
+    # A backslash-quoted delimiter (<<\DDNOTE) queues its
+    # heredoc like the quoted and bare spellings (F2). A
+    # heredoc fed to an interpreter (bash, sh, zsh, fish,
+    # dash, pwsh, powershell, judged by final path component
+    # of the opener's command word) is not data: its body
+    # stays script to the scan; the blanking applies only
+    # where the body is a sink's input (F3). env joins the
+    # command-position treatment, its flag bundles, its
+    # value-flags' values and its assignment arguments
+    # skipped until the command word it names (F4). And an
+    # escaped backquote inside a backquote body opens a
+    # nested segment with its own stack marker, closed by
+    # the next escaped backquote (F5).
     my $read_command_text = sub {
         my ($text) = @_;
         my $out        = '';
@@ -452,6 +475,7 @@ sub _sweep_scoping {
                     $j++ if $j < $n;
                 }
                 else {
+                    $j++ if $j < $n && substr( $text, $j, 1 ) eq "\\";
                     while ( $j < $n && substr( $text, $j, 1 ) =~ /[A-Za-z0-9_.\-]/ ) {
                         $delim .= substr( $text, $j, 1 );
                         $j++;
@@ -460,7 +484,25 @@ sub _sweep_scoping {
                 if ( length $delim ) {
                     my $eol = index( $text, "\n", $j );
                     my $rest = $eol < 0 ? substr( $text, $j ) : substr( $text, $j, $eol - $j );
-                    push @hd_pending, [ $delim, $dash ] unless $rest =~ /\A;\s*\z/;
+                    my $ls   = $i ? rindex( $text, "\n", $i - 1 ) + 1 : 0;
+                    my $head = substr( $text, $ls, $i - $ls );
+                    my $generator
+                      = ( $head =~ /\A\s*(?:return|print)\b/
+                          || $head =~ /\A\s*(?:my|our|state)\b[^=]*=/ )
+                      && $rest =~ /\A;\s*(?:#.*)?\z/;
+                    my ($seat) = $head =~ /([^;|&()]+)\z/;
+                    $seat = "" unless defined $seat;
+                    my @words = grep { length } split /\s+/, $seat;
+                    shift @words
+                      while @words && $words[0] =~ /\A[A-Za-z_][A-Za-z0-9_]*=/;
+                    my $consumer = @words ? $words[0] : "";
+                    $consumer =~ s/\\//g;
+                    $consumer =~ s/['\"]//g;
+                    $consumer =~ s{\A.*/}{};
+                    my %interpreter = map { $_ => 1 }
+                      qw(bash sh zsh fish dash pwsh powershell);
+                    push @hd_pending, [ $delim, $dash ]
+                      unless $generator || $interpreter{$consumer};
                 }
             }
             $out .= $ch;
@@ -525,12 +567,25 @@ sub _sweep_scoping {
             }
             if ( $ch eq q{'} ) { $state = 'sq'; $cur .= $ch; $i++; next; }
             if ( $ch eq q{"} ) { $state = 'dq'; $cur .= $ch; $i++; next; }
+            if (   $ch eq "\\"
+                && $i + 1 < $n
+                && substr( $text, $i + 1, 1 ) eq "`"
+                && @stack
+                && ( $stack[-1] eq "dq-bq" || $stack[-1] eq "bq-nest" ) )
+            {
+                if ( $stack[-1] eq "bq-nest" ) { pop @stack }
+                else                           { push @stack, "bq-nest" }
+                push @segments, $cur;
+                $cur = "";
+                $i += 2;
+                next;
+            }
             if ( $ch eq "\\" && $i + 1 < $n ) {
                 $cur .= $ch . substr( $text, $i + 1, 1 );
                 $i += 2;
                 next;
             }
-            if ( $ch eq ')' && @stack && $stack[-1] eq 'dq' ) {
+            if ( $ch eq ")" && @stack && $stack[-1] eq "dq" ) {
                 pop @stack;
                 push @segments, $cur;
                 $cur   = '';
@@ -700,6 +755,7 @@ sub _sweep_scoping {
     for my $segment ( $split_segments->( $read_command_text->($core) ) ) {
         my @tokens = $tokenise->($segment);
         my $command;
+        my $env_args = 0;
         while (@tokens) {
             my $token = shift @tokens;
             if ( $token->{redir} ) {
@@ -707,8 +763,25 @@ sub _sweep_scoping {
                 next;
             }
             my $text = $token->{text};
+            if ($env_args) {
+                if ( $text =~ /\A--/ ) {
+                    shift @tokens
+                      if @tokens && $text !~ /=/
+                      && $text =~ /\A--(unset|chdir|split-string)\z/;
+                    next;
+                }
+                if ( $text =~ /\A-/ ) {
+                    shift @tokens if @tokens && $text =~ /\A-[A-Za-z]*[uCS]\z/;
+                    next;
+                }
+                next if $text =~ /\A[A-Za-z_][A-Za-z0-9_]*=/;
+                $env_args = 0;
+            }
             next if $text =~ /\A[A-Za-z_][A-Za-z0-9_]*=/;
             next if $keyword{$text};
+            my $candidate = $text;
+            $candidate =~ s{\A.*/}{};
+            if ( $candidate eq "env" ) { $env_args = 1; next; }
             $command = $token;
             last;
         }
