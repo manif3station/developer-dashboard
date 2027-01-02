@@ -1772,7 +1772,14 @@ sub generate_self_signed_cert {
     my ( undef, undef, $probe_exit ) = capture {
         system( 'openssl', 'version' );
     };
+    # The raw wait status separates the two failure kinds:
+    # -1 means the exec itself failed (no binary to run),
+    # any other nonzero status means the binary ran and
+    # failed. The message names the kind that happened.
     die "openssl is required to generate an SSL certificate, but the openssl binary is missing or could not be run"
+      if $probe_exit == -1;
+    die "openssl is required to generate an SSL certificate, but the openssl binary failed when run (exit status "
+      . ( $probe_exit >> 8 ) . ")"
       if $probe_exit != 0;
     my ( $paths, $cert_dir ) = _ssl_certificate_directory();
     my $cert_file = File::Spec->catfile($cert_dir, 'server.crt');
@@ -2017,6 +2024,9 @@ sub _ssl_cert_has_expected_profile {
         system( 'openssl', 'version' );
     };
     die "openssl is required to inspect SSL certificate $cert_file, but the openssl binary is missing or could not be run"
+      if $probe_exit == -1;
+    die "openssl is required to inspect SSL certificate $cert_file, but the openssl binary failed when run (exit status "
+      . ( $probe_exit >> 8 ) . ")"
       if $probe_exit != 0;
     my ( $stdout, $stderr, $exit ) = capture {
         system( 'openssl', 'x509', '-in', $cert_file, '-noout', '-text' );

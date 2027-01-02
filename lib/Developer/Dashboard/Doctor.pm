@@ -513,13 +513,23 @@ sub _ssl_certificate_issues {
     my ( undef, undef, $probe_exit ) = capture {
         system( 'openssl', 'version' );
     };
-    if ( $probe_exit != 0 ) {
+    if ( $probe_exit == -1 ) {
         return (
             {
                 kind     => 'certificate',
                 severity => 'unknown',
                 path     => $cert_file,
                 detail   => "openssl is required to check the certificate at $cert_file, but the openssl binary is missing or could not be run - cannot determine expiry",
+            }
+        );
+    }
+    if ( $probe_exit != 0 ) {
+        return (
+            {
+                kind     => 'certificate',
+                severity => 'unknown',
+                path     => $cert_file,
+                detail   => "openssl is required to check the certificate at $cert_file, but the openssl binary failed when run (exit status " . ( $probe_exit >> 8 ) . ") - cannot determine expiry",
             }
         );
     }
