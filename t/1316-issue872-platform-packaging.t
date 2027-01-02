@@ -59,6 +59,24 @@
 # are the boundary controls standing green today (12 hours
 # before expiry warns, 25 hours after fails).
 #
+# Correction round three (Sana's delta2 re-attack, FAULTS 4;
+# Ryan's ruling): the Perl-side judges stop repairing text
+# and judge the parsed surface - the PREREQ_PM block is
+# evaluated as the hash literal MakeMaker reads, and the
+# cpanfile is loaded with Module::CPANfile and judged on its
+# runtime phase (A6 in a child with $^O set to darwin, the
+# platform the declaration is for) - so the comment, phase
+# and brace family closes by construction. The installer
+# judge stays text-side in the delta2 bounded shapes: lines
+# cut from the first # outside a string, and only a
+# whole-literal assignment judges, so an expression reds
+# instead of being misread. Her two notes stand as judged,
+# not corrections: the POD staging is out of family (the
+# file is unreadable, not divergently read - and the parsed
+# PREREQ_PM judge now dies on it exactly as Makefile.PL
+# does), and double-quoted keys stay spelling-bound to the
+# surface's idiom.
+#
 # Correction round two (Sana's delta re-attack, FAULTS 3,
 # 2 Jan 2027): the same family one level deeper - the cells
 # judged text where the interpreter reads structure. The
@@ -130,44 +148,28 @@ like( $server_pm, qr/^use IO::Socket::SSL \(\);/m,
 my $makefile = slurp( File::Spec->catfile( $repo, 'Makefile.PL' ) );
 my ($prereq_block) = $makefile =~ /PREREQ_PM\s*=>\s*\{(.*?)\n    \}/s;
 $prereq_block //= '';
-# Sana fault 1, widened by her delta attack: everything from
-# the first # on each line of the block is stripped before
-# matching - whole-line comments and trailing comments alike,
-# because Perl reads both as comment and no installer ever
-# sees the names inside them. Entries carry no # inside
-# their quoted names, so the strip cannot eat a real entry.
-$prereq_block =~ s/#.*$//mg;
-like( $prereq_block, qr/'IO::Socket::SSL'\s*=>/,
+# Round three (Ryan's ruling on Sana's delta2 attack): the
+# Perl-side judges judge the PARSED surface, not text - the
+# same surfaces her ground truth reads. The PREREQ_PM block
+# is evaluated as the hash literal MakeMaker reads, so
+# comments of every shape vanish in the parsing exactly as
+# they do for the installer, and an unparseable block reds
+# here exactly as Makefile.PL would die on it.
+my $prereq = eval "{ $prereq_block }";
+$prereq = {} unless ref $prereq eq 'HASH';
+ok( exists $prereq->{'IO::Socket::SSL'},
     'A2: Makefile.PL PREREQ_PM declares IO::Socket::SSL' );
 
 my $cpanfile = slurp( File::Spec->catfile( $repo, 'cpanfile' ) );
-# Sana fault 2, widened by her delta attack: only
-# runtime-phase requires lines judge - a declaration inside
-# an on 'test' or on 'develop' block never reaches a runtime
-# install. Phase blocks are excluded STRUCTURALLY, by
-# tracking each on-block's braces, not by column: a requires
-# written at column 0 inside a block body is still a
-# phase-phase requirement, because a cpanfile is Perl code
-# and indentation is only this file's convention.
-my $cpan_top = do {
-    my @kept;
-    my $depth = 0;
-    for my $line ( split /^/m, $cpanfile ) {
-        if ( !$depth && $line =~ /^\s*on\s+'/ ) {
-            $depth = ( $line =~ tr/{// ) - ( $line =~ tr/}// );
-            $depth = 0 if $depth < 0;
-            next;
-        }
-        if ($depth) {
-            $depth += ( $line =~ tr/{// ) - ( $line =~ tr/}// );
-            $depth = 0 if $depth < 0;
-            next;
-        }
-        push @kept, $line if $line =~ /^\s*requires\s/;
-    }
-    join '', @kept;
-};
-like( $cpan_top, qr/^\s*requires\s+'IO::Socket::SSL'/m,
+# The cpanfile is loaded with Module::CPANfile - the parser
+# every CPAN installer runs - and the cells judge the
+# runtime phase's requirements directly, so phase blocks,
+# comments and brace placement are read exactly as the
+# interpreter reads them, by construction.
+require Module::CPANfile;
+my $cpan_obj = Module::CPANfile->load( File::Spec->catfile( $repo, 'cpanfile' ) );
+my $cpan_runtime = $cpan_obj->prereqs->requirements_for( 'runtime', 'requires' );
+ok( defined $cpan_runtime->requirements_for_module('IO::Socket::SSL'),
     'A3: cpanfile declares IO::Socket::SSL' );
 
 my $distini = slurp( File::Spec->catfile( $repo, 'dist.ini' ) );
@@ -176,10 +178,32 @@ $dist_prereqs //= '';
 like( $dist_prereqs, qr/^IO::Socket::SSL\s*=/m,
     'A4: dist.ini [Prereqs] declares IO::Socket::SSL' );
 
-like( $prereq_block, qr/'Mac::FSEvents'\s*=>/,
+ok( exists $prereq->{'Mac::FSEvents'},
     'A5: Makefile.PL PREREQ_PM declares Mac::FSEvents' );
-like( $cpan_top, qr/^\s*requires\s+'Mac::FSEvents'/m,
-    'A6: cpanfile declares Mac::FSEvents' );
+# A6 judges the declaration as a macOS install reads it: the
+# tree's own shape declares the module under a $^O eq 'darwin'
+# conditional, which a load on this host never evaluates - so
+# the load runs in a child with $^O set to darwin first, and
+# the runtime phase is judged there.
+my $cpan_darwin = do {
+    require Capture::Tiny;
+    my ( $hfh, $helper ) = tempfile( 't1316-cpan-XXXXXXXX', SUFFIX => '.pl', TMPDIR => 1, UNLINK => 1 );
+    print {$hfh} <<'EOF';
+use strict;
+use warnings;
+$^O = 'darwin';
+require Module::CPANfile;
+my ( $file, $mod ) = @ARGV;
+my $f = Module::CPANfile->load($file);
+my $r = $f->prereqs->requirements_for( 'runtime', 'requires' );
+print defined $r->requirements_for_module($mod) ? "1\n" : "0\n";
+EOF
+    close $hfh or die $!;
+    my ($out) = Capture::Tiny::capture(
+        sub { system( $^X, $helper, File::Spec->catfile( $repo, 'cpanfile' ), 'Mac::FSEvents' ) } );
+    ( $out // '' ) =~ /^1/m ? 1 : 0;
+};
+ok( $cpan_darwin, 'A6: cpanfile declares Mac::FSEvents' );
 like( $dist_prereqs, qr/^Mac::FSEvents\s*=/m,
     'A7: dist.ini [Prereqs] declares Mac::FSEvents' );
 
@@ -194,21 +218,36 @@ ok( defined $floor_mk && defined $floor_cp && defined $floor_di
     'B1 premise: the three floor surfaces agree on the Perl floor' );
 
 my $install_ps1 = slurp( File::Spec->catfile( $repo, 'install.ps1' ) );
-# Sana fault 3, widened by her delta attack: judge the
-# EFFECTIVE assignment - PowerShell block comments (<# ... #>)
-# and line comments stripped, and the last assignment wins,
-# as PowerShell runs it; a commented pin naming a good build
-# must not green the cell while the real assignment stands
-# below the floor.
+# Seat 4 stays text-side (no PowerShell on the seat), in the
+# bounded shapes of Sana's delta2 faults 3 and 4: block
+# comments stripped; every line cut from the first # outside
+# a string, so a trailing comment assignment cannot win the
+# last match; and only an assignment whose whole right-hand
+# side is one quoted literal judges, so an expression reds
+# instead of being misread through its first literal.
 my $ps1_nc = $install_ps1;
 $ps1_nc =~ s/<#.*?#>/ /sg;
-$ps1_nc =~ s/^\s*#.*$//mg;
-my @builds = $ps1_nc =~ /\$JenkinsStrawberryBuild\s*=\s*'([0-9.]+)'/g;
-my @msis   = $ps1_nc =~ /\$JenkinsStrawberryMsiName\s*=\s*'([^']+)'/g;
+$ps1_nc = join "\n", map {
+    my $line = $_;
+    my ( $in_s, $in_d, $cut ) = ( 0, 0, length $line );
+    my @ch = split //, $line;
+    for my $i ( 0 .. $#ch ) {
+        my $c = $ch[$i];
+        if ( $in_s ) { $in_s = 0 if $c eq q{'} && ( $ch[ $i + 1 ] // '' ) ne q{'}; }
+        elsif ( $in_d ) { $in_d = 0 if $c eq q{"} && $ch[ $i - 1 ] ne q{`}; }
+        elsif ( $c eq q{'} ) { $in_s = 1; }
+        elsif ( $c eq q{"} ) { $in_d = 1; }
+        elsif ( $c eq q{#} ) { $cut = $i; last; }
+        if ( $in_s && $c eq q{'} && ( $ch[ $i + 1 ] // '' ) eq q{'} ) { next; }
+    }
+    substr( $line, 0, $cut );
+} split /\n/, $ps1_nc;
+my @builds = $ps1_nc =~ /^\s*\$JenkinsStrawberryBuild\s*=\s*'([^']*)'\s*;?\s*$/mg;
+my @msis   = $ps1_nc =~ /^\s*\$JenkinsStrawberryMsiName\s*=\s*'([^']*)'\s*;?\s*$/mg;
 my $pin_build = @builds ? $builds[-1] : undef;
 my $pin_msi   = @msis   ? $msis[-1]   : undef;
 ok( defined $pin_build && defined $floor_mk
-      && version->parse($pin_build) >= version->parse($floor_mk),
+      && eval { version->parse($pin_build) >= version->parse($floor_mk) },
     'B2: the Jenkins-node Strawberry pin is not below the product floor' );
 ok( defined $pin_build && defined $pin_msi && index( $pin_msi, $pin_build ) >= 0,
     'B3 control: the pinned MSI name is the pinned build\'s own' );
