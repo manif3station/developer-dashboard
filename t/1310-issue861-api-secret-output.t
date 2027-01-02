@@ -36,7 +36,14 @@
 # stored hash still changes, the new password verifies and
 # the old one is refused: the rotation road stands.
 
-use strict;
+# Defect 1b, corrupt road (added after the hostile pass on
+# PR 885): the add-user pre-read get_user is unguarded, so a
+# standing record that cannot be read or decoded makes the
+# add die before any write instead of replacing the record.
+# A third block below stages corrupt records (undecodable
+# bytes, an unreadable file) and judges the replace.
+#
+ use strict;
 use warnings;
 
 use Capture::Tiny qw(capture);
@@ -46,7 +53,7 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use JSON::XS ();
-use Test::More tests => 30;
+use Test::More tests => 43;
 
 use lib "$Bin/lib";
 use lib "$Bin/../lib";
@@ -304,6 +311,177 @@ sub clean_of {
         'control: neither add-user output prints a salt or a password hash, value or field' );
 }
 
+# =====================================================================
+# Defect 1b, corrupt road: the add-user pre-read in
+# _dashboard-core calls get_user with no guard, and get_user
+# dies on a standing record it cannot judge, read or decode
+# (Gitar's premise on PR 885, judged standing in June's record
+# 861-gitar-premise.md; Ryan's ruling seats the guard and this
+# pin). Re-adding a user whose record is corrupt must replace
+# the record, not die before any write. Two corrupt shapes are
+# staged: a record whose bytes do not decode, and a record
+# file that cannot be opened. The concurrent timing road
+# stays a recorded residual on the ticket, unpinned: the
+# signal there has no seam a pin could judge.
+# =====================================================================
+{
+
+    # run_d2(@args) - same shape as the defect 1b block above.
+    my $run_d2 = sub {
+        my (@args) = @_;
+        my $status;
+        my ( $stdout, $stderr ) = capture {
+            $status = system $^X, '-I' . File::Spec->catdir( $REPO, 'lib' ),
+              File::Spec->catfile( $REPO, 'bin', 'd2' ), @args;
+        };
+        return ( $stdout . $stderr, defined $status ? $status >> 8 : -1 );
+    };
+
+    my $home = tempdir( CLEANUP => 1 );
+    local $ENV{HOME} = $home;
+    chdir $home or die "Unable to chdir to $home: $!";
+
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $auth  = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+
+    my $signal = qr/replac|rotat|exist|updat|already|renew/i;
+
+    my $users_root = $paths->users_root;
+    if ( !-d $users_root ) {
+        require File::Path;
+        File::Path::make_path($users_root);
+    }
+
+    # record_file($name): the on-disk record path for a simple
+    # alphanumeric name (the _user_file safe-name shape).
+    my $record_file = sub {
+        my ($name) = @_;
+        return File::Spec->catfile( $users_root, "$name.json" );
+    };
+
+    my $write_bytes = sub {
+        my ( $file, $bytes ) = @_;
+        open my $fh, '>:raw', $file or die "Unable to write $file: $!";
+        print $fh $bytes or die "Unable to write $file: $!";
+        close $fh or die "Unable to close $file: $!";
+    };
+
+    my $read_bytes = sub {
+        my ($file) = @_;
+        open my $fh, '<:raw', $file or return undef;
+        local $/;
+        my $content = scalar <$fh>;
+        close $fh;
+        return $content;
+    };
+
+    # load_user($name): get_user under an eval guard, so a
+    # corrupt record fails the cell that judges it instead of
+    # killing this file. Output: (error string, user or undef).
+    my $load_user = sub {
+        my ($name) = @_;
+        my $user  = eval { $auth->get_user($name) };
+        my $error = $@ || '';
+        return ( $error, $user );
+    };
+
+    # --- Shape 1: a standing record whose bytes do not decode ---
+    my $corrupt =
+      '{"username":"cor861","salt":"c0ffee","password_hash":"abc123';
+    my $cor_file = $record_file->('cor861');
+    $write_bytes->( $cor_file, $corrupt );
+
+    my $stood = $read_bytes->($cor_file);
+    ok( defined $stood && $stood eq $corrupt,
+        'premise: the corrupt record file stands at the cor861 record path with the fixture bytes' );
+
+    my ( $pre_err, $pre_user ) = $load_user->('cor861');
+    ok( $pre_err ne '' && !defined $pre_user,
+        'premise: get_user on the corrupt cor861 record dies (the unguarded pre-read road)' )
+      or diag("get_user error: $pre_err");
+
+    my ( $cor_out, $cor_exit ) =
+      $run_d2->( 'auth', 'add-user', 'cor861', 'fresh-pass-861' );
+    is( $cor_exit, 0,
+        '(1b corrupt) add-user over a corrupt record exits 0 instead of dying pre-write' )
+      or diag("exit $cor_exit, output: $cor_out");
+    ok( $cor_out =~ $signal,
+        '(1b corrupt) the add-user output over a corrupt record carries the replace signal' )
+      or diag("output: $cor_out");
+
+    my ( $post_err, $post_user ) = $load_user->('cor861');
+    $post_user ||= {};
+    ok( $post_err eq ''
+          && length( $post_user->{salt} || '' ) >= 32
+          && length( $post_user->{password_hash} || '' ) >= 32
+          && $auth->verify_user( username => 'cor861', password => 'fresh-pass-861' ),
+        '(1b corrupt) the stored record afterwards is healthy: it decodes, holds a fresh salt and hash, and the new password verifies' )
+      or diag("get_user error: $post_err");
+    ok( ( $post_user->{salt} || '' ) ne ''
+          && $cor_out !~ /"salt"|"password_hash"/
+          && index( $cor_out, $post_user->{salt} ) < 0
+          && index( $cor_out, $post_user->{password_hash} ) < 0,
+        '(1b corrupt) the replace output prints no salt or password hash, field or value' )
+      or diag("output: $cor_out");
+
+    # --- Shape 2: a standing record file that cannot be opened ---
+    my ( $unr_create_out, $unr_create_exit ) =
+      $run_d2->( 'auth', 'add-user', 'unr861', 'first-pass-unr' );
+    my $unr_file = $record_file->('unr861');
+    chmod 0000, $unr_file;
+    my ( $unr_err, $unr_user ) = $load_user->('unr861');
+    ok( $unr_create_exit == 0 && -f $unr_file && $unr_err ne '' && !defined $unr_user,
+        'premise: a standing record made unreadable makes get_user die (the unreadable shape of the same road)' )
+      or diag("create exit $unr_create_exit, get_user error: $unr_err");
+
+    my ( $unr_out, $unr_exit ) =
+      $run_d2->( 'auth', 'add-user', 'unr861', 'second-pass-unr' );
+    is( $unr_exit, 0,
+        '(1b corrupt) add-user over an unreadable record exits 0 instead of dying pre-write' )
+      or diag("exit $unr_exit, output: $unr_out");
+    ok( $unr_out =~ $signal,
+        '(1b corrupt) the add-user output over an unreadable record carries the replace signal' )
+      or diag("output: $unr_out");
+
+    my ( $unr_post_err, $unr_post ) = $load_user->('unr861');
+    $unr_post ||= {};
+    ok( $unr_post_err eq ''
+          && length( $unr_post->{salt} || '' ) >= 32
+          && length( $unr_post->{password_hash} || '' ) >= 32
+          && $auth->verify_user( username => 'unr861', password => 'second-pass-unr' )
+          && !$auth->verify_user( username => 'unr861', password => 'first-pass-unr' ),
+        '(1b corrupt) the record stored over the unreadable one is healthy: the new password verifies and the old one is refused' )
+      or diag("get_user error: $unr_post_err");
+
+    # --- Control: a corrupt record under a different name ---
+    my $other =
+      '{"username":"other861","salt":"beef","password_hash":"cafe';
+    $write_bytes->( $record_file->('other861'), $other );
+    my ( $fresh_out, $fresh_exit ) =
+      $run_d2->( 'auth', 'add-user', 'fresh861', 'fresh-pass-ctrl' );
+    ok( $fresh_exit == 0
+          && $fresh_out =~ /"username"\s*:\s*"fresh861"/
+          && $fresh_out !~ $signal,
+        'control: a corrupt record under a different name does not block or falsify a fresh create' )
+      or diag("exit $fresh_exit, output: $fresh_out");
+    my $other_after = $read_bytes->( $record_file->('other861') );
+    ok( defined $other_after && $other_after eq $other,
+        'control: the other name corrupt record is left byte-identical by the fresh create' );
+
+    # --- Control: a healthy record in the same HOME ---
+    my ( $snd_create, $snd_create_exit ) =
+      $run_d2->( 'auth', 'add-user', 'sound861', 'first-pass-snd' );
+    my ( $snd_replace, $snd_replace_exit ) =
+      $run_d2->( 'auth', 'add-user', 'sound861', 'second-pass-snd' );
+    ok( $snd_create_exit == 0
+          && $snd_replace_exit == 0
+          && $snd_create !~ $signal
+          && $snd_replace =~ $signal,
+        'control: a healthy record in the same HOME still creates without a signal and replaces with one' )
+      or diag("create: $snd_create / replace: $snd_replace");
+}
+
 chdir $orig_cwd;
 
 __END__
@@ -332,6 +510,13 @@ a script rotating a password and an operator creating an
 account could not tell from the output which of the two had
 just happened. Without pins both could drift back with no
 test naming them.
+
+The corrupt-road block pins the add-user pre-read: a standing
+record that cannot be read or decoded must be replaced by the
+add, with the replace signal printed, not kill the command
+before any write. At head a668be3e those seven cells fail:
+both staged corrupt shapes die in get_user before add_user
+runs, so no replace happens at all.
 
 =head1 WHEN TO USE
 
