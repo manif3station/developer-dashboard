@@ -41,6 +41,9 @@ $local_lib_root ||= '.perl5';
 # Input: the current Perl operating system name in $^O.
 # Output: a hashref of platform-supported test prerequisites for MakeMaker.
 my %test_requires = ( 'Test::Harness' => '3.48' );
+# Issue 872: t/1316 loads the cpanfile through Module::CPANfile
+# unconditionally, so a clean install must declare it.
+$test_requires{'Module::CPANfile'} = 0;
 $test_requires{'Devel::Cover'} = 0 if $^O ne 'MSWin32';
 # Issue 580: t/1184 stages held Windows handles through Win32::API.
 $test_requires{'Win32::API'} = 0 if $^O eq 'MSWin32';
@@ -99,6 +102,7 @@ WriteMakefile(
         'Compress::Raw::Zlib'   => '2.220',
         'IO::Compress::Gzip'    => '2.220',
         'IO::Uncompress::Gunzip'=> '2.220',
+        'IO::Socket::SSL'       => 0,
         'Dancer2'               => '2.3.0',
         'Plack'                 => '1.0057',
         'Pod::Text'             => '6.1.1',
@@ -113,6 +117,8 @@ WriteMakefile(
         'POSIX'                 => 0,
         # Issue 628: runtime on MSWin32 only (link count / reparse).
         ( $^O eq 'MSWin32' ? ( 'Win32::API' => 0, 'Win32API::File' => 0 ) : () ),
+        # Issue 872: runtime on darwin only (the macOS watcher backend).
+        ( $^O eq 'darwin' ? ( 'Mac::FSEvents' => 0 ) : () ),
     },
     LICENSE      => 'mit',
     CONFIGURE_REQUIRES => {
