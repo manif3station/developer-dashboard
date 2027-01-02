@@ -373,6 +373,132 @@ sub battery_wide_chars {
         'item1 class premise: every admitted codepoint was staged exactly once' );
 }
 
+{
+    # Round ten (Faye re-attack 9, R17): the class cell above
+    # stages single separators only, so a wide character in the
+    # doubled or trailing position - the family tests 13-14
+    # stage for ASCII only - escapes every cell: her mutDbl, a
+    # provider fix tolerating wide characters in exactly those
+    # two positions, greens item 1 whole while those blocks
+    # still run. This cell extends the class-shaped judgement
+    # to the two-character positions over the same whole
+    # admitted span: every admitted codepoint is driven in
+    # chunks of 8192 in BOTH the doubled position
+    # (CODE<sep><sep>1) and the trailing position (CODE1<sep>),
+    # beside CODE1, and the same aggregate counts are asserted -
+    # zero blocks run anywhere in the span in either position,
+    # CODE1 runs in every judged chunk, and every admitted
+    # codepoint is staged exactly once. The admitted list is
+    # built on the same principles as the single-position cell
+    # (surrogates and Nd digits excluded: a digit in either
+    # position would make a genuine CODE number, judged by the
+    # order cells), so a tolerance at any single codepoint of
+    # the span, in either position, reds the aggregate.
+    my @admitted_chars;
+    for my $cp ( 0x100 .. 0x10FFFF ) {
+        next if $cp >= 0xD800 && $cp <= 0xDFFF;
+        my $ch = chr $cp;
+        next if $ch =~ /\p{Nd}/;
+        push @admitted_chars, $ch;
+    }
+    my $admitted = scalar @admitted_chars;
+    # One worker's sweep of a slice of the span, in chunks of
+    # 8192 codepoints, each staged in both positions beside
+    # CODE1, returning its aggregate counts
+    # (bad, one, chunks, staged).
+    my $sweep_slice = sub {
+        my ( $chars, $lo, $hi ) = @_;
+        my ( $bad, $one, $chunks, $staged ) = ( 0, 0, 0, 0 );
+        for ( my $i = $lo; $i <= $hi; $i += 8192 ) {
+            my $end = $i + 8191 < $hi ? $i + 8191 : $hi;
+            my @pending = @{$chars}[ $i .. $end ];
+            my @codes;
+            for my $sep (@pending) {
+                push @codes,
+                    { id => 'CODE' . $sep . $sep . '1',
+                      body => 'print "BAD|";' },
+                    { id => 'CODE1' . $sep,
+                      body => 'print "BAD|";' };
+            }
+            push @codes, { id => 'CODE1', body => 'print "ONE|";' };
+            my $page = Developer::Dashboard::PageDocument->from_hash( {
+                id    => 'prov865i',
+                title => 'Provider 865 whole-span two-position class',
+                meta  => { codes => \@codes },
+            } );
+            my $out = run_outputs($page);
+            $bad += () = $out =~ /BAD\|/g;
+            $one += () = $out =~ /ONE\|/g;
+            $chunks++;
+            $staged += scalar @pending;
+        }
+        return ( $bad, $one, $chunks, $staged );
+    };
+    # Swept by four workers in parallel where fork is
+    # available, in-process otherwise, exactly as the
+    # single-position class cell above; the judgement is the
+    # aggregate over the same whole span either way.
+    my ( $bad, $one, $chunks, $staged ) = ( 0, 0, 0, 0 );
+    my $workers = $^O eq 'MSWin32' ? 1 : 4;
+    my @ranges;
+    {
+        my $per = int( ( $admitted + $workers - 1 ) / $workers );
+        for my $i ( 0 .. $workers - 1 ) {
+            my $lo = $i * $per;
+            my $hi = $lo + $per - 1 < $admitted - 1 ? $lo + $per - 1 : $admitted - 1;
+            push @ranges, [ $lo, $hi ] if $lo <= $hi;
+        }
+    }
+    if ( $workers == 1 ) {
+        ( $bad, $one, $chunks, $staged )
+            = $sweep_slice->( \@admitted_chars, $ranges[0][0], $ranges[0][1] );
+    }
+    else {
+        my @handles;
+        my $spawned = 1;
+        for my $range (@ranges) {
+            my ( $rd, $wr );
+            pipe( $rd, $wr ) or $spawned = 0, last;
+            my $pid = fork();
+            if ( !defined $pid ) { $spawned = 0; last; }
+            if ( $pid == 0 ) {
+                close $rd;
+                my @counts = $sweep_slice->( \@admitted_chars, @$range );
+                print {$wr} join( ',', @counts );
+                close $wr;
+                POSIX::_exit(0);
+            }
+            close $wr;
+            push @handles, [ $pid, $rd ];
+        }
+        if ($spawned) {
+            for my $h (@handles) {
+                my ( $pid, $rd ) = @$h;
+                my $line = do { local $/; <$rd> };
+                close $rd;
+                waitpid( $pid, 0 );
+                my @counts = split /,/, ( $line // '' );
+                $bad += $counts[0] // 0; $one += $counts[1] // 0;
+                $chunks += $counts[2] // 0; $staged += $counts[3] // 0;
+            }
+        }
+        else {
+            ( $bad, $one, $chunks, $staged ) = ( 0, 0, 0, 0 );
+            for my $range (@ranges) {
+                my @counts = $sweep_slice->( \@admitted_chars, @$range );
+                $bad += $counts[0]; $one += $counts[1];
+                $chunks += $counts[2]; $staged += $counts[3];
+            }
+        }
+    }
+    is( $bad, 0,
+        'item1 class two-position: zero doubled or trailing separators run across the whole admitted span, judged in chunks' );
+    is( $one, $chunks,
+        'item1 class two-position premise: CODE1 ran in every judged chunk of the span' );
+    is( $staged, $admitted,
+        'item1 class two-position premise: every admitted codepoint was staged exactly once' );
+}
+
 # ---------------------------------------------------------------- item 2
 sub page_with_codes {
     my ($codes) = @_;
@@ -779,7 +905,11 @@ aggregated cells that drive their seams in chunks over the whole
 admitted span (0x100..0x10FFFF for the separator position,
 0x0..0x10FFFF for keys) and assert zero separators run and zero
 keys lost across the entire span, so no sampled interior
-codepoint can green either item again.
+codepoint can green either item again, as is her ninth
+re-attack remainder: the separator judgement now also drives
+the doubled and trailing positions over the whole admitted
+span in the same class shape, so a fix tolerating a wide
+character only in those two positions reds on the aggregate.
 
 =head1 EXAMPLES
 
