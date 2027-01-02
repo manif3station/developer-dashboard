@@ -407,8 +407,13 @@ sub _strip_perl_blocks_no_eval {
     my ($template) = @_;
     return $template if !defined $template;
 
+    # The opener set is the whole END-closed directive
+    # family (Gitar on the machinery PR, via Ryan): a
+    # family member missing from the set lets the spill
+    # rule eat that block's own text and its END - TRY
+    # and VIEW were the staged members.
     my %block_openers = map { $_ => 1 }
-      qw(IF UNLESS FOREACH FOR WHILE BLOCK FILTER WRAPPER MACRO SWITCH TRY);
+      qw(IF UNLESS FOREACH FOR WHILE BLOCK FILTER WRAPPER MACRO SWITCH TRY VIEW);
     my @pair  = ( '[%', '%]' );
     my @stack;
     my $out  = '';
