@@ -52,7 +52,10 @@ use Digest::SHA qw(sha256_hex);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
+use IO::Select ();
+use IPC::Open3 qw(open3);
 use JSON::XS ();
+use Symbol qw(gensym);
 use Test::More tests => 43;
 
 use lib "$Bin/lib";
@@ -82,6 +85,44 @@ sub run_api {
         Developer::Dashboard::CLI::API::run_api_command( args => \@argv );
     };
     return ( $exit, $out, $err );
+}
+
+# run_d2_cmd_stdin($stdin, @args)
+# run_d2 feeding bytes to the command's standard input: the
+# issue 673 --password-stdin road, where the password never
+# stands on the command line. Modelled on t/1180's
+# run_d2_cmd_stdin: bounded at 30 seconds, raw stdin bytes.
+# Input: stdin bytes, then command arguments.
+# Output: list of ( combined output, exit code ).
+sub run_d2_cmd_stdin {
+    my ( $stdin, @args ) = @_;
+    my ( $in, $out );
+    my $err = gensym;
+    my $pid = open3( $in, $out, $err, $^X,
+        '-I' . File::Spec->catdir( $REPO, 'lib' ),
+        File::Spec->catfile( $REPO, 'bin', 'd2' ), @args );
+    binmode $in;
+    binmode $out;
+    binmode $err;
+    print {$in} $stdin;
+    close $in;
+    my %buf = ( fileno($out) => '', fileno($err) => '' );
+    my $sel       = IO::Select->new( $out, $err );
+    my $deadline  = time() + 30;
+    my $timed_out = 0;
+    while ( $sel->count ) {
+        if ( time() > $deadline ) { $timed_out = 1; kill 9, $pid; last; }
+        for my $fh ( $sel->can_read(0.2) ) {
+            my $chunk = '';
+            my $n     = sysread( $fh, $chunk, 4096 );
+            if ( !defined $n || $n == 0 ) { $sel->remove($fh); next; }
+            $buf{ fileno($fh) } .= $chunk;
+        }
+    }
+    waitpid( $pid, 0 );
+    my $status = $?;
+    die "d2 command timed out\n" if $timed_out;
+    return ( $buf{ fileno($out) } . $buf{ fileno($err) }, $status >> 8 );
 }
 
 # internal_registry()
@@ -254,6 +295,14 @@ sub clean_of {
         return ( $stdout . $stderr, defined $status ? $status >> 8 : -1 );
     };
 
+    # run_d2_stdin($stdin, @args) - run_d2 feeding standard
+    # input: the issue 673 --password-stdin road in this HOME.
+    # Output: list of ( combined output, exit code ).
+    my $run_d2_stdin = sub {
+        my ( $stdin, @args ) = @_;
+        return run_d2_cmd_stdin( $stdin, @args );
+    };
+
     my $home = tempdir( CLEANUP => 1 );
     local $ENV{HOME} = $home;
     chdir $home or die "Unable to chdir to $home: $!";
@@ -262,7 +311,7 @@ sub clean_of {
     my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
     my $auth  = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
 
-    my ( $create_out, $create_exit ) = $run_d2->( 'auth', 'add-user', 'op861', 'first-pass-861' );
+    my ( $create_out, $create_exit ) = $run_d2_stdin->( "first-pass-861\n", 'auth', 'add-user', 'op861', '--password-stdin' );
     ok( $create_exit == 0 && $create_out =~ /"username"\s*:\s*"op861"/,
         'premise: the first add-user creates the user, exits 0 and names it' )
       or diag("exit $create_exit, output: $create_out");
@@ -272,7 +321,7 @@ sub clean_of {
         'premise: the stored record really holds a salt and a password hash' );
     my $hash_before = $record->{password_hash} || '';
 
-    my ( $replace_out, $replace_exit ) = $run_d2->( 'auth', 'add-user', 'op861', 'second-pass-861' );
+    my ( $replace_out, $replace_exit ) = $run_d2_stdin->( "second-pass-861\n", 'auth', 'add-user', 'op861', '--password-stdin' );
     is( $replace_exit, 0,
         'control: the second add-user under the same name still exits 0 (rotation replace sanctioned)' )
       or diag("exit $replace_exit, output: $replace_out");
@@ -335,6 +384,14 @@ sub clean_of {
               File::Spec->catfile( $REPO, 'bin', 'd2' ), @args;
         };
         return ( $stdout . $stderr, defined $status ? $status >> 8 : -1 );
+    };
+
+    # run_d2_stdin($stdin, @args) - run_d2 feeding standard
+    # input: the issue 673 --password-stdin road in this HOME.
+    # Output: list of ( combined output, exit code ).
+    my $run_d2_stdin = sub {
+        my ( $stdin, @args ) = @_;
+        return run_d2_cmd_stdin( $stdin, @args );
     };
 
     my $home = tempdir( CLEANUP => 1 );
@@ -402,7 +459,7 @@ sub clean_of {
       or diag("get_user error: $pre_err");
 
     my ( $cor_out, $cor_exit ) =
-      $run_d2->( 'auth', 'add-user', 'cor861', 'fresh-pass-861' );
+      $run_d2_stdin->( "fresh-pass-861\n", 'auth', 'add-user', 'cor861', '--password-stdin' );
     is( $cor_exit, 0,
         '(1b corrupt) add-user over a corrupt record exits 0 instead of dying pre-write' )
       or diag("exit $cor_exit, output: $cor_out");
@@ -434,7 +491,7 @@ sub clean_of {
     # readable after it - the four cells skip by name instead
     # of greening on an unstaged road.
     my ( $unr_create_out, $unr_create_exit ) =
-      $run_d2->( 'auth', 'add-user', 'unr861', 'first-pass-unr' );
+      $run_d2_stdin->( "first-pass-unr\n", 'auth', 'add-user', 'unr861', '--password-stdin' );
     my $unr_file     = $record_file->('unr861');
     my $unr_chmod_ok = chmod 0000, $unr_file;
     my $unr_skip     = '';
@@ -457,7 +514,7 @@ sub clean_of {
           or diag("create exit $unr_create_exit, get_user error: $unr_err");
 
         my ( $unr_out, $unr_exit ) =
-          $run_d2->( 'auth', 'add-user', 'unr861', 'second-pass-unr' );
+          $run_d2_stdin->( "second-pass-unr\n", 'auth', 'add-user', 'unr861', '--password-stdin' );
         is( $unr_exit, 0,
             '(1b corrupt) add-user over an unreadable record exits 0 instead of dying pre-write' )
           or diag("exit $unr_exit, output: $unr_out");
@@ -481,7 +538,7 @@ sub clean_of {
       '{"username":"other861","salt":"beef","password_hash":"cafe';
     $write_bytes->( $record_file->('other861'), $other );
     my ( $fresh_out, $fresh_exit ) =
-      $run_d2->( 'auth', 'add-user', 'fresh861', 'fresh-pass-ctrl' );
+      $run_d2_stdin->( "fresh-pass-ctrl\n", 'auth', 'add-user', 'fresh861', '--password-stdin' );
     ok( $fresh_exit == 0
           && $fresh_out =~ /"username"\s*:\s*"fresh861"/
           && $fresh_out !~ $signal,
@@ -493,9 +550,9 @@ sub clean_of {
 
     # --- Control: a healthy record in the same HOME ---
     my ( $snd_create, $snd_create_exit ) =
-      $run_d2->( 'auth', 'add-user', 'sound861', 'first-pass-snd' );
+      $run_d2_stdin->( "first-pass-snd\n", 'auth', 'add-user', 'sound861', '--password-stdin' );
     my ( $snd_replace, $snd_replace_exit ) =
-      $run_d2->( 'auth', 'add-user', 'sound861', 'second-pass-snd' );
+      $run_d2_stdin->( "second-pass-snd\n", 'auth', 'add-user', 'sound861', '--password-stdin' );
     ok( $snd_create_exit == 0
           && $snd_replace_exit == 0
           && $snd_create !~ $signal
