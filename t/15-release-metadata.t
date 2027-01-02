@@ -595,6 +595,8 @@ my @operator_local_files = qw(
         t/lib/Local/ws-typed-frames-driver.js
         t/1152-websocket-error-armed-settlement.t
         t/lib/Local/ws-error-settle-driver.js
+        t/1173-issue548-missed-delta-false-success.t
+        t/lib/Local/ws-run-command-exit-driver.js
         t/1191-issue612-play-after-typing.t
         t/1178-issue555-documentation-coverage-gate.t
         t/1176-issue546-native-proof-workflow.t
