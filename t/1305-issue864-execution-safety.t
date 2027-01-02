@@ -642,4 +642,31 @@ sub prepared_custom {
       or diag "body=[$body]";
 }
 
+
+# ----------------------------------------------------------------
+# HeyDeer round 2 (PR 879, 2 Jan 2027): two findings on
+# the new strip scanner, staged red at the combined head
+# in Elif's re-check. The scanner's directive word is the
+# first run of letters, so an ordinary variable sharing
+# the prefix is mistaken for a PERL opener; and its
+# block-opener stack omits FOR (FOREACH's short form),
+# so the spill rule eats a FOR loop's own text and END.
+# ----------------------------------------------------------------
+{
+    my $body = prepared_custom( 'provider',
+        'HDV879 Before [% perl_version %] After879 TAIL879' );
+    ok( index( $body, 'After879' ) >= 0 && index( $body, 'TAIL879' ) >= 0,
+        'HeyDeer 2 (scanner word): an ordinary template variable sharing a directive prefix is not a PERL opener - the text around [% perl_version %] renders whole' )
+      or diag "body=[$body]";
+}
+
+{
+    my $body = prepared_custom( 'provider',
+        '[% FOR i IN [7] %]IN879 [% PERL %] print "HDF879"; [% END %] MID879[% END %] TAIL879' );
+    ok( index( $body, 'IN879' ) >= 0 && index( $body, 'MID879' ) >= 0
+          && index( $body, 'TAIL879' ) >= 0 && index( $body, 'HDF879' ) < 0,
+        'HeyDeer 2 (FOR stack): a FOR loop keeps its own text and its closing END when a PERL block inside it is stripped - the render stands whole and the block never runs' )
+      or diag "body=[$body]";
+}
+
 done_testing();
