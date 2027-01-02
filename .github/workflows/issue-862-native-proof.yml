@@ -8,6 +8,9 @@ name: Issue 862 native proof
 # proves only what the files exercise on macOS; per-file test, fail
 # and skip counts are reported and a skip-only green is not proof.
 on:
+  pull_request:
+    branches:
+      - revolution
   workflow_dispatch:
 
 permissions:
@@ -20,6 +23,7 @@ concurrency:
 jobs:
   native-proof:
     name: macOS ARM64 (862 pack)
+    if: github.event_name != 'pull_request' || github.head_ref == 'machinery/issue862-actions-proof'
     runs-on: macos-15
     timeout-minutes: 90
 
