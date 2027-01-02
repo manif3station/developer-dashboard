@@ -344,6 +344,30 @@ sub _sweep_scoping {
     # region, and the faithful fix carries none, so the
     # narrower, shell-true scan loses no proven catch and
     # cannot false-positive on the faithful shapes.
+    # Delta correction round five, Nora FAULTS 5: the next
+    # ring of the same class. The reserved words { and } join
+    # the command-position skip set, so a command standing
+    # first in a one-line brace group is judged (F1). The
+    # reading pass models heredocs: a << or <<- redirection
+    # and its delimiter word outside quotes make the lines up
+    # to the delimiter-alone line data - they enter the
+    # scanned text as blank lines, never as commands, and
+    # their characters open no quote and join no continuation
+    # (F2, both directions: body prose naming the globals is
+    # not a command, and a quote inside a body cannot swallow
+    # the real commands after the delimiter). The generator's
+    # own heredocs are not modelled: an opener whose line
+    # ends with the delimiter and a lone ; is a Perl statement
+    # returning a generated snippet, and the snippet body is
+    # script to this scan, not data. A backquote substitution
+    # inside double quotes splits like the $( ) form beside
+    # it, with its own stack marker (F3). A value-flag with
+    # its value attached (-tdd_sess, -gtdd_sess, and the
+    # client-flag forms) is consumed as a flag token in both
+    # walks, counting any g among the letters before the
+    # value-flag letter (F4). And a path-qualified command
+    # name is judged by its final path component, as a quoted
+    # name already is (F5).
     my $read_command_text = sub {
         my ($text) = @_;
         my $out        = '';
@@ -351,8 +375,25 @@ sub _sweep_scoping {
         my $word_start = 1;
         my $i          = 0;
         my $n          = length $text;
+        my @hd_pending;
+        my $hd_active;
+        my $hd_dash = 0;
         while ( $i < $n ) {
             my $ch = substr( $text, $i, 1 );
+            if ( defined $hd_active ) {
+                my $eol = index( $text, "\n", $i );
+                my $line = $eol < 0 ? substr( $text, $i ) : substr( $text, $i, $eol - $i );
+                my $check = $line;
+                $check =~ s/\A\t+// if $hd_dash;
+                if ( $check eq $hd_active ) {
+                    $hd_active = undef;
+                }
+                else {
+                    $out .= "\n" if $eol >= 0;
+                    $i = $eol < 0 ? $n : $eol + 1;
+                    next;
+                }
+            }
             if ( $state eq 'comment' ) {
                 if ( $ch eq "\n" ) {
                     $out .= "\n";
@@ -391,7 +432,43 @@ sub _sweep_scoping {
             if ( $ch eq q{'} ) { $state = 'sq'; $out .= $ch; $word_start = 0; $i++; next; }
             if ( $ch eq q{"} ) { $state = 'dq'; $out .= $ch; $word_start = 0; $i++; next; }
             if ( $ch eq '#' && $word_start ) { $state = 'comment'; $i++; next; }
+            if (   $ch eq '<'
+                && $i + 2 < $n
+                && substr( $text, $i + 1, 1 ) eq '<'
+                && substr( $text, $i + 2, 1 ) ne '<' )
+            {
+                my $j    = $i + 2;
+                my $dash = 0;
+                if ( substr( $text, $j, 1 ) eq '-' ) { $dash = 1; $j++ }
+                $j++ while $j < $n && substr( $text, $j, 1 ) =~ /[ \t]/;
+                my $delim = '';
+                if ( $j < $n && substr( $text, $j, 1 ) =~ /['"]/ ) {
+                    my $q = substr( $text, $j, 1 );
+                    $j++;
+                    while ( $j < $n && substr( $text, $j, 1 ) ne $q ) {
+                        $delim .= substr( $text, $j, 1 );
+                        $j++;
+                    }
+                    $j++ if $j < $n;
+                }
+                else {
+                    while ( $j < $n && substr( $text, $j, 1 ) =~ /[A-Za-z0-9_.\-]/ ) {
+                        $delim .= substr( $text, $j, 1 );
+                        $j++;
+                    }
+                }
+                if ( length $delim ) {
+                    my $eol = index( $text, "\n", $j );
+                    my $rest = $eol < 0 ? substr( $text, $j ) : substr( $text, $j, $eol - $j );
+                    push @hd_pending, [ $delim, $dash ] unless $rest =~ /\A;\s*\z/;
+                }
+            }
             $out .= $ch;
+            if ( $ch eq "\n" && @hd_pending && !defined $hd_active ) {
+                my $next_hd = shift @hd_pending;
+                $hd_active = $next_hd->[0];
+                $hd_dash   = $next_hd->[1];
+            }
             $word_start = ( $ch =~ /\s/ || $ch =~ /[;|&()]/ ) ? 1 : 0;
             $i++;
         }
@@ -414,6 +491,14 @@ sub _sweep_scoping {
                 next;
             }
             if ( $state eq 'dq' ) {
+                if ( $ch eq '`' ) {
+                    push @stack, 'dq-bq';
+                    push @segments, $cur;
+                    $cur   = '';
+                    $state = 'normal';
+                    $i++;
+                    next;
+                }
                 if (   $ch eq '$'
                     && $i + 1 < $n
                     && substr( $text, $i + 1, 1 ) eq '(' )
@@ -446,6 +531,14 @@ sub _sweep_scoping {
                 next;
             }
             if ( $ch eq ')' && @stack && $stack[-1] eq 'dq' ) {
+                pop @stack;
+                push @segments, $cur;
+                $cur   = '';
+                $state = 'dq';
+                $i++;
+                next;
+            }
+            if ( $ch eq '`' && @stack && $stack[-1] eq 'dq-bq' ) {
                 pop @stack;
                 push @segments, $cur;
                 $cur   = '';
@@ -578,6 +671,10 @@ sub _sweep_scoping {
                 next;
             }
             my $text = $token->{text};
+            if ( $text =~ /\A-([A-Za-z]*)t(.+)\z/s ) {
+                $g = 1 if $1 =~ /g/;
+                next;
+            }
             if ( $text =~ /\A-[A-Za-z]+\z/ ) {
                 $g = 1 if $text =~ /\A-[A-Za-z]*g/;
                 shift @tokens if $text =~ /t\z/ && @tokens;
@@ -599,7 +696,7 @@ sub _sweep_scoping {
     };
     my %verb_alias = map { $_ => 1 } qw(show-options show set-option set);
     my %keyword    = map { $_ => 1 }
-      qw(if then else elif do while until for in ! time command builtin exec);
+      qw(if then else elif do while until for in ! time command builtin exec { });
     for my $segment ( $split_segments->( $read_command_text->($core) ) ) {
         my @tokens = $tokenise->($segment);
         my $command;
@@ -617,6 +714,7 @@ sub _sweep_scoping {
         }
         next unless $command;
         my $word = $command->{text};
+        $word =~ s{\A.*/}{};
         if ( $word eq 'tmux' ) {
             my $verb_token;
             while (@tokens) {
@@ -627,7 +725,11 @@ sub _sweep_scoping {
                 }
                 my $text = $token->{text};
                 if ( $text =~ /\A-/ ) {
-                    if ( $text =~ /\A-[A-Za-z]*[LSfTc]\z/ ) {
+                    if ( $text =~ /\A-[A-Za-z]*[LSfTc]./s ) {
+
+                        # value attached to its flag: consumed whole
+                    }
+                    elsif ( $text =~ /\A-[A-Za-z]*[LSfTc]\z/ ) {
                         shift @tokens if @tokens;
                     }
                     next;
