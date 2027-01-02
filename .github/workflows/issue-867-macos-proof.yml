@@ -1,0 +1,92 @@
+name: Issue 867 macOS fallback proof
+
+# Fallback Mac leg for issue 867 (PR 917): under the proof rule
+# (Michael, 1 Jan 2027) the Mac leg runs on the hosted-runner pattern
+# (Peter's issue-864 workflow is the standing build) when the
+# Tailscale-side Jenkins macos node does not answer. The code and
+# tests checked out are exactly PR 917's composed head 64ece828 plus
+# this workflow file, which lives only on this scratch proof branch.
+# Deciding files: t/1318 (the 867 pins, judged whole) and
+# t/78-doctor-coverage; t/05-cli-smoke rides as on the amd64 pack,
+# its test 644 named pre-existing at the pins head. The guard step
+# fails the job when the pack ran zero real tests, ended in a plan
+# skip_all, or skipped everything, so a skip-only green cannot
+# stand as proof.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-867-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-fallback-proof:
+    name: macOS 15 fallback (867 pack)
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Check out proof branch head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Head guard - code is exactly 64ece828 outside this workflow
+        shell: bash
+        run: |
+          if ! git diff --exit-code 64ece82824c739213aaa4a3f0428812e8cc3d00e HEAD -- . ':(exclude).github/workflows/*' > /tmp/head-diff.txt; then
+            echo "::error::scratch head differs from 64ece828 outside the workflow file:"
+            cat /tmp/head-diff.txt
+            exit 1
+          fi
+          echo "head guard: tree outside .github/workflows is exactly 64ece828"
+
+      - name: Set up threaded Perl 5.40
+        uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
+        with:
+          perl-version: '5.40'
+          multi-thread: true
+          enable-modules-cache: false
+
+      - name: Install declared dependencies
+        run: cpanm --installdeps --notest .
+
+      - name: Report native Perl platform
+        run: perl -V
+
+      - name: Build XS and native helper
+        run: |
+          perl Makefile.PL
+          make -j 10
+
+      - name: Run Issue 867 pack
+        shell: bash
+        run: |
+          set -o pipefail
+          prove -j 5 -b -lv t/1318-issue867-cli-defects.t t/78-doctor-coverage.t t/05-cli-smoke.t 2>&1 | tee /tmp/issue867-tap.txt
+
+      - name: Guard the pack counts
+        if: always()
+        shell: bash
+        run: |
+          total=$(grep -cE '^(ok|not ok) ' /tmp/issue867-tap.txt || true)
+          skips=$(grep -cE '^ok .*# [Ss]kip' /tmp/issue867-tap.txt || true)
+          fails=$(grep -cE '^not ok ' /tmp/issue867-tap.txt || true)
+          plan_skip=$(grep -cE '^1\.\.0 # SKIP' /tmp/issue867-tap.txt || true)
+          echo "## Issue 867 pack on macOS 15: $total tests, $fails failed, $skips skipped, $plan_skip plan skip_all" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$plan_skip" -gt 0 ]; then
+            echo "::error::a pack file ended in a plan skip_all: zero real tests ran for it, so this green proves nothing."
+            exit 1
+          fi
+          if [ "$total" -eq 0 ]; then
+            echo "::error::the pack ran zero real tests: a skip-only green is not proof."
+            exit 1
+          fi
+          if [ "$skips" -eq "$total" ]; then
+            echo "::error::the pack skipped every one of its tests: a skip-only green is not proof."
+            exit 1
+          fi
