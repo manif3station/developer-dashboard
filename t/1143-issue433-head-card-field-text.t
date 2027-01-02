@@ -138,6 +138,45 @@ is( $code_field,
 ok( index( $html, 'Missing - never seeded by Tab, add it from the list' ) >= 0,
     'the HEAD state line stands as built' );
 
+# Normalised claim judging (issue 883 correction round
+# two, on June's delta re-attack): whitespace runs
+# collapse to one space before matching, and the claim
+# pattern carries the possessive beside the spaced and
+# hyphenated forms. JSON values reach these helpers
+# decoded, their escapes already resolved by the decode.
+sub _normalised {
+    my ($text) = @_;
+    $text =~ s/\s+/ /g;
+    return $text;
+}
+
+sub _json_carries_claim {
+    my ($node) = @_;
+    if ( ref $node eq "HASH" ) {
+        for my $key ( keys %{$node} ) {
+            return 1 if _normalised($key) =~ /browser(?:'s|[ -])title/i;
+            return 1 if _json_carries_claim( $node->{$key} );
+        }
+    }
+    elsif ( ref $node eq "ARRAY" ) {
+        for my $item ( @{$node} ) {
+            return 1 if _json_carries_claim($item);
+        }
+    }
+    elsif ( defined $node && !ref $node ) {
+        return 1 if _normalised($node) =~ /browser(?:'s|[ -])title/i;
+    }
+    return 0;
+}
+
+sub _md_carries_claim {
+    my ($text) = @_;
+    for my $line ( split /\n/, $text ) {
+        return 1 if _normalised($line) =~ /browser(?:'s|[ -])title/i;
+    }
+    return 0;
+}
+
 # The specification: both forms carry the field text, and
 # both are pinned to the same words.
 my $spec_dir = "$Bin/../design/issue349";
@@ -155,12 +194,20 @@ ok( index( $json_text, $old_clause ) < 0,
     'the specification JSON carries the design clause nowhere' );
 # The nowhere guards judge the claim itself, not one
 # verbatim string (issue 883 correction, on June's pin
-# attack): after the true fix the words "browser title"
-# stand nowhere in either spec form - they occur only in
-# the two before texts - so a shortened, reworded or
-# planted survival of the claim reds, and no corrected
-# line can false-red.
-ok( $json_text !~ /browser[ -]title/i,
+# attack), and judge it on normalised text (correction
+# round two, on June's delta re-attack): the JSON is
+# judged decoded, escapes resolved, and whitespace runs
+# collapse to one space in both forms, so the claim reds
+# in any shape a reader would read as the claim. After
+# the true fix the claim stands nowhere in either form -
+# it occurs only in the two before texts - so no
+# corrected line can false-red: the after texts and the
+# "Browser and search settings" lines never put "browser"
+# beside "title", and TITLE's own entries never use the
+# phrase in these files. Each value and each line is
+# judged on its own: fragments split across nodes state
+# the claim to no reader and are not judged.
+ok( !_json_carries_claim($spec),
     'the specification JSON carries the browser-title claim nowhere' );
 
 my $md_text = do {
@@ -180,7 +227,7 @@ is( $md_field, $new_text,
     'the specification MD carries the shortened field text on the HEAD field line' );
 ok( index( $md_text, $old_clause ) < 0,
     'the specification MD carries the design clause nowhere' );
-ok( $md_text !~ /browser[ -]title/i,
+ok( !_md_carries_claim($md_text),
     'the specification MD carries the browser-title claim nowhere' );
 
 done_testing();

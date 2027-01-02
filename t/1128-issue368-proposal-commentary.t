@@ -137,6 +137,45 @@ is( $alert,
     'HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs meta tags or search settings, add HEAD from the section list.',
     'the guidance alert reads in user voice, in the after design words' );
 
+# Normalised claim judging (issue 883 correction round
+# two, on June's delta re-attack): whitespace runs
+# collapse to one space before matching, and the claim
+# pattern carries the possessive beside the spaced and
+# hyphenated forms. JSON values reach these helpers
+# decoded, their escapes already resolved by the decode.
+sub _normalised {
+    my ($text) = @_;
+    $text =~ s/\s+/ /g;
+    return $text;
+}
+
+sub _json_carries_claim {
+    my ($node) = @_;
+    if ( ref $node eq "HASH" ) {
+        for my $key ( keys %{$node} ) {
+            return 1 if _normalised($key) =~ /browser(?:'s|[ -])title/i;
+            return 1 if _json_carries_claim( $node->{$key} );
+        }
+    }
+    elsif ( ref $node eq "ARRAY" ) {
+        for my $item ( @{$node} ) {
+            return 1 if _json_carries_claim($item);
+        }
+    }
+    elsif ( defined $node && !ref $node ) {
+        return 1 if _normalised($node) =~ /browser(?:'s|[ -])title/i;
+    }
+    return 0;
+}
+
+sub _md_carries_claim {
+    my ($text) = @_;
+    for my $line ( split /\n/, $text ) {
+        return 1 if _normalised($line) =~ /browser(?:'s|[ -])title/i;
+    }
+    return 0;
+}
+
 # The specification carries the alert in both its forms,
 # pinned to the same corrected words (issue 883, as the HEAD
 # card is pinned in t/1143).
@@ -153,11 +192,20 @@ is( $spec->{regions}{right_guidance_panel}{elements}[2]{text},
     'the specification JSON carries the corrected alert' );
 # The nowhere guards judge the claim itself, not one
 # verbatim string (issue 883 correction, on June's pin
-# attack): after the true fix the words "browser title"
-# stand nowhere in either spec form, so a shortened,
-# reworded or planted survival of the claim reds, in any
-# node or line, and no corrected line can false-red.
-ok( $json_text !~ /browser[ -]title/i,
+# attack), and judge it on normalised text (correction
+# round two, on June's delta re-attack): the JSON is
+# judged decoded, escapes resolved, and whitespace runs
+# collapse to one space in both forms, so the claim reds
+# in any shape a reader would read as the claim, in any
+# node or line. After the true fix the claim stands
+# nowhere in either form, so no corrected line can
+# false-red: the after texts and the "Browser and search
+# settings" lines never put "browser" beside "title",
+# and TITLE's own entries never use the phrase in these
+# files. Each value and each line is judged on its own:
+# fragments split across nodes state the claim to no
+# reader and are not judged.
+ok( !_json_carries_claim($spec),
     'the specification JSON carries the browser-title alert claim nowhere' );
 my $md_text = do {
     open my $fh, '<', "$spec_dir/spec-issue349-editor-workspace.md"
@@ -175,7 +223,7 @@ my ($md_alert) = $md_text =~ /The warning box \(\.alert\):[^\n]*Text: "([^"]*)"/
 is( $md_alert,
     'HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs meta tags or search settings, add HEAD from the section list.',
     'the specification MD carries the corrected alert on the warning box line' );
-ok( $md_text !~ /browser[ -]title/i,
+ok( !_md_carries_claim($md_text),
     'the specification MD carries the browser-title alert claim nowhere' );
 
 # The alert's guidance fact still holds against the built page:
