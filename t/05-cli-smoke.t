@@ -3028,7 +3028,8 @@ if [ "\$1" = "has-session" ]; then
   fi
   exit 0
 fi
-if [ "\$1" = "show-options" ] && [ "\$3" = "status-format[0]" ]; then
+for _dd_last in "\$@"; do :; done
+if [ "\$1" = "show-options" ] && [ "\$_dd_last" = "status-format[0]" ]; then
   printf '%s\n' '#[default]DEFAULT-ROW'
   exit 0
 fi
@@ -3058,7 +3059,8 @@ if ( $^O eq 'MSWin32' ) {
 \@echo off
 >>"$fake_ticket_log" echo %*
 if "%~1"=="has-session" if "%~3"=="DD-NEW" exit /b 1
-if "%~1"=="show-options" if "%~3"=="status-format[0]" echo #[default]DEFAULT-ROW
+for %%A in (%*) do set "DDLAST=%%A"
+if "%~1"=="show-options" if "%DDLAST%"=="status-format[0]" echo #[default]DEFAULT-ROW
 exit /b 0
 BAT
     close $fake_ticket_tmux_bat_fh;
@@ -3070,14 +3072,15 @@ my $fake_ticket_log_text = do { local $/; <$fake_ticket_log_fh> };
 close $fake_ticket_log_fh;
 like( $fake_ticket_log_text, qr/^has-session -t DD-NEW$/m, 'd2 workspace checks whether the requested tmux session already exists' );
 like( $fake_ticket_log_text, qr/^new-session -d .* -s DD-NEW -n Code1$/m, 'd2 workspace creates a new tmux session when the workspace session is missing' );
-like( $fake_ticket_log_text, qr/^show-options -gqv \@dd_ticket_status_default$/m, 'd2 workspace checks whether tmux already recorded the default bottom-row status' );
-like( $fake_ticket_log_text, qr/^show-options -gqv status-format\[0\]$/m, 'd2 workspace snapshots the current global tmux bottom-row status before replacing it with the indicator row' );
-like( $fake_ticket_log_text, qr/^set-option -gq status-position bottom$/m, 'd2 workspace keeps the tmux status block anchored at the bottom' );
-like( $fake_ticket_log_text, qr/^set-option -gq status 2$/m, 'd2 workspace enables a two-line tmux status block for dashboard-managed workspace sessions' );
-like( $fake_ticket_log_text, qr/^set-option -gq status-interval 15$/m, 'd2 workspace refreshes the tmux status block automatically for dashboard-managed workspace sessions without hot-looping' );
-like( $fake_ticket_log_text, qr/^set-option -gq status-format\[0\] "?#\('.*d2' ps1 --mode tmux-status-top --width #\{client_width\}\)"?$/m, 'd2 workspace configures the first tmux status row to render dashboard indicators through the explicit d2 entrypoint path' );
-like( $fake_ticket_log_text, qr/^set-option -gq status-format\[1\] /m, 'd2 workspace restores the normal tmux bottom-row status beneath the indicator strip' );
-like( $fake_ticket_log_text, qr/^set-option -guq status-format\[2\]$/m, 'd2 workspace clears any stale third tmux status row after configuring the workspace status block' );
+like( $fake_ticket_log_text, qr/^show-options .*-t DD-NEW \@dd_ticket_status_default$/m, 'd2 workspace checks whether tmux already recorded the default bottom-row status' );
+like( $fake_ticket_log_text, qr/^show-options .*-t DD-NEW status-format\[0\]$/m, 'd2 workspace snapshots the current tmux bottom-row status on the session before replacing it with the indicator row' );
+like( $fake_ticket_log_text, qr/^set-option .*-t DD-NEW status-position bottom$/m, 'd2 workspace keeps the tmux status block anchored at the bottom' );
+like( $fake_ticket_log_text, qr/^set-option .*-t DD-NEW status 2$/m, 'd2 workspace enables a two-line tmux status block for dashboard-managed workspace sessions' );
+like( $fake_ticket_log_text, qr/^set-option .*-t DD-NEW status-interval 15$/m, 'd2 workspace refreshes the tmux status block automatically for dashboard-managed workspace sessions without hot-looping' );
+like( $fake_ticket_log_text, qr/^set-option .*-t DD-NEW status-format\[0\] "?#\('.*d2' ps1 --mode tmux-status-top --width #\{client_width\}\)"?$/m, 'd2 workspace configures the first tmux status row to render dashboard indicators through the explicit d2 entrypoint path' );
+like( $fake_ticket_log_text, qr/^set-option .*-t DD-NEW status-format\[1\] /m, 'd2 workspace restores the normal tmux bottom-row status beneath the indicator strip' );
+like( $fake_ticket_log_text, qr/^set-option .*-t DD-NEW status-format\[2\]$/m, 'd2 workspace clears any stale third tmux status row after configuring the workspace status block' );
+unlike( $fake_ticket_log_text, qr/ -g(?:q|u|v)(?: |$)/m, 'd2 workspace issues no tmux command against the global table (issue 870)' );
 like( $fake_ticket_log_text, qr/^attach-session -t DD-NEW$/m, 'd2 workspace attaches to the requested tmux session' );
 like( $fake_ticket_log_text, qr/WORKSPACE_REF=DD-NEW/, 'd2 workspace seeds WORKSPACE_REF into new tmux sessions' );
 like( $fake_ticket_log_text, qr/TICKET_REF=DD-NEW/, 'd2 workspace keeps TICKET_REF seeded for compatibility with older tmux sessions' );
@@ -3091,7 +3094,7 @@ my $runtime_ticket_log_text = do { local $/; <$runtime_ticket_log_fh> };
 close $runtime_ticket_log_fh;
 like( $runtime_ticket_log_text, qr/^has-session -t DD-EXISTING$/m, 'private runtime workspace helper checks the requested session' );
 unlike( $runtime_ticket_log_text, qr/^new-session /m, 'private runtime workspace helper skips session creation when tmux reports it already exists' );
-like( $runtime_ticket_log_text, qr/^set-option -gq status-format\[0\] "?#\('.*d2' ps1 --mode tmux-status-top --width #\{client_width\}\)"?$/m, 'private runtime workspace helper also reapplies the indicator tmux status row for existing workspace sessions' );
+like( $runtime_ticket_log_text, qr/^set-option .*-t DD-EXISTING status-format\[0\] "?#\('.*d2' ps1 --mode tmux-status-top --width #\{client_width\}\)"?$/m, 'private runtime workspace helper also reapplies the indicator tmux status row for existing workspace sessions' );
 like( $runtime_ticket_log_text, qr/^attach-session -t DD-EXISTING$/m, 'private runtime workspace helper attaches to existing sessions' );
 
 my $json_value = _run(qq{printf '{"alpha":{"beta":2}}' | $perl -I'$lib' '$dashboard' jq alpha.beta});

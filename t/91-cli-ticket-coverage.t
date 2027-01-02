@@ -1236,15 +1236,14 @@ like( error_from( sub { apply_ticket_status() } ), qr/Missing session name/, 'ap
         'apply_workspace_status configures the session status through the ticket-status implementation',
     );
 
-    my ($restored) = grep { $_->[0] eq 'set-option' && $_->[2] eq 'status-format[1]' } @calls;
-    is_deeply(
-        $restored,
-        [ 'set-option', '-gq', 'status-format[1]', 'SAVED-DEFAULT' ],
-        'apply_workspace_status keeps the recorded default status on the second status row',
-    );
+    my ($restored) = grep { $_->[0] eq 'set-option' && grep { $_ eq 'status-format[1]' } @{$_} } @calls;
+    ok( $restored && $restored->[-1] eq 'SAVED-DEFAULT',
+        'apply_workspace_status keeps the recorded default status on the second status row' );
+    ok( $restored && ( grep { $_ eq '-t' } @{$restored} ) && !grep { /\A-[A-Za-z]*g/ } @{$restored},
+        'apply_workspace_status writes the second status row on the named session, not globally (issue 870)' );
 
-    my ($indicators) = grep { $_->[0] eq 'set-option' && $_->[2] eq 'status-format[0]' } @calls;
-    like( $indicators->[3], qr{\Q/opt/dd/bin/d2\E}, 'apply_workspace_status renders dashboard indicators on the top status row' );
+    my ($indicators) = grep { $_->[0] eq 'set-option' && grep { $_ eq 'status-format[0]' } @{$_} } @calls;
+    like( $indicators->[-1], qr{\Q/opt/dd/bin/d2\E}, 'apply_workspace_status renders dashboard indicators on the top status row' );
 }
 
 {
@@ -1268,7 +1267,7 @@ like( error_from( sub { apply_ticket_status() } ), qr/Missing session name/, 'ap
         sub {
             my (@argv) = @_;
             push @calls, [@argv];
-            return { stdout => "FMT0\n" } if $argv[0] eq 'show-options' && $argv[2] eq 'status-format[0]';
+            return { stdout => "FMT0\n" } if $argv[0] eq 'show-options' && grep { $_ eq 'status-format[0]' } @argv;
             return {};
         }
     );
@@ -1277,16 +1276,18 @@ like( error_from( sub { apply_ticket_status() } ), qr/Missing session name/, 'ap
         1,
         'apply_ticket_status records the live status row as the default before overwriting it',
     );
-    my ($saved) = grep { $_->[0] eq 'set-option' && $_->[2] eq '@dd_ticket_status_default' } @calls;
-    is_deeply( $saved, [ 'set-option', '-gq', '@dd_ticket_status_default', 'FMT0' ], 'apply_ticket_status saves the discovered status row under the dashboard option' );
+    my ($saved) = grep { $_->[0] eq 'set-option' && grep { $_ eq '@dd_ticket_status_default' } @{$_} } @calls;
+    ok( $saved && $saved->[-1] eq 'FMT0', 'apply_ticket_status saves the discovered status row under the dashboard option' );
+    ok( $saved && ( grep { $_ eq '-t' } @{$saved} ) && !grep { /\A-[A-Za-z]*g/ } @{$saved},
+        'apply_ticket_status records the default status on the named session, not globally (issue 870)' );
 }
 
 {
     my $tmux = tmux_stub(
         sub {
             my (@argv) = @_;
-            return { stdout => "FMT0\n" } if $argv[0] eq 'show-options' && $argv[2] eq 'status-format[0]';
-            return { exit_code => 1, stderr => "save refused\n", stdout => "save detail\n" } if $argv[0] eq 'set-option' && $argv[2] eq '@dd_ticket_status_default';
+            return { stdout => "FMT0\n" } if $argv[0] eq 'show-options' && grep { $_ eq 'status-format[0]' } @argv;
+            return { exit_code => 1, stderr => "save refused\n", stdout => "save detail\n" } if $argv[0] eq 'set-option' && grep { $_ eq '@dd_ticket_status_default' } @argv;
             return {};
         }
     );
@@ -1299,8 +1300,8 @@ like( error_from( sub { apply_ticket_status() } ), qr/Missing session name/, 'ap
     my $tmux = tmux_stub(
         sub {
             my (@argv) = @_;
-            return { stdout => "FMT0\n" } if $argv[0] eq 'show-options' && $argv[2] eq 'status-format[0]';
-            return { exit_code => 1 } if $argv[0] eq 'set-option' && $argv[2] eq '@dd_ticket_status_default';
+            return { stdout => "FMT0\n" } if $argv[0] eq 'show-options' && grep { $_ eq 'status-format[0]' } @argv;
+            return { exit_code => 1 } if $argv[0] eq 'set-option' && grep { $_ eq '@dd_ticket_status_default' } @argv;
             return {};
         }
     );

@@ -2300,11 +2300,10 @@ like(
         1,
         'apply_workspace_status delegates through the shared tmux status configurator',
     );
-    is_deeply(
-        $tmux_calls[0],
-        [ 'show-options', '-gqv', '@dd_ticket_status_default' ],
-        'apply_workspace_status starts from the same tmux default-status lookup as apply_ticket_status',
-    );
+    ok( $tmux_calls[0][0] eq 'show-options' && $tmux_calls[0][-1] eq '@dd_ticket_status_default',
+        'apply_workspace_status starts from the same tmux default-status lookup as apply_ticket_status' );
+    ok( ( grep { $_ eq '-t' } @{ $tmux_calls[0] } ) && !grep { /\A-[A-Za-z]*g/ } @{ $tmux_calls[0] },
+        'apply_workspace_status reads the default status on the named session, not globally (issue 870)' );
 }
 {
     my @tmux_calls;
@@ -2363,8 +2362,8 @@ like(
             tmux    => sub {
                 my (%call) = @_;
                 push @tmux_calls, [ @{ $call{args} } ];
-                return { exit_code => 0, stdout => '', stderr => '' } if $call{args}[0] eq 'show-options' && $call{args}[2] eq '@dd_ticket_status_default';
-                return { exit_code => 0, stdout => "#[default-status]\n", stderr => '' } if $call{args}[0] eq 'show-options' && $call{args}[2] eq 'status-format[0]';
+                return { exit_code => 0, stdout => '', stderr => '' } if $call{args}[0] eq 'show-options' && grep { $_ eq '@dd_ticket_status_default' } @{ $call{args} };
+                return { exit_code => 0, stdout => "#[default-status]\n", stderr => '' } if $call{args}[0] eq 'show-options' && grep { $_ eq 'status-format[0]' } @{ $call{args} };
                 return { exit_code => 0, stdout => '', stderr => '' };
             },
         ),
@@ -2372,7 +2371,7 @@ like(
         'apply_ticket_status records the tmux default status row when it is missing',
     );
     ok(
-        ( scalar grep { $_->[0] eq 'set-option' && $_->[2] eq '@dd_ticket_status_default' && $_->[3] eq '#[default-status]' } @tmux_calls ),
+        ( scalar grep { $_->[0] eq 'set-option' && ( grep { $_ eq '@dd_ticket_status_default' } @{$_} ) && $_->[-1] eq '#[default-status]' } @tmux_calls ),
         'apply_ticket_status saves the discovered default tmux status row before overriding it',
     );
 }
@@ -2384,9 +2383,9 @@ like(
                 dashboard => '/tmp/custom-dashboard',
                 tmux      => sub {
                     my (%call) = @_;
-                    return { exit_code => 0, stdout => '', stderr => '' } if $call{args}[0] eq 'show-options' && $call{args}[2] eq '@dd_ticket_status_default';
-                    return { exit_code => 0, stdout => "#[default-status]\n", stderr => '' } if $call{args}[0] eq 'show-options' && $call{args}[2] eq 'status-format[0]';
-                    return { exit_code => 7, stdout => "save-out\n", stderr => "save-err\n" } if $call{args}[0] eq 'set-option' && $call{args}[2] eq '@dd_ticket_status_default';
+                    return { exit_code => 0, stdout => '', stderr => '' } if $call{args}[0] eq 'show-options' && grep { $_ eq '@dd_ticket_status_default' } @{ $call{args} };
+                    return { exit_code => 0, stdout => "#[default-status]\n", stderr => '' } if $call{args}[0] eq 'show-options' && grep { $_ eq 'status-format[0]' } @{ $call{args} };
+                    return { exit_code => 7, stdout => "save-out\n", stderr => "save-err\n" } if $call{args}[0] eq 'set-option' && grep { $_ eq '@dd_ticket_status_default' } @{ $call{args} };
                     return { exit_code => 0, stdout => '', stderr => '' };
                 },
             );
