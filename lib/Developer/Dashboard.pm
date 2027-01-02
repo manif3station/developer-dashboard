@@ -1293,6 +1293,15 @@ per-process title reader has no alternate road and also refuses. Per-pid C<ps>
 title and creation-time queries accept the silent missing-pid result as an
 absent process while still refusing timeouts and real scan errors. A
 creation-time query also refuses when C<ps> cannot start.
+When procfs is unavailable on POSIX, RuntimeManager reads one complete
+C<ps> process listing with pid, parent pid, process group, state, and UTC start
+time. A failed, empty, or malformed listing stays unavailable and cannot be
+mistaken for a quiet family census. The native macOS Issue 574 proof starts a
+detail-open helper as a child of a registered foreground fixture, invokes
+C<d2 stop web>, checks that the service and helper are absent from the process
+census, then starts a fresh foreground and helper.
+The bounded POSIX census skips pid-zero or pgid-zero kernel rows; malformed
+ordinary process rows leave the census unavailable.
 Web-state and collector publication locks poll nonblocking against the shared
 stop deadline and retain state when the lock cannot be acquired in time.
 Collector status and log locks use the same deadline during stop operations and
