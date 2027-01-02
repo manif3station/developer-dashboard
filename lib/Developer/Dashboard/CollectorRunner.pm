@@ -135,6 +135,21 @@ sub run_once {
     }
 
     my $started_at = _now_iso8601( tz => "local" );
+
+    # Issue 864, PR 879 CodeRabbit round item (a): the
+    # indicator identity is resolved once for the whole run
+    # and reused by the running write, the candidate
+    # constructions and the completion write below. The
+    # identity is state-dependent (a configured record that
+    # stands unmanaged resolves to the job name), so
+    # resolving again at completion let a mid-run state
+    # change - the configured record deleted while the job
+    # ran - move the completion to a different record and
+    # leave the running record stuck at running.
+    my $indicator_name;
+    if ( $self->{indicators} && ref( $job->{indicator} ) eq 'HASH' ) {
+        $indicator_name = eval { $self->{indicators}->collector_indicator_name($job) };
+    }
     # Normalize the timeout to milliseconds once and persist it under its own
     # field. Storing a millisecond value under the seconds-keyed 'timeout' field
     # made a persisted-and-reloaded job (for example the Windows worker re-read,
@@ -177,13 +192,14 @@ sub run_once {
     # must never block or fake the run itself.
     if ( $self->{indicators} && ref( $job->{indicator} ) eq 'HASH' ) {
         my $existing_indicator = eval {
-            $self->{indicators}->get_indicator( $self->{indicators}->collector_indicator_name($job) );
+            $self->{indicators}->get_indicator($indicator_name);
         } || {};
         my $running_payload = eval {
             $self->{indicators}->collector_indicator_candidate(
                 $job,
-                existing => $existing_indicator,
-                status   => 'running',
+                existing       => $existing_indicator,
+                indicator_name => $indicator_name,
+                status         => 'running',
             );
         };
         if ($running_payload) {
@@ -220,11 +236,12 @@ sub run_once {
 
         if ( $self->{indicators} && ref( $job->{indicator} ) eq 'HASH' ) {
             my $existing_indicator = eval {
-                $self->{indicators}->get_indicator( $self->{indicators}->collector_indicator_name($job) );
+                $self->{indicators}->get_indicator($indicator_name);
             } || {};
             $indicator_payload = $self->{indicators}->collector_indicator_candidate(
                 $job,
-                existing => $existing_indicator,
+                existing       => $existing_indicator,
+                indicator_name => $indicator_name,
                 status => $exit_code ? 'error' : 'ok',
             );
             my $materialized = eval {

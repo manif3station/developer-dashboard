@@ -752,8 +752,12 @@ sub collector_indicator_name {
     my ( $self, $job ) = @_;
     return undef if ref($job) ne 'HASH' || !defined $job->{name} || $job->{name} eq '';
     my $configured = ref( $job->{indicator} ) eq 'HASH' ? $job->{indicator}{name} : undef;
+    # A configured name of "0" is unusable: the directory
+    # layer treats it as a missing name and the sync throws
+    # (PR 879, CodeRabbit round item (b)). It falls back to
+    # the job name like an absent configuration.
     return $job->{name}
-      if !defined $configured || $configured eq '' || $configured eq $job->{name};
+      if !defined $configured || $configured eq '' || $configured eq '0' || $configured eq $job->{name};
     my $record = eval { $self->get_indicator($configured) } || {};
     # A collector-managed record under the configured name is
     # this identity's own record, even where its
@@ -776,7 +780,13 @@ sub collector_indicator_candidate {
       if !defined $job->{name} || $job->{name} eq '';
 
     my $indicator = ref( $job->{indicator} ) eq 'HASH' ? $job->{indicator} : {};
-    my $name = $self->collector_indicator_name($job);
+    # A caller that has already resolved this run's identity
+    # passes it as indicator_name and the candidate is built
+    # on it as resolved (PR 879, CodeRabbit round item (a):
+    # one resolution per run, reused at every write).
+    my $name = defined $opts{indicator_name} && $opts{indicator_name} ne ''
+      ? $opts{indicator_name}
+      : $self->collector_indicator_name($job);
     my $existing = ref( $opts{existing} ) eq 'HASH'
       ? $opts{existing}
       : eval { $self->get_indicator($name) } || {};

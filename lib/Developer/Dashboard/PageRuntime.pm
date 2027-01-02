@@ -324,8 +324,6 @@ sub _runtime_value_text {
 # Input: page document and runtime context hash.
 # Output: none; mutates page layout in place.
 
-# _strip_perl_blocks_no_eval($template)
-#
 # Issue 864, D2 and PR 879 item (h), Gitar round 2 item
 # (b): on an EVAL_PERL-off render, PERL and RAWPERL blocks
 # are stripped from the body before the service sees it -
@@ -337,16 +335,8 @@ sub _runtime_value_text {
 # real END would render as text or break the parse), a
 # named TAGS preset declaring the delimiters in one word,
 # and a repeated TAGS written in the delimiters the first
-# TAGS made active. Delimiter pairs are collected
-# progressively - default pair first, then every TAGS
-# declaration found under any pair already known, two
-# argument forms and named presets alike - and blocks are
-# stripped under each pair. After a block is stripped, a
-# text run followed by an END that no open block directive
-# is waiting for is the block's own spilled residue and
-# its real close, so both go with it; an END a standing
-# block directive (FOREACH, IF and their kin) is waiting
-# for is never touched.
+# TAGS made active.
+
 my %_TT_TAG_PRESETS = (
     default   => [ '[%',  '%]' ],
     template  => [ '[%',  '%]' ],
@@ -379,67 +369,78 @@ sub _tt_directive_segments {
     return @segments;
 }
 
+sub _tt_tags_declared_pair {
+    my ($inner) = @_;
+    return if !defined $inner;
+    my $args = $inner;
+    $args =~ s/\A\s*TAGS\s+//i;
+    if ( $args =~ /\A(\S+)\s+(\S+)\s*\z/ ) {
+        return ( $1, $2 );
+    }
+    if ( $args =~ /\A(\S+)\s*\z/ && $_TT_TAG_PRESETS{ lc $1 } ) {
+        return @{ $_TT_TAG_PRESETS{ lc $1 } };
+    }
+    return;
+}
+
+# _strip_perl_blocks_no_eval($template)
+#
+# The walk is delimiter-state-aware (PR 879, CodeRabbit
+# round item (c), folding into the Gitar round 2 item (b)
+# strip): Template Toolkit lexes a body positionally, so a
+# block written under delimiters that are not yet active
+# at its position is literal text and is preserved whole;
+# only blocks under the delimiters active at their
+# position are stripped. A TAGS directive switches the
+# active pair for the rest of the body, in its two
+# argument form and its named preset form alike. After a
+# block is stripped, a text run followed by an END that
+# no open block directive is waiting for is the block's
+# own spilled residue and its real close, so both go with
+# it; an END a standing block directive (FOREACH, IF and
+# their kin) is waiting for is never touched.
 sub _strip_perl_blocks_no_eval {
     my ($template) = @_;
     return $template if !defined $template;
 
-    my @pairs = ( [ '[%', '%]' ] );
-    my %seen_pair = ( '[%\x00%]' => 1 );
-    my $changed = 1;
-    while ($changed) {
-        $changed = 0;
-        for my $pair (@pairs) {
-            my @segments = _tt_directive_segments( $template, $pair->[0], $pair->[1] );
-            for my $segment (@segments) {
-                next if $segment->[0] ne 'dir' || $segment->[2] ne 'TAGS';
-                my $args = $segment->[3];
-                $args =~ s/\A\s*TAGS\s+//i;
-                my @declared;
-                if ( $args =~ /\A(\S+)\s+(\S+)\s*\z/ ) {
-                    @declared = ( $1, $2 );
-                }
-                elsif ( $args =~ /\A(\S+)\s*\z/ && $_TT_TAG_PRESETS{ lc $1 } ) {
-                    @declared = @{ $_TT_TAG_PRESETS{ lc $1 } };
-                }
-                next if !@declared;
-                my $key = join( "\x00", @declared );
-                next if $seen_pair{$key};
-                $seen_pair{$key} = 1;
-                push @pairs, \@declared;
-                $changed = 1;
-            }
-        }
-    }
-
     my %block_openers = map { $_ => 1 }
       qw(IF UNLESS FOREACH WHILE BLOCK FILTER WRAPPER MACRO SWITCH);
-    for my $pair (@pairs) {
-        my @segments = _tt_directive_segments( $template, $pair->[0], $pair->[1] );
-        my @kept;
-        my @stack;
-        my $i = 0;
-        while ( $i < @segments ) {
-            my $segment = $segments[$i];
-            if ( $segment->[0] eq 'dir' && ( $segment->[2] eq 'PERL' || $segment->[2] eq 'RAWPERL' ) ) {
-                $i++;
-                while ( $i < @segments
-                    && !( $segments[$i][0] eq 'dir' && $segments[$i][2] eq 'END' ) )
-                {
-                    $i++;
-                }
-                $i++;    # the END that closes the block
-                # Spilled residue: text followed by an END
-                # no open block is waiting for is the rest
-                # of the stripped block's code and its real
-                # close; both go with the block.
+    my @pair  = ( '[%', '%]' );
+    my @stack;
+    my $out  = '';
+    my $rest = $template;
+    while ( length $rest ) {
+        my @segments = _tt_directive_segments( $rest, @pair );
+        my $switched = 0;
+        my $consumed = scalar @segments;
+        for ( my $idx = 0; $idx < @segments; $idx++ ) {
+            my $segment = $segments[$idx];
+            if ( $segment->[0] eq 'dir' && $segment->[2] eq 'TAGS' ) {
+                $out .= $segment->[1];
+                my @declared = _tt_tags_declared_pair( $segment->[3] );
+                @pair = @declared if @declared;
+                $consumed = $idx + 1;
+                $switched = 1;
+                last;
+            }
+            if ( $segment->[0] eq 'dir'
+                && ( $segment->[2] eq 'PERL' || $segment->[2] eq 'RAWPERL' ) )
+            {
+                my $j = $idx + 1;
+                $j++
+                  while $j < @segments
+                  && !( $segments[$j][0] eq 'dir' && $segments[$j][2] eq 'END' );
+                $j++;    # the END that closes the block
                 while ( !@stack
-                    && $i + 1 < @segments
-                    && $segments[$i][0] eq 'text'
-                    && $segments[ $i + 1 ][0] eq 'dir'
-                    && $segments[ $i + 1 ][2] eq 'END' )
+                    && $j + 1 < @segments
+                    && $segments[$j][0] eq 'text'
+                    && $segments[ $j + 1 ][0] eq 'dir'
+                    && $segments[ $j + 1 ][2] eq 'END' )
                 {
-                    $i += 2;
+                    $j += 2;
                 }
+                $idx      = $j - 1;
+                $consumed = $j;
                 next;
             }
             if ( $segment->[0] eq 'dir' ) {
@@ -450,12 +451,13 @@ sub _strip_perl_blocks_no_eval {
                     pop @stack;
                 }
             }
-            push @kept, $segment->[1];
-            $i++;
+            $out .= $segment->[1];
+            $consumed = $idx + 1;
         }
-        $template = join( '', @kept );
+        last if !$switched;
+        $rest = join( '', map { $_->[1] } @segments[ $consumed .. $#segments ] );
     }
-    return $template;
+    return $out;
 }
 
 sub _render_templates {

@@ -2882,7 +2882,15 @@ sub page_edit_post_response {
             # own served editor lands at its own address
             # (t/1251 regression in the 864 proof report),
             # while a genuinely different posted id still
-            # never becomes the destination.
+            # never becomes the destination. PR 879
+            # CodeRabbit round item (d) proposed the file's
+            # _utf8_text convention here; it does not fit
+            # this seat - the served road delivers the id
+            # as a flagged string of UTF-8 byte characters,
+            # which _utf8_text returns unchanged, and the
+            # save then misses the decoded id (t/1305 tests
+            # 24 and 26, probed 2 Jan 2027). The decode
+            # below is the form that handles every road.
             my $route_id = $args{id};
             my $decoded  = eval { decode( 'UTF-8', $route_id, FB_CROAK | LEAVE_SRC ) };
             $page->{id} = defined $decoded ? $decoded : $route_id;
