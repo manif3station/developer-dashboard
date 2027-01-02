@@ -162,6 +162,12 @@ use warnings;
 # not Z - the discipline L16 and W3 already carry - so the cell
 # judges the census road on a genuinely live record-lost loop,
 # not on a corpse that kill(0) alone reads as live (fault F-A).
+# W1 gains the prior-status combination beside its
+# no-prior-status fixture: a standing running=1 from an earlier
+# round, over the same undecidable record, must not survive the
+# refused pass - no running key stands afterwards, and a
+# sibling status key the refusal branch does not write
+# (last_success_at) survives untouched (fault F-B).
 
 use File::Path qw(make_path);
 use File::Spec;
@@ -1348,6 +1354,36 @@ subtest 'W1 watchdog: a refused start is written blocked or unknown, never runni
     ok( !defined $status->{running},
         'no running verdict is stamped over the survivor (December rule 6: the refusal is written as neither running=1 nor running=0; in this fixture no prior status stands, so running stays undefined)' );
     ok( $status->{watchdog_attention_required}, 'attention is raised for the blocked collector' );
+    # The prior-status combination (hostile fault F-B): the
+    # production sequence is a collector that WAS running - a
+    # standing status with running=1 already stands - whose
+    # record then turns undecidable. Stage that prior verdict
+    # over the same record, with a sibling key the refusal
+    # branch does not write, and supervise again: the refused
+    # pass must leave no running key standing, and the sibling
+    # key must survive untouched.
+    $store->write_status(
+        $name,
+        {   running         => 1,
+            watchdog_status => 'running',
+            last_success_at => '2027-01-02T00:00:00+0000',
+        }
+    );
+    my $prior = $store->read_status($name) || {};
+    is( $prior->{running}, 1, 'premise: a prior running=1 verdict stands in the collector status (the collector was running before its record turned undecidable)' );
+    my ( $ret2, $err2, $loud2 ) =
+      _call_captured( sub { $manager->_supervise_collectors_once( names => [$name] ) } );
+    my $status2 = $store->read_status($name) || {};
+    like( $status2->{watchdog_status} || '', qr/blocked|unknown/,
+        'the second refused pass is still written blocked or unknown' );
+    ok( !exists $status2->{running},
+        'no running key stands after the refusal: the prior running=1 verdict does not survive beside blocked (the merge-write shape reds here)' );
+    ok( $status2->{watchdog_attention_required}, 'attention is raised again for the blocked collector' );
+    is( $status2->{last_success_at}, '2027-01-02T00:00:00+0000',
+        'a sibling status key the refusal branch does not write survives the refused pass untouched' );
+    is( _slurp($pidfile), "$holder\n", 'the second pass still spawns no duplicate: the pidfile still names the held pid' );
+    my $restarted2_named = grep { ( $_->{name} || '' ) eq $name } @{ $ret2->{restarted} || [] };
+    is( $restarted2_named, 0, 'the second outcome is not reported as a restart' );
     ok( _alive($holder), 'the held process is left alive and untouched' );
     my $recorded = _slurp($pidfile);
     if ( defined $recorded && $recorded =~ /^(\d+)/ && $1 != $holder ) {
