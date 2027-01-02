@@ -763,7 +763,7 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
             page => {
                 id     => 'prov657',
                 title  => 'P657',
-                layout => { body => '<p>page657-mk</p><p>T657=[% extra %]/[% alpha %]=TEND657</p>' },
+                layout => { body => '<p>page657-mk</p><p>T657=[% extra %]/[% alpha %]=TEND657</p><p>PERL657=[% PERL %] print "PERLRAN657" [% END %]</p>' },
                 state  => { alpha => 'one657' },
                 meta   => { codes => [ { id => 'CODE0', body => $dump_code } ] },
             },
@@ -786,6 +786,41 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
         ),
     );
 
+    # Issue 864 (f) re-point (Ryan's ruling, 2 Jan 2027):
+    # these cells used to judge the provider page in the
+    # saved execution class, which the legacy route's
+    # hard-coded source kind gave it - the behaviour item
+    # (f) defeats. The cells now judge the page in its own
+    # class on the same road, transient URLs off: CODE
+    # gated, EVAL_PERL off, PERL stripped, the page serving
+    # its non-PERL content whole. The saved-class
+    # params-dump premise is retired as codifying the
+    # defect; in the provider class there is no params()
+    # surface on this road at all. Staging the flag on does
+    # not repair the old cells (Yusuf's bisect record), so
+    # the restage is the class, not the flag.
+    my $check_provider_class = sub {
+        my ( $label, $response, $error ) = @_;
+        my $body = $response ? $response->[1] : '';
+        ok( $response && $response->[0] == 200
+              && index( $body, 'page657-mk' ) >= 0
+              && index( $body, 'T657=2/one657=TEND657' ) >= 0
+              && index( $body, 'PERL657=' ) >= 0
+              && index( $body, 'PERLRAN657' ) < 0
+              && index( $body, 'class="runtime-error"' ) < 0,
+            "657 premise (864 re-point): $label answers 200, the provider page serves its non-PERL content whole with the template state exact, and its PERL block is stripped, never run" )
+          or diag $response
+          ? "answered $response->[0]; template "
+          . ( $body =~ /(T657=.*?TEND657)/s ? $1 : 'none' )
+          : "died: $error";
+        ok( !defined $dumped->($body),
+            "657 params (864 re-point): $label - no params() dump is served, the provider CODE is gated in its own class and the request never surfaces through it" )
+          or diag 'dump present in the served body';
+        return;
+    };
+
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+    delete $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
     my ( $r, $e ) = $request->(
         app    => $prov_app,
         path   => '/app/prov657',
@@ -795,16 +830,15 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
         body => 'b=body&shared=body&instruction=HUGE657'
           . '&dd_autosave_token=as657&dd_ack_nonces=n657'
           . '&dd_render=x657&dd_play=x657&dd_autosave=x657' );
-    $check_render->( 'a config provider page by POST, Chinese query and body together, the body over the query',
-        $r, $e, 'T657=2/one657=TEND657',
-        { q => $zh, b => 'body', shared => 'body', extra => '2' } );
+    $check_provider_class->( 'a config provider page by POST, Chinese query and body together, the body over the query',
+        $r, $e );
 
     my ( $s, $se ) = $request->(
         app   => $prov_app,
         path  => '/app/prov657',
         query => 'dd_render=1;extra=2&q=one' );
-    $check_render->( 'the same provider page, the real render marker first and the ordinary pair behind a semicolon',
-        $s, $se, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
+    $check_provider_class->( 'the same provider page, the real render marker first and the ordinary pair behind a semicolon',
+        $s, $se );
 
     unlink $config_file;
 }
