@@ -16,6 +16,15 @@
 # words here and updated in the same change. The sibling
 # cards' field texts and the HEAD state line stand as built
 # and are pinned as guards.
+#
+# Issue 883 (Ada pass 46): the opening claim 433 left standing
+# is also wrong - the browser title belongs to the TITLE
+# block, not HEAD, whose content the app inserts after the
+# title it has already emitted. The field now reads exactly:
+# "Add a HEAD block here for meta information and search
+# settings. Most pages can leave it empty." These pins judge
+# that wording on the page and in the specification's two
+# forms; 433's clause removal stands untouched.
 
 use strict;
 use warnings;
@@ -97,7 +106,9 @@ ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
 
 is( $status, 200, 'the blank editor serves at the root route' );
 
-my $new_text = 'Add a HEAD block here for the browser title and meta information.'
+my $new_text = 'Add a HEAD block here for meta information and search settings.'
+  . ' Most pages can leave it empty.';
+my $before_text = 'Add a HEAD block here for the browser title and meta information.'
   . ' Most pages can leave it empty.';
 my $old_clause = 'but it should never be invisible';
 
@@ -142,6 +153,8 @@ is( $spec->{regions}{centre_column}{blocks}[1]{field}{text},
     'the specification JSON carries the field text in its shortened form' );
 ok( index( $json_text, $old_clause ) < 0,
     'the specification JSON carries the design clause nowhere' );
+ok( index( $json_text, $before_text ) < 0,
+    'the specification JSON carries the browser-title field text nowhere' );
 
 my $md_text = do {
     open my $fh, '<', "$spec_dir/spec-issue349-editor-workspace.md"
@@ -153,6 +166,8 @@ ok( index( $md_text, $new_text ) >= 0,
     'the specification MD carries the shortened field text' );
 ok( index( $md_text, $old_clause ) < 0,
     'the specification MD carries the design clause nowhere' );
+ok( index( $md_text, $before_text ) < 0,
+    'the specification MD carries the browser-title field text nowhere' );
 
 done_testing();
 
@@ -168,7 +183,11 @@ Pin issue 433's one change: the HEAD card's field text loses
 its closing design clause and reads exactly "Add a HEAD
 block here for the browser title and meta information. Most
 first pages can leave it empty.", on the served page and in
-the conformance specification's two forms.
+the conformance specification's two forms. Issue 883 later
+corrected the opening claim that text carried: the field now
+reads exactly "Add a HEAD block here for meta information
+and search settings. Most pages can leave it empty.", and
+these pins judge that wording.
 
 =head1 WHY IT EXISTS
 
@@ -205,7 +224,7 @@ workspace pin files.
 
 The field text, as the corrected page carries it:
 
-  Add a HEAD block here for the browser title and meta information.
+  Add a HEAD block here for meta information and search settings.
   Most pages can leave it empty.
 
 And the state line above it, unchanged:

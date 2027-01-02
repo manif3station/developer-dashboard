@@ -19,6 +19,7 @@ use warnings;
 
 use File::Spec;
 use File::Temp qw(tempdir);
+use JSON::PP   ();
 use Test::More;
 
 use FindBin qw($Bin);
@@ -124,13 +125,45 @@ ok( $text !~ /In this proposal/,
 ok( $text !~ /replaces the single hint line|the only guidance on the page today/,
     'the comparison against the previous editor is removed' );
 
-# The alert rewrite, in the after mock's words.
+# The alert rewrite, in the after mock's words. Issue 883
+# (Ada pass 46) corrects the alert's own claim in the same
+# ticket as the HEAD card: the browser title is TITLE's, so
+# the alert names meta tags and search settings only, in the
+# card's after terms.
 my ($alert) = $html =~ /<p class="editor-guide-alert">(.*?)<\/p>/s;
 $alert = defined $alert ? _text($alert) : '';
 $alert =~ s/^\s+|\s+$//g;
 is( $alert,
-    'HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list.',
+    'HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs meta tags or search settings, add HEAD from the section list.',
     'the guidance alert reads in user voice, in the after design words' );
+
+# The specification carries the alert in both its forms,
+# pinned to the same corrected words (issue 883, as the HEAD
+# card is pinned in t/1143).
+my $spec_dir = "$Bin/../design/issue349";
+my $json_text = do {
+    open my $fh, '<', "$spec_dir/spec-issue349-editor-workspace.json"
+      or die "Unable to read the specification JSON: $!";
+    local $/;
+    <$fh>;
+};
+my $spec = JSON::PP->new->decode($json_text);
+is( $spec->{regions}{right_guidance_panel}{elements}[2]{text},
+    'HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs meta tags or search settings, add HEAD from the section list.',
+    'the specification JSON carries the corrected alert' );
+ok( index( $json_text, 'browser title or meta tags' ) < 0,
+    'the specification JSON carries the browser-title alert claim nowhere' );
+my $md_text = do {
+    open my $fh, '<', "$spec_dir/spec-issue349-editor-workspace.md"
+      or die "Unable to read the specification MD: $!";
+    local $/;
+    <$fh>;
+};
+ok( index( $md_text,
+        'If your page needs meta tags or search settings, add HEAD from the section list.' ) >= 0,
+    'the specification MD carries the corrected alert' );
+ok( index( $md_text, 'browser title or meta tags' ) < 0,
+    'the specification MD carries the browser-title alert claim nowhere' );
 
 # The alert's guidance fact still holds against the built page:
 # HEAD is named in the section list, and Tab never creates it.
