@@ -747,8 +747,6 @@ sub go (&;$) {
     if ( !$triggered_call ) {
         my $drain_name = 'plain-drain:' . ++$PLAIN_DRAIN_SEQ . ':' . $$
             . ':' . int( _ev_now() * 1_000_000 );
-        $PLAIN_DRAIN{$drain_name} = 1;
-        $PLAIN_DRAIN_SEEN = 1;
         my $wrapped = sub {
             my $err = do {
                 local $@;
@@ -757,10 +755,22 @@ sub go (&;$) {
             _eng_chan_close($drain_name);
             die $err if defined $err && length $err;
         };
-        my $rc = _eng_go($wrapped);
+        # Registration stands only once the routine has actually
+        # started (Ruth's premise judgement on PR 887): a failed
+        # start - the designed rc failure or an _eng_go throw -
+        # must leave nothing behind for the END drain to wait on,
+        # or the process stalls the full drain bound on a channel
+        # close that can never come. A wrapper that finishes
+        # before the registration lands is safe: its close already
+        # stands in the channel registry, so the drain reads the
+        # name as finished and drops it.
+        my $rc = eval { _eng_go($wrapped) };
+        die $@ if $@;
         die "go() could not start an engine thread "
             . "(this perl may have been built without interpreter threads)"
             if $rc != 0;
+        $PLAIN_DRAIN{$drain_name} = 1;
+        $PLAIN_DRAIN_SEEN = 1;
         return;
     }
 
