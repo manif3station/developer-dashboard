@@ -583,4 +583,63 @@ sub prepared_custom {
       or diag "body=[$body]";
 }
 
+
+# ----------------------------------------------------------------
+# CodeRabbit round (PR 879, 2 Jan 2027): three standing
+# items pinned tests-first. (a) the indicator identity is
+# resolved twice inside one collector run and the two
+# resolutions can disagree when the configured record
+# changes state mid-run, leaving the running record
+# stuck. (b) a configured indicator name of "0" makes
+# sync_collectors throw. (c) the PERL strip removes
+# blocks under delimiters that are not active at their
+# position - literal text before a TAGS switch is lost.
+# ----------------------------------------------------------------
+{
+    require Developer::Dashboard::Collector;
+    require Developer::Dashboard::CollectorRunner;
+    my $istore = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    $istore->set_indicator( 'confcr879', status => 'ok', label => 'Unmanaged' );
+    my ($iroot) = $istore->{paths}->indicators_roots;
+    my $conf_file = File::Spec->catfile( $iroot, 'confcr879', 'status.json' );
+    ok( -f $conf_file, 'CR (a) premise: the configured unmanaged record stands on disk' );
+    my $collectors = Developer::Dashboard::Collector->new( paths => $paths );
+    my $files      = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $runner     = Developer::Dashboard::CollectorRunner->new(
+        collectors => $collectors, files => $files,
+        indicators => $istore,     paths => $paths,
+    );
+    my $job = {
+        name      => 'jobcr879',
+        command   => "perl -e \"unlink '$conf_file'\"",
+        cwd       => $home,
+        indicator => { name => 'confcr879', label => 'CR' },
+    };
+    $runner->run_once($job);
+    my $job_rec  = eval { $istore->get_indicator('jobcr879') } || {};
+    my $conf_rec = eval { $istore->get_indicator('confcr879') } || {};
+    ok( ( $job_rec->{status} || '' ) eq 'ok' && ( $conf_rec->{status} || '' ) ne 'running',
+        'CR (a): one run resolves its indicator identity once - the record the running write lands on is the record the completion completes, and no record is left stuck at running when the configured record changes state mid-run' )
+      or diag "jobcr879 status=" . ( $job_rec->{status} // 'none' )
+      . " confcr879 status=" . ( $conf_rec->{status} // 'none' );
+}
+
+{
+    my $istore = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    my $job = { name => 'jobzero879', indicator => { name => '0', label => 'Zero' } };
+    my $lived = eval { $istore->sync_collectors( [$job] ); 1 };
+    my $rec = eval { $istore->get_indicator('jobzero879') } || {};
+    ok( $lived && $rec->{label} && $rec->{label} eq 'Zero',
+        'CR (b): a configured indicator name of "0" is unusable and falls back to the job name - sync completes and the record stands under the job name' )
+      or diag "lived=" . ( $lived ? 1 : 0 ) . " err=$@";
+}
+
+{
+    my $body = prepared_custom( 'provider',
+        'PRE879 <% PERL %> print "LITERAL879"; <% END %> POST879 [% TAGS <% %> %] TAIL879' );
+    ok( index( $body, 'LITERAL879' ) >= 0 && index( $body, 'TAIL879' ) >= 0,
+        'CR (c): a block written under delimiters not yet active is literal text - the strip preserves it, and only blocks under the delimiters active at their position are removed' )
+      or diag "body=[$body]";
+}
+
 done_testing();
