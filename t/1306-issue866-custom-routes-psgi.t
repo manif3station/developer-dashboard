@@ -32,7 +32,27 @@ use Test::More;
 # D4 - runtime duplicates never die: the same runtime path declared
 #      in two layers, and the same runtime target declared in two
 #      layers, are accepted silently; skill paths and single-flat-file
-#      targets die on the same shapes.
+#      targets die on the same shapes. Re-shaped under issue 897:
+#      the target death is scoped to duplicate PATH claims, so the
+#      D4 target cells judge same-path duplication, and a shared
+#      target across distinct paths is a legitimate alias. A path
+#      claim arriving through a typed entry aliases list counts as
+#      a claim too (Faye pin attack F1 on the 897 pins): a
+#      canonical-only claims loop must not let a cross-layer
+#      duplication through an aliases list resolve. An alias
+#      claim counts against another alias claim as well (Faye
+#      delta re-attack R2 on 24bbe13be): the same path in the
+#      aliases lists of typed entries in two layers must die on
+#      it, not resolve silently to a winner. A duplication split
+#      across three layers dies as well (Faye round-three
+#      re-attack R3 on d09500f80): a claims loop counting only
+#      the first two files must not let a claim whose second
+#      sits in the third layer resolve silently. The depth
+#      ladder has no top, so the depth cells are generated
+#      instead (Faye round-four re-attack R4 on 80c1e9401):
+#      the second claim is placed at each depth from 2 to 8
+#      with generated unrelated layers between, and a claims
+#      loop bounded at any depth inside the sweep must red.
 # F1 - Gitar finding 1 on PR 891, under Ryan's ruling: the runtime
 #      duplicate death is scoped to the duplicated path's own
 #      resolution - unaffected roads, built-in and custom alike,
@@ -308,23 +328,207 @@ EOF
     like( $err, qr{dup866},     'D4: the duplicate-path death names the duplicated path' );
 }
 {
+    # Issue 897, Faye pin attack F1 on c01cec832: a path claim can
+    # also arrive through a typed entry aliases list. A claims loop
+    # rebuilt on canonical paths only would miss that claim entirely,
+    # so the cross-layer duplication below must still die: /dup897 is
+    # claimed canonically by the flat layer and through the typed
+    # entry aliases list in the other layer.
+    my $l1 = runtime_layer( 'dupalias-layer1', <<'EOF' );
+{
+   "version" : 1,
+   "app" : {
+      "canon897" : { "path" : "/canon897", "aliases" : ["/dup897"] }
+   }
+}
+EOF
+    my $l2 = runtime_layer( 'dupalias-layer2', <<'EOF' );
+{
+   "/dup897" : "/app/other897"
+}
+EOF
+    my $d = runtime_dispatcher( $l1, $l2 );
+    my $premise = eval { $d->resolve_custom_route_path('/canon897') };
+    is( $premise && $premise->{route_id}, 'canon897',
+        'premise: the typed entry canonical path answers - its aliases claim is staged' );
+    my $spec = eval { $d->resolve_custom_route_path('/dup897') };
+    my $err = $@;
+    ok( !defined $spec && $err ne '',
+        'D4/897: a path claimed canonically in one layer and through a typed entry aliases list in another dies instead of silently serving a winner' );
+    like( $err, qr/duplicate/i, 'D4/897: the aliases-claim death names itself a duplicate' );
+    like( $err, qr{dup897},     'D4/897: the aliases-claim death names the duplicated path' );
+}
+{
+    # Issue 897, Faye delta re-attack R2 on 24bbe13be: an alias
+    # claim must count against other alias claims too, not only
+    # against canonical paths. A claims loop that counts an alias
+    # only when it is some entry canonical path would let the
+    # staging below resolve silently to a winner: /both897 sits
+    # in the aliases lists of typed entries in two layers, and
+    # is no entry canonical path anywhere.
+    my $l1 = runtime_layer( 'dupalias2-layer1', <<'EOF' );
+{
+   "version" : 1,
+   "app" : {
+      "alia897" : { "path" : "/alia897", "aliases" : ["/both897"] }
+   }
+}
+EOF
+    my $l2 = runtime_layer( 'dupalias2-layer2', <<'EOF' );
+{
+   "version" : 1,
+   "app" : {
+      "alib897" : { "path" : "/alib897", "aliases" : ["/both897"] }
+   }
+}
+EOF
+    my $d = runtime_dispatcher( $l1, $l2 );
+    my $premise = eval { $d->resolve_custom_route_path('/alia897') };
+    is( $premise && $premise->{route_id}, 'alia897',
+        'premise: the first typed entry canonical path answers - its aliases claim is staged' );
+    my $spec = eval { $d->resolve_custom_route_path('/both897') };
+    my $err = $@;
+    ok( !defined $spec && $err ne '',
+        'D4/897: a path claimed through the aliases lists of typed entries in two layers dies instead of silently serving a winner' );
+    like( $err, qr/duplicate/i, 'D4/897: the alias-versus-alias death names itself a duplicate' );
+    like( $err, qr{both897},    'D4/897: the alias-versus-alias death names the duplicated path' );
+}
+{
+    # Issue 897, Faye round-three re-attack R3 on d09500f80: every
+    # D4 staging above uses exactly two layers. A claims loop that
+    # counts only the first two files would let a duplication whose
+    # second claim sits in the third layer resolve silently to a
+    # winner. The competing claims below are split across layers 1
+    # and 3 - an aliases-list claim in layer 1, a canonical claim
+    # in layer 3 - with an unrelated layer between, and the death
+    # must still fire on them.
+    my $l1 = runtime_layer( 'dupdeep-layer1', <<'EOF' );
+{
+   "version" : 1,
+   "app" : {
+      "deepa897" : { "path" : "/deepa897", "aliases" : ["/deep897"] }
+   }
+}
+EOF
+    my $l2 = runtime_layer( 'dupdeep-layer2', <<'EOF' );
+{
+   "/mid897" : "/app/mid897"
+}
+EOF
+    my $l3 = runtime_layer( 'dupdeep-layer3', <<'EOF' );
+{
+   "/deep897" : "/app/deepother897"
+}
+EOF
+    my $d = runtime_dispatcher( $l1, $l2, $l3 );
+    my $premise = eval { $d->resolve_custom_route_path('/deepa897') };
+    is( $premise && $premise->{route_id}, 'deepa897',
+        'premise: the first-layer canonical path answers - its aliases claim is staged' );
+    my $spec = eval { $d->resolve_custom_route_path('/deep897') };
+    my $err = $@;
+    ok( !defined $spec && $err ne '',
+        'D4/897: a path claimed through an aliases list in the first layer and canonically in the third dies instead of silently serving a winner' );
+    like( $err, qr/duplicate/i, 'D4/897: the three-layer death names itself a duplicate' );
+    like( $err, qr{deep897},    'D4/897: the three-layer death names the duplicated path' );
+}
+{
+    # Issue 897, Faye round-four re-attack R4 on 80c1e9401: the
+    # depth ladder has no natural top. Round three closed the
+    # first-two-files claims loop with a fixed three-layer cell,
+    # and a loop counting only the first three files greens all
+    # 75 while a duplication whose second claim sits in the
+    # fourth layer resolves silently - one more rung would only
+    # invite the next. This family therefore generates its
+    # layers instead of staging a fixed depth: the first layer
+    # always carries the aliases-list claim, the second claim is
+    # placed at each depth from 2 to 8 in turn, and the layers
+    # between are generated unrelated layers. The death and its
+    # naming are asserted at every depth, beside the premise
+    # that the first-layer canonical path answers. A fix bounded
+    # at any depth inside the sweep reds; only a claims loop
+    # with no depth constant passes whole.
+    for my $depth ( 2 .. 8 ) {
+        my @layers;
+        push @layers, runtime_layer( "sweep$depth-layer1", <<'EOF' );
+{
+   "version" : 1,
+   "app" : {
+      "sweepa897" : { "path" : "/sweepa897", "aliases" : ["/sweep897"] }
+   }
+}
+EOF
+        for my $i ( 2 .. $depth - 1 ) {
+            push @layers, runtime_layer( "sweep$depth-layer$i",
+                "{\n   \"/filler${depth}x$i\" : \"/app/filler${depth}x$i\"\n}\n" );
+        }
+        push @layers, runtime_layer( "sweep$depth-layer$depth",
+            "{\n   \"/sweep897\" : \"/app/sweepother897\"\n}\n" );
+        my $d = runtime_dispatcher(@layers);
+        my $premise = eval { $d->resolve_custom_route_path('/sweepa897') };
+        is( $premise && $premise->{route_id}, 'sweepa897',
+            "premise: the first-layer canonical path answers with the second claim at depth $depth - its aliases claim is staged" );
+        my $spec = eval { $d->resolve_custom_route_path('/sweep897') };
+        my $err = $@;
+        ok( !defined $spec && $err ne '',
+            "D4/897: a duplication whose second claim sits in layer $depth dies instead of silently serving a winner" );
+        like( $err, qr/duplicate/i, "D4/897: the depth $depth death names itself a duplicate" );
+        like( $err, qr{sweep897},    "D4/897: the depth $depth death names the duplicated path" );
+    }
+}
+{
+    # Issue 897 (Ryan's ruling on Gitar's PR 893 point): the target
+    # death is scoped to duplicate PATH claims. The same path claimed
+    # in two layers, carrying the same target in both, dies at its
+    # own resolution - its resolution reaches a target claimed for
+    # that same path in another layer. Distinct paths sharing one
+    # target are the alias shape in the next block, not this one.
     my $l1 = runtime_layer( 'duptarget-layer1', <<'EOF' );
 {
-   "/targ866a" : "/app/shared866"
+   "/targ866" : "/app/shared866"
 }
 EOF
     my $l2 = runtime_layer( 'duptarget-layer2', <<'EOF' );
 {
-   "/targ866b" : "/app/shared866"
+   "/targ866" : "/app/shared866"
 }
 EOF
     my $d = runtime_dispatcher( $l1, $l2 );
-    my $spec = eval { $d->resolve_custom_route_path('/targ866a') };
+    my $spec = eval { $d->resolve_custom_route_path('/targ866') };
     my $err = $@;
     ok( !defined $spec && $err ne '',
-        'D4: a runtime target declared in two layers dies instead of silently serving both paths' );
-    like( $err, qr/duplicate/i,  'D4: the duplicate-target death names itself a duplicate' );
-    like( $err, qr{shared866},  'D4: the duplicate-target death names the duplicated target' );
+        'D4/897: the same path claimed in two layers with the same target dies at its own resolution' );
+    like( $err, qr/duplicate/i, 'D4/897: the same-path death names itself a duplicate' );
+    like( $err, qr{targ866},    'D4/897: the same-path death names the duplicated path' );
+}
+{
+    # Issue 897 alias shape: two distinct paths sharing one flat
+    # target is a legitimate alias, not a duplicate - both paths
+    # answer, and an unrelated path in the same layers answers too.
+    my $l1 = runtime_layer( 'alias-layer1', <<'EOF' );
+{
+   "/share897a" : "/app/shared897",
+   "/uniq897"   : "/app/uniqtd897"
+}
+EOF
+    my $l2 = runtime_layer( 'alias-layer2', <<'EOF' );
+{
+   "/share897b" : "/app/shared897",
+   "/only897b"  : "/app/onlytd897"
+}
+EOF
+    my $d = runtime_dispatcher( $l1, $l2 );
+    my $premise = $d->resolve_custom_route_path('/only897b');
+    is( $premise && $premise->{route_id}, 'onlytd897',
+        'premise: a path declared only in the second alias layer resolves - both layers are read' );
+    my $uniq = $d->resolve_custom_route_path('/uniq897');
+    is( $uniq && $uniq->{route_id}, 'uniqtd897',
+        '897: an unrelated path in the alias layers still answers' );
+    my $speca = eval { $d->resolve_custom_route_path('/share897a') };
+    is( $speca && $speca->{route_id}, 'shared897',
+        '897: the first distinct path sharing one flat target answers - a shared target is an alias, not a duplicate' );
+    my $specb = eval { $d->resolve_custom_route_path('/share897b') };
+    is( $specb && $specb->{route_id}, 'shared897',
+        '897: the second distinct path sharing one flat target answers - a shared target is an alias, not a duplicate' );
 }
 {
     my $l1 = runtime_layer( 'distinct-layer1', <<'EOF' );
