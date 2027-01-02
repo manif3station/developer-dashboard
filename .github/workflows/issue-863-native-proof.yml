@@ -1,0 +1,107 @@
+name: Issue 863 native proof
+
+# Ticket-specific Mac leg for issue 863: the Jenkins macos node is
+# offline, so this runs the deciding file t/1308 on a real macos-15
+# hosted runner (Codey workaround, Peter's issue-864 pattern, as
+# applied for issue 862). The code under test is pinned to the exact
+# composed proof head 23a91223c (PR 876 head 8192239bc merged onto
+# master ddab0eaee) by the checkout ref below; the workflow file
+# itself lives on this machinery branch. A row proves only what
+# t/1308 exercises on macOS; the test, fail and skip counts are
+# reported with the verdict and a skip-only green is not proof.
+on:
+  pull_request:
+    branches:
+      - revolution
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-863-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-proof:
+    name: macOS ARM64 (863 deciding file)
+    if: github.event_name != 'pull_request' || github.head_ref == 'machinery/issue863-actions-proof'
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out exact composed head 23a91223c
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 23a91223c7a37f1c557731722100eb9d31f60831
+
+      - name: Verify checked-out head is the pinned sha
+        run: |
+          head_sha=$(git rev-parse HEAD)
+          echo "checked out $head_sha"
+          test "$head_sha" = "23a91223c7a37f1c557731722100eb9d31f60831"
+          echo "## Issue 863 macOS proof at $head_sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up threaded Perl 5.40
+        uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
+        with:
+          perl-version: '5.40'
+          multi-thread: true
+          enable-modules-cache: false
+
+      - name: Install declared dependencies
+        run: cpanm --installdeps --notest .
+
+      - name: Verify Socket security floor and XS load
+        run: |
+          perl -MSocket -e 'printf "Socket %s from %s\n", $Socket::VERSION, $INC{"Socket.pm"}; die "Socket security floor is missing\n" if $Socket::VERSION < 2.041'
+          perl -Ilib -MDeveloper::Dashboard::Auth -e 'print "Developer::Dashboard::Auth loaded with Socket XS\n"'
+
+      - name: Report native Perl platform
+        run: perl -V
+
+      - name: Build XS and native helper
+        run: |
+          perl Makefile.PL
+          make -j 10
+
+      - name: Add 127.0.0.2 loopback alias for the D2 serve binds
+        run: |
+          sudo ifconfig lo0 alias 127.0.0.2 netmask 255.255.255.255
+          if ifconfig lo0 | grep -q '127\.0\.0\.2'; then
+            echo "loopback alias 127.0.0.2 present on lo0"
+          else
+            echo "::warning::loopback alias 127.0.0.2 NOT visible on lo0 after the ifconfig alias step - D2 serve binds to 127.0.0.2 will fail; lo0 state follows"
+            ifconfig lo0 || true
+          fi
+
+      - name: Run Issue 863 deciding file t/1308 on macOS
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          prove -j 8 -b -lv t/1308-issue863-head-session-gates.t 2>&1 | tee /tmp/863-1308.tap.txt
+          rc=${PIPESTATUS[0]}
+          tee_rc=${PIPESTATUS[1]}
+          set -e
+          echo "t/1308 prove exit $rc, TAP capture (tee) exit $tee_rc"
+          if [ "$tee_rc" != "0" ] || [ ! -s /tmp/863-1308.tap.txt ]; then
+            echo "::error::TAP capture failed for t/1308 (tee exit $tee_rc) - this file is NOT evidenced"
+            exit 1
+          fi
+          exit $rc
+
+      - name: Report test and skip counts
+        if: always()
+        shell: bash
+        run: |
+          if [ ! -s /tmp/863-1308.tap.txt ]; then
+            echo "## ERROR: TAP capture /tmp/863-1308.tap.txt missing or empty - t/1308 is NOT evidenced" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          total=$(grep -cE '^(ok|not ok) ' /tmp/863-1308.tap.txt || true)
+          skips=$(grep -cE '^ok .*# [Ss]kip' /tmp/863-1308.tap.txt || true)
+          fails=$(grep -cE '^not ok ' /tmp/863-1308.tap.txt || true)
+          echo "## Issue 863 t/1308 on macOS ARM64: $total tests, $fails failed, $skips skipped" >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^ok .*# [Ss]kip' /tmp/863-1308.tap.txt >> "$GITHUB_STEP_SUMMARY" || true
+          echo "A skip-only green is not proof: if skips equal the total, this row proved nothing." >> "$GITHUB_STEP_SUMMARY"
