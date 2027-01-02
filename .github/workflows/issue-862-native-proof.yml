@@ -63,6 +63,11 @@ jobs:
           perl Makefile.PL
           make -j 10
 
+      - name: Add 127.0.0.2 loopback alias for the D2 serve binds
+        run: |
+          sudo ifconfig lo0 alias 127.0.0.2 up
+          ifconfig lo0 | grep '127.0.0.2'
+
       - name: Run Issue 862 deciding pack on macOS
         shell: bash
         run: |
@@ -70,9 +75,11 @@ jobs:
           for f in t/1304-issue862-serve-bind-persistence.t t/88-web-server-coverage.t t/17-web-server-ssl.t; do
             base=$(basename "$f" .t)
             echo "::group::$f"
+            set +e
             set -o pipefail
             prove -j 8 -b -lv "$f" 2>&1 | tee "/tmp/862-$base.tap.txt"
             rc=${PIPESTATUS[0]}
+            set -e
             echo "$f prove exit $rc"
             if [ "$rc" != "0" ]; then rc_all=1; fi
             echo "::endgroup::"
@@ -90,6 +97,7 @@ jobs:
             fails=$(grep -cE '^not ok ' "$tap" || true)
             echo "## $tap: $total tests, $fails failed, $skips skipped" >> "$GITHUB_STEP_SUMMARY"
           done
-          echo "--- t/1304 deciding cells on macOS ---" >> "$GITHUB_STEP_SUMMARY"
-          grep -E '^(ok|not ok) (28|35) ' /tmp/862-1304-issue862-serve-bind-persistence.tap.txt >> "$GITHUB_STEP_SUMMARY" || true
+          echo "--- t/1304 deciding cells on macOS (selected by description: D2b one-off serve, D3 plain serve) ---" >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^(ok|not ok) [0-9]+ - D2b: one-off serve with ' /tmp/862-1304-issue862-serve-bind-persistence.tap.txt >> "$GITHUB_STEP_SUMMARY" || true
+          grep -E '^(ok|not ok) [0-9]+ - D3: plain serve inside the project exits 0' /tmp/862-1304-issue862-serve-bind-persistence.tap.txt >> "$GITHUB_STEP_SUMMARY" || true
           echo "A skip-only green is not proof: a file whose skips equal its total proved nothing." >> "$GITHUB_STEP_SUMMARY"
