@@ -8830,22 +8830,35 @@ sub _supervise_one_collector {
         # is not a restart and not a failure of the loop to stay
         # up - a live unproven record stands in the way. The
         # outcome is written blocked with attention raised and
-        # NO running verdict: the survivor's own record keeps
-        # its standing, and this collector's refusal never
+        # the running verdict cleared outright: the write goes
+        # through update_status and deletes the running key,
+        # because write_status is a pure merge - without the
+        # removal a prior running=1 would survive beside blocked
+        # and the dashboard would still claim the refused
+        # collector is running, while stamping running => 0
+        # would put a verdict on a collector whose status may
+        # carry none. The survivor's own record files keep
+        # their standing, and this collector's refusal never
         # bricks the rest of the supervise round.
         my $refusal = eval { $self->{runner}->last_start_refusal };
         if ($refusal) {
-            $self->{collectors}->write_status(
+            $self->{collectors}->update_status(
                 $name,
-                {
-                    watchdog_attention_required              => 1,
-                    watchdog_last_error                      => $refusal,
-                    watchdog_last_unexpected_stop_at         => $observed_at,
-                    watchdog_last_unexpected_stop_at_epoch   => $observed_at_epoch,
-                    watchdog_restart_count                   => $restart_count,
-                    watchdog_restart_window_started_at       => $window_started_at,
-                    watchdog_restart_window_started_at_epoch => $window_started_epoch,
-                    watchdog_status                          => 'blocked',
+                sub {
+                    my ($existing) = @_;
+                    my %next = (
+                        %{$existing},
+                        watchdog_attention_required              => 1,
+                        watchdog_last_error                      => $refusal,
+                        watchdog_last_unexpected_stop_at         => $observed_at,
+                        watchdog_last_unexpected_stop_at_epoch   => $observed_at_epoch,
+                        watchdog_restart_count                   => $restart_count,
+                        watchdog_restart_window_started_at       => $window_started_at,
+                        watchdog_restart_window_started_at_epoch => $window_started_epoch,
+                        watchdog_status                          => 'blocked',
+                    );
+                    delete $next{running};
+                    return \%next;
                 }
             );
             $self->_log_collector_watchdog_event( $name, $refusal );
