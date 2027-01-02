@@ -73,11 +73,16 @@ sub _run_lifecycle_command {
     my $workers = $config->web_settings->{workers};
     my $ssl     = $config->web_settings->{ssl};
 
+    # Issue 884: a port option in this command is an explicitly
+    # supplied port, judged apart from the saved value it
+    # overrides; the parse records it through a callback, so
+    # every spelling Getopt accepts counts as supplied.
+    my $port_named = 0;
     GetOptionsFromArray(
         \@argv,
         'o|output=s' => \$output,
         'host=s'     => \$host,
-        'port=i'     => \$port,
+        'port=i'     => sub { my ( undef, $value ) = @_; $port = $value; $port_named = 1; },
         'workers=i'  => \$workers,
         'ssl!'       => \$ssl,
     );
@@ -92,6 +97,23 @@ sub _run_lifecycle_command {
     die "Unknown collector '$target'\n"
       if $scope eq 'collector' && defined $target
       && !_collector_known( $collectors, $config, $target );
+
+    # Issue 884: the restart road judges the port before
+    # anything is touched, so a refused restart leaves a live
+    # serve standing: an explicitly supplied port is judged
+    # as supplied, and with no port named the staged saved or
+    # project port is judged on the same terms - see
+    # _staged_web_port. The stop road starts nothing and
+    # judges no port.
+    if ( $command eq 'restart' ) {
+        if ($port_named) {
+            _refuse_invalid_serve_port($port);
+        }
+        else {
+            my $staged_port = _staged_web_port($config);
+            _refuse_invalid_serve_port($staged_port) if defined $staged_port;
+        }
+    }
 
     my $progress = _lifecycle_progress(
         title => "d2 $command progress",
@@ -169,6 +191,37 @@ sub _run_lifecycle_command {
     return 1 if !@statuses;
     return 1 if grep { !defined $_ || !$successful_status{$_} } @statuses;
     return 0;
+}
+
+# _refuse_invalid_serve_port($port)
+# Issue 884: the serve port terms, shared with the CLI serve
+# seats - a whole number between 1 and 65535. The refusal
+# names the port; nothing is started behind it.
+# Input: the port to judge.
+# Output: true when the port may proceed; dies on a refusal.
+sub _refuse_invalid_serve_port {
+    my ($port) = @_;
+    return 1 if defined $port && $port =~ /\A\d+\z/ && $port >= 1 && $port <= 65535;
+    die "Dashboard web server refuses port=" . ( defined $port ? $port : 'undef' )
+      . ": the serve port must be a whole number between 1 and 65535\n";
+}
+
+# _staged_web_port($config)
+# Issue 884: returns the web port exactly as staged in the
+# merged saved/project settings, or undef when no port is
+# staged there. web_settings resolves a staged value that
+# is not a whole number to the default without naming it,
+# so the restart road judges the staged value itself, at
+# the layer where the value is read. A config that cannot
+# expose its merged settings stages no port this road can
+# judge, and reports undef.
+# Input: config object.
+# Output: the staged port value or undef.
+sub _staged_web_port {
+    my ($config) = @_;
+    return undef if !$config->can('merged');
+    my $web = $config->merged->{web} || {};
+    return $web->{port};
 }
 
 # _run_log_command(%args)

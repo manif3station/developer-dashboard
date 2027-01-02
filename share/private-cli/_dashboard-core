@@ -413,6 +413,21 @@ sub _refuse_invalid_serve_port {
       . ": the serve port must be a whole number between 1 and 65535\n";
 }
 
+# _staged_web_port()
+# Issue 884: returns the web port exactly as staged in the
+# merged saved/project settings, or undef when no port is
+# staged there. web_settings resolves a staged value that
+# is not a whole number to the default without naming it,
+# so the serve seats judge the staged value itself, at the
+# layer where the value is read, on the same terms as an
+# explicitly supplied port.
+# Input: none.
+# Output: the staged port value or undef.
+sub _staged_web_port {
+    my $web = $config->merged->{web} || {};
+    return $web->{port};
+}
+
 sub _collector_jobs {
     return $config->collectors;
 }
@@ -1553,9 +1568,18 @@ elsif ( $cmd eq 'serve' ) {
         # Issue 862: an explicitly supplied port is validated
         # at this seat before the save and the start, on the
         # plain serve terms - see _refuse_invalid_serve_port.
-        # No port named: the saved or default port proceeds
-        # unrefused on its existing path.
-        _refuse_invalid_serve_port($port) if $port_named;
+        # Issue 884: with no port named, the staged saved or
+        # project port is judged on the same terms at this
+        # seat, before the save and the start - see
+        # _staged_web_port. No port staged: the default
+        # resolution proceeds unrefused.
+        if ($port_named) {
+            _refuse_invalid_serve_port($port);
+        }
+        else {
+            my $staged_port = _staged_web_port();
+            _refuse_invalid_serve_port($staged_port) if defined $staged_port;
+        }
         my $saved = $config->save_global_web_workers($workers);
         my $running = $runtime->running_web;
         my $pid;
@@ -1633,9 +1657,18 @@ elsif ( $cmd eq 'serve' ) {
     _refuse_explicit_windows_workers($workers) if $workers_named;
     # Issue 862: an explicitly supplied port is validated at
     # this seat before serve_all, settings unpersisted - see
-    # _refuse_invalid_serve_port. No port named: the saved or
-    # default port proceeds unrefused on its existing path.
-    _refuse_invalid_serve_port($port) if $port_named;
+    # _refuse_invalid_serve_port.
+    # Issue 884: with no port named, the staged saved or
+    # project port is judged on the same terms at this seat -
+    # see _staged_web_port. No port staged: the default
+    # resolution proceeds unrefused.
+    if ($port_named) {
+        _refuse_invalid_serve_port($port);
+    }
+    else {
+        my $staged_port = _staged_web_port();
+        _refuse_invalid_serve_port($staged_port) if defined $staged_port;
+    }
     # Issue 862: the session's editor and indicators values ride
     # into serve_all only when this command named them, which
     # records them in the serve's own web record; they are
