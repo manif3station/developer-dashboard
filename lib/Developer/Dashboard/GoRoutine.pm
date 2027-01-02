@@ -524,14 +524,24 @@ my $NEXT_ROUTINE_ID = 0;
 # watchers, for one) are not registered and are not drained.
 my %PLAIN_DRAIN;
 my $PLAIN_DRAIN_SEQ = 0;
-# Set once any plain routine has been registered on the main
-# interpreter. A plain routine started by another plain routine
-# registers in that routine's cloned interpreter, whose lexical
-# table the main drain never reads (Ruth's hostile-read gap at
-# 2d357c5c), so the drain also waits on the engine itself, the
-# way wait_all does, whenever this process has plain routines of
-# its own; a process that never started one keeps the old exit.
-my $PLAIN_DRAIN_SEEN = 0;
+# Registrations also travel on a process-global engine channel,
+# the plain-drain registry: a plain routine started by another
+# plain routine registers in that routine's cloned interpreter,
+# whose lexical table the main drain never reads (Ruth's
+# hostile-read gap at 2d357c5c), but the registry channel is
+# shared by every interpreter in the process, so the END drain
+# collects nested registrations from it directly. Standing
+# engine threads that are not plain routines - a context
+# watcher is the standing example - never register, so the
+# drain never waits for them (Ruth's PR 890 watcher premise).
+my $PLAIN_DRAIN_REGISTRY = 'plain-drain-registry:';
+# While the END drain runs, this holds its deadline: pump()
+# clamps every wait it is asked for to what is left of the
+# bound, so a deadline falling inside a nested pump's wait is
+# delivered when the clamped wait returns, not when the
+# callback's own wait would have ended (Ruth's PR 890
+# nested-wait premise).
+my $_DRAIN_DEADLINE_AT;
 
 # Issue 868 (defect 2): set when the END drain's own alarm cuts a
 # callback that was holding the drain past its deadline. pump()
@@ -770,7 +780,15 @@ sub go (&;$) {
             . "(this perl may have been built without interpreter threads)"
             if $rc != 0;
         $PLAIN_DRAIN{$drain_name} = 1;
-        $PLAIN_DRAIN_SEEN = 1;
+        # The registry carries the registration to the END drain
+        # even when this go() ran in a cloned interpreter (a
+        # plain routine starting another plain routine), where
+        # the lexical table above is the clone's own.
+        _eng_chan_slot( $PLAIN_DRAIN_REGISTRY . $$, 4096 );
+        my $sent = _eng_chan_try_send( $PLAIN_DRAIN_REGISTRY . $$,
+            $drain_name );
+        _eng_chan_send( $PLAIN_DRAIN_REGISTRY . $$, $drain_name )
+            if $sent != 0;
         return;
     }
 
@@ -920,6 +938,19 @@ sub pump {
         if ($wait_ms < 0 || $until < $wait_ms) {
             $wait_ms = $until;
             $timeout_bound_at = $rec->{timeout_at};
+        }
+    }
+
+    # While the END drain runs, no wait may run past its
+    # deadline: a nested pump inside a drain-dispatched callback
+    # would otherwise sleep through the drain's alarm for the
+    # whole span of its own wait argument.
+    if ( defined $_DRAIN_DEADLINE_AT ) {
+        my $rem_ms = int( ( $_DRAIN_DEADLINE_AT - $now ) * 1000 );
+        $rem_ms = 0 if $rem_ms < 0;
+        if ( $wait_ms < 0 || $rem_ms < $wait_ms ) {
+            $wait_ms          = $rem_ms;
+            $timeout_bound_at = undef;
         }
     }
 
@@ -2242,6 +2273,7 @@ END {
         # drain and are disarmed before it ends.
         local $SIG{ALRM} = sub { die "__GOROUTINE_DRAIN_DEADLINE__\n" };
         Time::HiRes::alarm(30);
+        $_DRAIN_DEADLINE_AT = $deadline;
         # The loop runs in its own eval so the alarm is disarmed
         # on every way out, including an unrelated death escaping
         # the loop (Ruth's hostile-read observation at 2d357c5c):
@@ -2261,20 +2293,37 @@ END {
             @pending = grep { $_->{state} eq 'pending' } values %ROUTINES;
             # Issue 868 (defect 1): plain routines are drained too.
             # A registered plain routine is finished once its
-            # wrapper has closed its drain channel.
-            my $plain_left = 0;
-            for my $name (keys %PLAIN_DRAIN) {
-                my (undef, $closed) = _eng_chan_snapshot($name);
-                if ($closed) { delete $PLAIN_DRAIN{$name}; }
-                else         { $plain_left++; }
+            # wrapper has closed its drain channel. Registrations
+            # are collected from the process-global registry first:
+            # a nested plain routine's registration was sent from
+            # its parent's clone before the parent's wrapper closed
+            # the parent's channel, so once every known channel
+            # reads closed, one more collection and scan settles
+            # whether a nested registration stands behind them.
+            my $collect = sub {
+                while (1) {
+                    my ( $rc, $name ) = _eng_chan_try_receive(
+                        $PLAIN_DRAIN_REGISTRY . $$ );
+                    last if $rc != 0 || !defined $name;
+                    $PLAIN_DRAIN{$name} = 1;
+                }
+            };
+            my $scan = sub {
+                my $left = 0;
+                for my $name (keys %PLAIN_DRAIN) {
+                    my (undef, $closed) = _eng_chan_snapshot($name);
+                    if ($closed) { delete $PLAIN_DRAIN{$name}; }
+                    else         { $left++; }
+                }
+                return $left;
+            };
+            $collect->();
+            my $plain_left = $scan->();
+            if ( !$plain_left && !@pending ) {
+                $collect->();
+                $plain_left = $scan->();
             }
-            # A plain routine started by a plain routine registers
-            # in its parent's clone, invisible above; the engine
-            # count is the only main-side witness for it, so while
-            # this process has plain routines the drain also waits
-            # for the engine to empty, as wait_all does.
-            my $eng_left = $PLAIN_DRAIN_SEEN ? _eng_active() : 0;
-            last unless @pending || $plain_left || $eng_left;
+            last unless @pending || $plain_left;
             my $remaining = $deadline - _ev_now();
             last if $remaining <= 0;
             if (@pending) {
@@ -2290,6 +2339,7 @@ END {
         1;
         };
         Time::HiRes::alarm(0);
+        $_DRAIN_DEADLINE_AT = undef;
         1;
     };
 }
