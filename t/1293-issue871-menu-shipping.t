@@ -247,7 +247,14 @@ subtest 'defect 1: Makefile.PL does not select the Windows helper for a build' =
 # reads entry lines only: non-blank, non-comment, a single token.
 # (June's 871 pin attack, FAULT 1: the whole-text family matches
 # this subtest used before greened on comment-only lines in
-# apkfile, dnfile and brewfile that installed nothing.)
+# apkfile, dnfile and brewfile that installed nothing. Her delta
+# re-attack then showed the brew cells still took a punctuated
+# mention token - "gtk+3:" or "[ayatana-appindicator]" standing
+# alone - for an installation, so the brew patterns below are
+# anchored to the shape of a brew formula name itself: lowercase
+# alphanumeric runs joined by single name separators (+ . _ @ -),
+# beginning and ending on a name character. A token carrying any
+# other punctuation is a mention, not an entry.)
 # ----------------------------------------------------------------
 
 sub _manifest_entries {
@@ -274,7 +281,7 @@ sub _manifest_installs {
 # install requirement. The manifest cells judge package entries
 # in each file's own format, per the _manifest_installs judgement
 # above: the Debian names exactly, the Alpine -dev and Fedora
-# -devel forms, and a brew entry naming the family. The count
+# -devel forms, and a brew formula name naming the family. The count
 # differs by disposition, so this
 # one subtest closes with done_testing; both branches and their
 # counts are enumerated in the pin record.
@@ -296,7 +303,8 @@ subtest 'defect 3: the GTK/Ayatana packages the Linux build needs are in the ins
         my %entry_for = (
             apkfile  => [ qr/^gtk\S*-dev$/, qr/^(?=\S*(?:ayatana|appindicator))\S*-dev$/ ],
             dnfile   => [ qr/^gtk\S*-devel$/, qr/^(?=\S*(?:ayatana|appindicator))\S*-devel$/ ],
-            brewfile => [ qr/^gtk\S*$/, qr/^(?:\S*ayatana\S*|\S*appindicator\S*)$/ ],
+            brewfile => [ qr/^(?=[a-z0-9]+(?:[+._@-][a-z0-9]+)*$)gtk\S*$/,
+                qr/^(?=[a-z0-9]+(?:[+._@-][a-z0-9]+)*$)\S*(?:ayatana|appindicator)\S*$/ ],
         );
         for my $name (qw(apkfile dnfile brewfile)) {
             ok( _manifest_installs( $manifest{$name}, $entry_for{$name}[0] ),
