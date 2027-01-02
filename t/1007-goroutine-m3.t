@@ -9,8 +9,11 @@ use FindBin qw($Bin);
 use IO::Socket::INET;
 use Test::More;
 use Config ();
-plan skip_all => 'this perl is built without interpreter threads'
-  if !$Config::Config{useithreads};
+# Issue 710: no whole-file thread skip - only the plain go()
+# engine-routine channel cells below skip on a threadless perl,
+# each named at its plain go line. Every triggered, validation,
+# spawn and pump cell in this file judges threadless.
+my $THREADLESS_710 = !$Config::Config{useithreads};
 use Time::HiRes ();
 
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
@@ -498,76 +501,100 @@ is( channel( receive => 'm3-buf' ), 'second',
 # A receiver routine takes a value the main thread sends on a
 # rendezvous channel, and reports it back on a results channel.
 channel( slot => 'm3-results', 8 );
-go sub {
-    my $v = channel( receive => 'm3-parked' );
-    channel( send => 'm3-results', $v );
-    exit;
-};
-channel( send => 'm3-parked', 'parked' );
-wait_all();
-is( channel( receive => 'm3-results' ), 'parked',
-    'a receiver takes a rendezvous sender value' );
+SKIP: {
+    skip 'plain go() perl_clone ground (issue 710): receiver routine on m3-parked - plain go at line 507', 1
+        if $THREADLESS_710;
+    go sub {
+        my $v = channel( receive => 'm3-parked' );
+        channel( send => 'm3-results', $v );
+        exit;
+    };
+    channel( send => 'm3-parked', 'parked' );
+    wait_all();
+    is( channel( receive => 'm3-results' ), 'parked',
+        'a receiver takes a rendezvous sender value' );
+}
 
 # close() wakes a waiting receiver with undef.
-go sub {
-    my $v = channel( receive => 'm3-closewait' );
-    channel( send => 'm3-results', defined $v ? $v : 'UNDEF' );
-    exit;
-};
-Developer::Dashboard::GoRoutine::pump(0.1);
-channel( close => 'm3-closewait' );
-wait_all();
-is( channel( receive => 'm3-results' ), 'UNDEF',
-    'a woken receiver gets undef from a closed channel' );
+SKIP: {
+    skip 'plain go() perl_clone ground (issue 710): receiver routine on m3-closewait - plain go at line 522', 1
+        if $THREADLESS_710;
+    go sub {
+        my $v = channel( receive => 'm3-closewait' );
+        channel( send => 'm3-results', defined $v ? $v : 'UNDEF' );
+        exit;
+    };
+    Developer::Dashboard::GoRoutine::pump(0.1);
+    channel( close => 'm3-closewait' );
+    wait_all();
+    is( channel( receive => 'm3-results' ), 'UNDEF',
+        'a woken receiver gets undef from a closed channel' );
+}
 
 # A value sent by a routine arrives at a main-thread receive that
 # is already waiting for it.
-go sub { channel( send => 'm3-loop', 'from-routine' ); exit };
-is( channel( receive => 'm3-loop' ), 'from-routine',
-    'a main-thread receive takes a routine-sent value' );
+SKIP: {
+    skip 'plain go() perl_clone ground (issue 710): sender routine on m3-loop - plain go at line 539', 1
+        if $THREADLESS_710;
+    go sub { channel( send => 'm3-loop', 'from-routine' ); exit };
+    is( channel( receive => 'm3-loop' ), 'from-routine',
+        'a main-thread receive takes a routine-sent value' );
+}
 
 # A routine closes the channel while the main thread waits: the
 # receive returns undef. (The closer is an engine routine: a
 # main-thread blocking wait does not dispatch timer services
 # while it waits - measured on this build and reported as a
 # finding; the engine-routine shape is the working one.)
-go sub {
-    my $end = Time::HiRes::time() + 0.3;
-    while ( Time::HiRes::time() < $end ) { }
-    channel( close => 'm3-loopclose' );
-    exit;
-};
-ok( !defined channel( receive => 'm3-loopclose' ),
-    'a main-thread receive on a closed channel gets undef' );
+SKIP: {
+    skip 'plain go() perl_clone ground (issue 710): closer routine on m3-loopclose - plain go at line 552', 1
+        if $THREADLESS_710;
+    go sub {
+        my $end = Time::HiRes::time() + 0.3;
+        while ( Time::HiRes::time() < $end ) { }
+        channel( close => 'm3-loopclose' );
+        exit;
+    };
+    ok( !defined channel( receive => 'm3-loopclose' ),
+        'a main-thread receive on a closed channel gets undef' );
+}
 
 # A buffered send that blocks on a full buffer dies when the
 # channel is closed while it waits.
 channel( slot => 'm3-full', 1 );
 channel( send => 'm3-full', 'fills-it' );
-go sub {
-    my $end = Time::HiRes::time() + 0.3;
-    while ( Time::HiRes::time() < $end ) { }
-    channel( close => 'm3-full' );
-    exit;
-};
-my $full_err = eval { channel( send => 'm3-full', 'blocked' ); 1 } ? '' : $@;
-like( $full_err, qr/closed/i,
-    'a blocked buffered send dies when the channel closes' );
+SKIP: {
+    skip 'plain go() perl_clone ground (issue 710): closer routine on m3-full - plain go at line 569', 1
+        if $THREADLESS_710;
+    go sub {
+        my $end = Time::HiRes::time() + 0.3;
+        while ( Time::HiRes::time() < $end ) { }
+        channel( close => 'm3-full' );
+        exit;
+    };
+    my $full_err = eval { channel( send => 'm3-full', 'blocked' ); 1 } ? '' : $@;
+    like( $full_err, qr/closed/i,
+        'a blocked buffered send dies when the channel closes' );
+}
 
 # An unbuffered send blocked in a routine ends when the channel
 # closes: the routine finishes (its send dies inside it, and an
 # engine routine's error has no handle to read - W4), and no value
 # is delivered.
-go sub { channel( send => 'm3-uq', 'queued' ); exit };
-go sub {
-    my $end = Time::HiRes::time() + 0.3;
-    while ( Time::HiRes::time() < $end ) { }
-    channel( close => 'm3-uq' );
-    exit;
-};
-wait_all();
-ok( !defined channel( receive => 'm3-uq' ),
-    'no value is delivered by a send ended by close' );
+SKIP: {
+    skip 'plain go() perl_clone ground (issue 710): sender and closer routines on m3-uq - plain go at lines 587 and 588', 1
+        if $THREADLESS_710;
+    go sub { channel( send => 'm3-uq', 'queued' ); exit };
+    go sub {
+        my $end = Time::HiRes::time() + 0.3;
+        while ( Time::HiRes::time() < $end ) { }
+        channel( close => 'm3-uq' );
+        exit;
+    };
+    wait_all();
+    ok( !defined channel( receive => 'm3-uq' ),
+        'no value is delivered by a send ended by close' );
+}
 
 # Sending on a closed channel dies at once (both capacities).
 channel( close => 'm3-closed' );

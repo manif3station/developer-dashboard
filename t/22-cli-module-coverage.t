@@ -1319,7 +1319,7 @@ chmod 0755, $exec_script or die "Unable to chmod $exec_script: $!";
     my $default_list = _run_api_command_capture();
     is( $default_list->{exit_code}, 0, 'd2 api defaults to ls' );
     like( $default_list->{stdout}, qr/^Key\s+Secret\s+Route/m, 'd2 api default list renders a table header' );
-    like( $default_list->{stdout}, qr/home-client\s+home-secret-hash\s+\/ajax\/home-only/, 'd2 api default list includes inherited keys' );
+    like( $default_list->{stdout}, qr/home-client\s+\(set\)\s+\/ajax\/home-only/, 'd2 api default list includes inherited keys' );
 
     my $add_secret = _run_api_command_capture(
         'add',
@@ -1340,7 +1340,7 @@ chmod 0755, $exec_script or die "Unable to chmod $exec_script: $!";
         '-o', 'json',
     )->{stdout} );
     is( $add_secret_payload->{file}, File::Spec->catfile( $leaf_api_dir, 'api.json' ), 'd2 api add writes to the deepest writable layer' );
-    is( $add_secret_payload->{api}{'leaf-client'}{secret}, sha256_hex('leaf-secret'), 'd2 api add hashes the raw secret before saving it' );
+    is( json_decode( _slurp_file( File::Spec->catfile( $leaf_api_dir, 'api.json' ) ) )->{'leaf-client'}{secret}, sha256_hex('leaf-secret'), 'd2 api add hashes the raw secret before saving it' );
     is_deeply( $add_secret_payload->{api}{'leaf-client'}{ajax}, [ '/ajax/leaf-first', '/ajax/leaf-second' ], 'd2 api add accepts repeated routes in one command' );
 
     my $add_route = _run_api_command_capture( 'add', '--key', 'leaf-client', '--route', '/ajax/leaf' );
@@ -1354,12 +1354,13 @@ chmod 0755, $exec_script or die "Unable to chmod $exec_script: $!";
 
     my $update_secret = _run_api_command_capture( 'add', '--key', 'leaf-client', '--secret', 'updated-secret' );
     is( $update_secret->{exit_code}, 0, 'd2 api add updates the stored secret for an existing key' );
-    is( json_decode( _run_api_command_capture( 'add', '--key', 'leaf-client', '--secret', 'updated-secret', '-o', 'json' )->{stdout} )->{api}{'leaf-client'}{secret}, sha256_hex('updated-secret'), 'd2 api add rewrites the secret digest on update' );
+    _run_api_command_capture( 'add', '--key', 'leaf-client', '--secret', 'updated-secret', '-o', 'json' );
+    is( json_decode( _slurp_file( File::Spec->catfile( $leaf_api_dir, 'api.json' ) ) )->{'leaf-client'}{secret}, sha256_hex('updated-secret'), 'd2 api add rewrites the secret digest on update' );
 
     my $maybe_secret_update = _run_api_command_capture( 'add', '--key', 'leaf-client', '--maybe-secret', 'maybe-secret', '--route', '/ajax/maybe' );
     is( $maybe_secret_update->{exit_code}, 0, 'd2 api add accepts --maybe-secret for route-oriented updates' );
     my $maybe_secret_payload = json_decode( _run_api_command_capture( 'add', '--key', 'leaf-client', '--maybe-secret', 'maybe-secret', '--route', '/ajax/maybe', '-o', 'json' )->{stdout} );
-    is( $maybe_secret_payload->{api}{'leaf-client'}{secret}, sha256_hex('maybe-secret'), 'd2 api add overwrites the stored secret when --maybe-secret is supplied for an existing key' );
+    is( json_decode( _slurp_file( File::Spec->catfile( $leaf_api_dir, 'api.json' ) ) )->{'leaf-client'}{secret}, sha256_hex('maybe-secret'), 'd2 api add overwrites the stored secret when --maybe-secret is supplied for an existing key' );
     is_deeply( $maybe_secret_payload->{api}{'leaf-client'}{ajax}, [ '/ajax/leaf-first', '/ajax/leaf-second', '/ajax/leaf', '/ajax/maybe' ], 'd2 api add can append routes while updating the secret through --maybe-secret' );
 
     my $add_route_without_secret = _run_api_command_capture( 'add', '--key', 'new-client', '--route', '/ajax/needs-secret' );
@@ -1371,7 +1372,7 @@ chmod 0755, $exec_script or die "Unable to chmod $exec_script: $!";
     my $list_json = _run_api_command_capture( 'ls', '-o', 'json' );
     is( $list_json->{exit_code}, 0, 'd2 api ls supports JSON output' );
     my $list_payload = json_decode( $list_json->{stdout} );
-    is( $list_payload->{api}{'leaf-client'}{secret}, sha256_hex('maybe-secret'), 'd2 api ls JSON output reports the maybe-secret overwrite hash' );
+    ok( !exists $list_payload->{api}{'leaf-client'}{secret}, 'd2 api ls JSON output does not report the stored secret' );
     is_deeply( $list_payload->{api}{'leaf-client'}{ajax}, [ '/ajax/leaf-first', '/ajax/leaf-second', '/ajax/leaf', '/ajax/maybe' ], 'd2 api ls JSON output reports all writable routes after batched, incremental, and maybe-secret updates' );
     is_deeply( $list_payload->{api}{'home-client'}{ajax}, ['/ajax/home-only'], 'd2 api ls JSON output keeps inherited routes visible' );
 
@@ -1381,7 +1382,6 @@ chmod 0755, $exec_script or die "Unable to chmod $exec_script: $!";
         json_decode( $leaf_list_json->{stdout} )->{api},
         {
             'leaf-client' => {
-                secret => sha256_hex('maybe-secret'),
                 ajax   => [ '/ajax/leaf-first', '/ajax/leaf-second', '/ajax/leaf', '/ajax/maybe' ],
             },
         },

@@ -2,8 +2,11 @@ use strict;
 use warnings;
 use Test::More;
 use Config ();
-plan skip_all => 'this perl is built without interpreter threads'
-  if !$Config::Config{useithreads};
+# Issue 710: no whole-file thread skip - only the two plain go()
+# routine-local exit cells below skip on a threadless perl, each
+# named at its plain go line. Every handle control here carries a
+# trigger and judges threadless.
+my $THREADLESS_710 = !$Config::Config{useithreads};
 use Time::HiRes qw(time sleep);
 use Cwd qw(abs_path);
 use File::Spec;
@@ -175,16 +178,20 @@ isa_ok($normal, 'Developer::Dashboard::GoRoutine::Routine',
     # shape: the work before the exit lands, the exit ends only
     # the routine's thread, and the main interpreter continues.
     my $exit_dir = tempdir( CLEANUP => 1 );
-    go sub {
-        open my $efh, '>', "$exit_dir/before-exit.txt" or die "record: $!";
-        print {$efh} '1';
-        close $efh;
-        exit 42;
-    };
-    wait_all();
-    ok( -e "$exit_dir/before-exit.txt",
-        'work before a routine-local exit lands' );
-    pass('main interpreter continues after routine-local exit');
+    SKIP: {
+        skip 'plain go() perl_clone ground (issue 710): routine-local exit - plain go at line 184', 2
+            if $THREADLESS_710;
+        go sub {
+            open my $efh, '>', "$exit_dir/before-exit.txt" or die "record: $!";
+            print {$efh} '1';
+            close $efh;
+            exit 42;
+        };
+        wait_all();
+        ok( -e "$exit_dir/before-exit.txt",
+            'work before a routine-local exit lands' );
+        pass('main interpreter continues after routine-local exit');
+    }
 
     # The same exit in a child perl, followed by exit() at top
     # level: the child must exit 7, proving the routine-local exit
@@ -212,14 +219,18 @@ CHILD
         my ($child_fh, $child_file) = tempfile(SUFFIX => '.pl', UNLINK => 1);
         print {$child_fh} $child_program;
         close $child_fh;
-        my @child_args = ($^X, '-I' . $lib_dir, (map { '-I' . $_ } @blib_inc), $child_file);
-        open my $pipe, '-|', @child_args or die "cannot spawn child: $!";
-        my $child_out = do { local $/; <$pipe> };
-        close $pipe;
-        my $child_rc = $? >> 8;
-        is($child_rc, 7, 'child exit works after a routine-local exit');
-        like($child_out // '', qr/routine done/,
-            'child routine exit was scoped to the routine');
+        SKIP: {
+            skip 'plain go() perl_clone ground (issue 710): child routine-local exit - plain go at line 213', 2
+                if $THREADLESS_710;
+            my @child_args = ($^X, '-I' . $lib_dir, (map { '-I' . $_ } @blib_inc), $child_file);
+            open my $pipe, '-|', @child_args or die "cannot spawn child: $!";
+            my $child_out = do { local $/; <$pipe> };
+            close $pipe;
+            my $child_rc = $? >> 8;
+            is($child_rc, 7, 'child exit works after a routine-local exit');
+            like($child_out // '', qr/routine done/,
+                'child routine exit was scoped to the routine');
+        }
     }
 
     # A die that merely mentions the exit token is a failure, not an

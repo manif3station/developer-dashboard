@@ -93,6 +93,15 @@ sub is_same_path_output {
     is( _portable_output_text($got), _portable_output_text($expected), $label );
 }
 
+sub _read_stored_api_registry {
+    my $path = File::Spec->catfile( $ENV{HOME}, '.developer-dashboard', 'config', 'api.json' );
+    open my $fh, '<:raw', $path or die "Unable to read $path: $!";
+    local $/;
+    my $text = <$fh>;
+    close $fh or die "Unable to close $path: $!";
+    return json_decode($text);
+}
+
 local $ENV{HOME} = tempdir(CLEANUP => 1);
 # Every runtime this file starts through the CLI (web, collector supervisor,
 # collector loops) is detached, and only the matching `d2 stop` further down
@@ -361,7 +370,7 @@ like( $api_add_table, qr/^Key\s+Secret\s+Route/m, 'd2 api add defaults to a tabl
 like( $api_add_table, qr/helper-bot\s+\S+\s+\/ajax\/health/, 'd2 api add table summary lists the first allowed route' );
 my $api_add_secret = json_decode( _run("$perl -I'$lib' '$dashboard' api add --key helper-bot --secret helper-secret --route /ajax/health --route /ajax/status -o json") );
 is( $api_add_secret->{file}, File::Spec->catfile( $ENV{HOME}, '.developer-dashboard', 'config', 'api.json' ), 'd2 api add writes to the home runtime when no deeper layer participates' );
-is( $api_add_secret->{api}{'helper-bot'}{secret}, sha256_hex('helper-secret'), 'd2 api add hashes raw secrets before saving them' );
+is( _read_stored_api_registry()->{'helper-bot'}{secret}, sha256_hex('helper-secret'), 'd2 api add hashes raw secrets before saving them' );
 is_deeply( $api_add_secret->{api}{'helper-bot'}{ajax}, [ '/ajax/health', '/ajax/status' ], 'd2 api add can create an API key and multiple routes in one command' );
 
 my $api_add_route = json_decode( _run("$perl -I'$lib' '$dashboard' api add --key helper-bot --route /ajax/health -o json") );
@@ -371,17 +380,16 @@ my $api_duplicate_route = json_decode( _run("$perl -I'$lib' '$dashboard' api add
 ok( !$api_duplicate_route->{changed}, 'd2 api add reports no change when a route already exists' );
 
 my $api_update_secret = json_decode( _run("$perl -I'$lib' '$dashboard' api add --key helper-bot --secret rotated-secret -o json") );
-is( $api_update_secret->{api}{'helper-bot'}{secret}, sha256_hex('rotated-secret'), 'd2 api add updates an existing key secret' );
+is( _read_stored_api_registry()->{'helper-bot'}{secret}, sha256_hex('rotated-secret'), 'd2 api add updates an existing key secret' );
 
 my $api_maybe_secret = json_decode( _run("$perl -I'$lib' '$dashboard' api add --key helper-bot --maybe-secret maybe-secret --route /ajax/extra -o json") );
-is( $api_maybe_secret->{api}{'helper-bot'}{secret}, sha256_hex('maybe-secret'), 'd2 api add updates an existing key secret through --maybe-secret' );
+is( _read_stored_api_registry()->{'helper-bot'}{secret}, sha256_hex('maybe-secret'), 'd2 api add updates an existing key secret through --maybe-secret' );
 is_deeply( $api_maybe_secret->{api}{'helper-bot'}{ajax}, [ '/ajax/health', '/ajax/status', '/ajax/extra' ], 'd2 api add can append routes while using --maybe-secret' );
 
 my $api_filtered = json_decode( _run("$perl -I'$lib' '$dashboard' api ls --key helper-bot -o json") );
 is_deeply(
     $api_filtered->{api}{'helper-bot'},
     {
-        secret => sha256_hex('maybe-secret'),
         ajax   => [ '/ajax/health', '/ajax/status', '/ajax/extra' ],
     },
     'd2 api ls --key returns the targeted API group as JSON',
@@ -915,7 +923,8 @@ if ( !$UNDER_COVER ) {
     open my $readonly_config_fh, '<', $readonly_config_file or die "Unable to read $readonly_config_file: $!";
     my $readonly_config = do { local $/; <$readonly_config_fh> };
     close $readonly_config_fh;
-    like( $readonly_config, qr/"web"\s*:\s*\{[\s\S]*"no_editor"\s*:\s*1/s, 'd2 serve --no-endit persists no_editor in config' );
+    my $readonly_config_data = json_decode($readonly_config);
+    ok( !exists $readonly_config_data->{web}{no_editor}, 'd2 serve --no-endit does not persist no_editor in config' );
     my $readonly_restart = json_decode( _run_in_home( $readonly_home, "$perl -I'$lib' '$dashboard' restart -o json --host 127.0.0.1 --port $readonly_port" ) );
     ok( $readonly_restart->{web_pid}, 'd2 restart keeps managing the no-editor web service' );
     for ( 1 .. _startup_probe_attempts() ) {
@@ -924,7 +933,7 @@ if ( !$UNDER_COVER ) {
         sleep 0.25;
     }
     my $source_response = $readonly_ua->get("http://127.0.0.1:$readonly_port/app/readonly/source");
-    is( $source_response->code, 403, 'd2 restart preserves the saved no-editor source block' );
+    is( $source_response->code, 403, 'd2 restart preserves the session no-editor source block' );
     my $readonly_stop = json_decode( _run_in_home( $readonly_home, "$perl -I'$lib' '$dashboard' stop -o json" ) );
     ok( ref( $readonly_stop->{collectors} ) eq 'ARRAY', 'd2 stop still works after a no-editor lifecycle run' );
 }
@@ -979,7 +988,8 @@ if ( !$UNDER_COVER ) {
     open my $noind_config_fh, '<', $noind_config_file or die "Unable to read $noind_config_file: $!";
     my $noind_config = do { local $/; <$noind_config_fh> };
     close $noind_config_fh;
-    like( $noind_config, qr/"web"\s*:\s*\{[\s\S]*"no_indicators"\s*:\s*1/s, 'd2 serve --no-indicator persists no_indicators in config' );
+    my $noind_config_data = json_decode($noind_config);
+    ok( !exists $noind_config_data->{web}{no_indicators}, 'd2 serve --no-indicator does not persist no_indicators in config' );
     my $noind_restart = json_decode( _run_in_home( $noind_home, "$perl -I'$lib' '$dashboard' restart -o json --host 127.0.0.1 --port $noind_port" ) );
     ok( $noind_restart->{web_pid}, 'd2 restart keeps managing the no-indicators web service' );
     my $post_restart_render;

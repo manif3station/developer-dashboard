@@ -475,6 +475,13 @@ for my $case (
 }
 
 # --- Skill render -------------------------------------------------
+# Issue 864 re-point (Elif, on Ryan's ruling): under the D1
+# contract a skill page's CODE executes only with transient
+# URLs on. These faces judge params() plumbing, not the flag,
+# so each skill face below stages the flag on for its own
+# block; the saved faces need no staging. A premise whose
+# subject is the flag-off behaviour itself would not be
+# re-pointed - none of these is one.
 
 my $skill_dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills',
     'skill657', 'dashboards' );
@@ -486,6 +493,7 @@ make_path($skill_dir);
     close $fh or die "close skill page: $!";
 }
 {
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my ( $r, $e ) = $request->(
         path  => '/app/skill657',
         query => 'q=one&extra=2' );
@@ -493,6 +501,7 @@ make_path($skill_dir);
         $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
 }
 {
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my ( $r, $e ) = $request->(
         path  => '/app/skill657',
         query => 'extra=2;dd_autosave_token=as657&q=one' );
@@ -500,6 +509,7 @@ make_path($skill_dir);
         $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
 }
 {
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my ( $r, $e ) = $request->(
         path   => '/app/skill657',
         method => 'POST',
@@ -512,6 +522,7 @@ make_path($skill_dir);
         { q => 'one', b => 'body', shared => 'body', extra => '2' } );
 }
 {
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my ( $r, $e ) = $request->(
         path  => '/skill/skill657/index',
         query => "q=one&extra=2&$strip_query" );
@@ -519,6 +530,7 @@ make_path($skill_dir);
         $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
 }
 {
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my ( $r, $e ) = $request->(
         path  => '/app/skill657',
         query => '%74oken=tok657&dd_autosave%5Ftoken=as657&dd%5Fordering=o657&%6Dode=render'
@@ -528,6 +540,7 @@ make_path($skill_dir);
         { q => 'one', extra => '2', filter => 'size:L;color:red' } );
 }
 {
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my ( $r, $e ) = $request->(
         path  => '/app/skill657',
         query => 'extra=2&q=' . uri_escape_utf8($zh) . '&c=' . uri_escape_utf8($cafe) );
@@ -555,6 +568,7 @@ make_path($skill_dir);
         $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
 }
 {
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my ( $r, $e ) = $request->( path => '/app/skill657', query => 'q=one&extra=2&id=user657' );
     $check_render->( 'a skill page with a user id different from its routing id',
         $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2', id => 'user657' } );
@@ -749,7 +763,7 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
             page => {
                 id     => 'prov657',
                 title  => 'P657',
-                layout => { body => '<p>page657-mk</p><p>T657=[% extra %]/[% alpha %]=TEND657</p>' },
+                layout => { body => '<p>page657-mk</p><p>T657=[% extra %]/[% alpha %]=TEND657</p><p>PERL657=[% PERL %] print "PERLRAN657" [% END %]</p>' },
                 state  => { alpha => 'one657' },
                 meta   => { codes => [ { id => 'CODE0', body => $dump_code } ] },
             },
@@ -772,6 +786,41 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
         ),
     );
 
+    # Issue 864 (f) re-point (Ryan's ruling, 2 Jan 2027):
+    # these cells used to judge the provider page in the
+    # saved execution class, which the legacy route's
+    # hard-coded source kind gave it - the behaviour item
+    # (f) defeats. The cells now judge the page in its own
+    # class on the same road, transient URLs off: CODE
+    # gated, EVAL_PERL off, PERL stripped, the page serving
+    # its non-PERL content whole. The saved-class
+    # params-dump premise is retired as codifying the
+    # defect; in the provider class there is no params()
+    # surface on this road at all. Staging the flag on does
+    # not repair the old cells (Yusuf's bisect record), so
+    # the restage is the class, not the flag.
+    my $check_provider_class = sub {
+        my ( $label, $response, $error ) = @_;
+        my $body = $response ? $response->[1] : '';
+        ok( $response && $response->[0] == 200
+              && index( $body, 'page657-mk' ) >= 0
+              && index( $body, 'T657=2/one657=TEND657' ) >= 0
+              && index( $body, 'PERL657=' ) >= 0
+              && index( $body, 'PERLRAN657' ) < 0
+              && index( $body, 'class="runtime-error"' ) < 0,
+            "657 premise (864 re-point): $label answers 200, the provider page serves its non-PERL content whole with the template state exact, and its PERL block is stripped, never run" )
+          or diag $response
+          ? "answered $response->[0]; template "
+          . ( $body =~ /(T657=.*?TEND657)/s ? $1 : 'none' )
+          : "died: $error";
+        ok( !defined $dumped->($body),
+            "657 params (864 re-point): $label - no params() dump is served, the provider CODE is gated in its own class and the request never surfaces through it" )
+          or diag 'dump present in the served body';
+        return;
+    };
+
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+    delete $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
     my ( $r, $e ) = $request->(
         app    => $prov_app,
         path   => '/app/prov657',
@@ -781,16 +830,15 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
         body => 'b=body&shared=body&instruction=HUGE657'
           . '&dd_autosave_token=as657&dd_ack_nonces=n657'
           . '&dd_render=x657&dd_play=x657&dd_autosave=x657' );
-    $check_render->( 'a config provider page by POST, Chinese query and body together, the body over the query',
-        $r, $e, 'T657=2/one657=TEND657',
-        { q => $zh, b => 'body', shared => 'body', extra => '2' } );
+    $check_provider_class->( 'a config provider page by POST, Chinese query and body together, the body over the query',
+        $r, $e );
 
     my ( $s, $se ) = $request->(
         app   => $prov_app,
         path  => '/app/prov657',
         query => 'dd_render=1;extra=2&q=one' );
-    $check_render->( 'the same provider page, the real render marker first and the ordinary pair behind a semicolon',
-        $s, $se, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
+    $check_provider_class->( 'the same provider page, the real render marker first and the ordinary pair behind a semicolon',
+        $s, $se );
 
     unlink $config_file;
 }
@@ -968,6 +1016,7 @@ my $seed_bookmark = sub {
 # must answer one params() - the inconsistency the ticket is
 # about, judged joined rather than face by face.
 {
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my $query = 'q=one&extra=2&' . $strip_query;
     my ($saved) = $request->( path => '/app/saved657', query => $query );
     my ($skill) = $request->( path => '/app/skill657', query => $query );
@@ -1010,9 +1059,13 @@ my $seed_bookmark = sub {
 }
 
 # (b) The local-token bookmark by design (Sana): a saved
-# 127.0.0.1 target on the server _PORT carrying token= is this
-# dashboard itself, dispatched internal, never an external
-# redirect with the token stripped or leaked.
+# 127.0.0.1 target on the configured web port carrying
+# token= is this dashboard itself, dispatched internal,
+# never an external redirect with the token stripped or
+# leaked. Issue 864 D5 re-point (CodeRabbit round, Ryan's
+# adjudication): the port is staged through the
+# configuration, as production sets it - the handler keys
+# off the configured web port, never $ENV{_PORT}.
 {
     my $page = Developer::Dashboard::PageDocument->from_instruction(
         $instruction_for->(undef) );
@@ -1022,7 +1075,9 @@ my $seed_bookmark = sub {
     open my $fh, '>', $file or die "seed local bookmark: $!";
     print {$fh} "http://127.0.0.1:7899/?mode=render&q=one&extra=2&token=$token\n";
     close $fh or die "close local bookmark: $!";
-    local $ENV{_PORT} = '7899';
+    my $stored657 = $config->load_global;
+    my $prior657 = ref( $stored657->{web} ) eq 'HASH' ? $stored657->{web}{port} : undef;
+    $config->save_global_web_settings( port => 7899 );
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my ( $r, $e ) = $request->( path => '/app/local657' );
     my $body = $r ? $r->[1] : '';
@@ -1033,6 +1088,14 @@ my $seed_bookmark = sub {
         $canonical->( { q => 'one', extra => '2' } ),
         '657 params: that internal render sees the ordinary pairs exact, no token or mode in params()' )
       or diag 'seen ' . $seen->( $dumped->($body) );
+    if ( defined $prior657 ) {
+        $config->save_global_web_settings( port => $prior657 );
+    }
+    else {
+        my $stored = $config->load_global;
+        delete $stored->{web}{port} if ref( $stored->{web} ) eq 'HASH';
+        $config->save_global($stored);
+    }
 }
 
 done_testing();
