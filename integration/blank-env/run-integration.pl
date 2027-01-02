@@ -770,7 +770,9 @@ sub _wait_for_http {
 # until a status delta envelope arrives or the bound passes.
 # Input: host string and websocket port number.
 # Output: hash reference with the handshake status line and a delta
-# flag (true when a JSON envelope carrying a payload arrived).
+# flag (true only when a genuine d2.ws.status output envelope
+# carrying a status payload arrived). A refusal envelope addressed
+# to the subscription dies loud, naming the refusal text.
 sub _realtime_roundtrip {
     my ( $host, $port ) = @_;
     my $sock = IO::Socket::INET->new(
@@ -802,8 +804,10 @@ sub _realtime_roundtrip {
     my ( $head, $rest ) = split /\r\n\r\n/, $raw, 2;
     my ($status_line) = split /\r\n/, ( $head // '' );
     my $result = { handshake => $status_line // '', delta => 0 };
-    close $sock;
-    return $result if ( $result->{handshake} ) !~ /^HTTP\/1\.1 101\b/;
+    if ( ( $result->{handshake} ) !~ /^HTTP\/1\.1 101\b/ ) {
+        close $sock;
+        return $result;
+    }
 
     my $send_text = sub {
         my ($payload) = @_;
@@ -860,8 +864,20 @@ sub _realtime_roundtrip {
         last if !defined $payload;
         next if $opcode != 1;
         my $envelope = eval { decode_json($payload) };
+        next if !$envelope || ref $envelope ne 'HASH';
+        next if ( $envelope->{identity} // '' ) ne 'ws:cmd@d2.ws.status';
+        if ( ( $envelope->{kind} // '' ) eq 'refusal' ) {
+            my $reason = defined $envelope->{payload} && !ref $envelope->{payload}
+              ? $envelope->{payload} : 'no reason given';
+            close $sock;
+            die "Realtime companion refused the d2.ws.status subscription: $reason\n";
+        }
+        next if ( $envelope->{kind} // '' ) ne 'output';
+        my $status = $envelope->{payload};
+        next if ref $status ne 'HASH';
         $result->{delta} = 1
-          if $envelope && ref $envelope eq 'HASH' && exists $envelope->{payload};
+          if ( exists $status->{server_uptime_seconds} && exists $status->{live_subscriptions} )
+          || ( exists $status->{producer_state} && exists $status->{service} );
     }
     close $sock;
     return $result;
