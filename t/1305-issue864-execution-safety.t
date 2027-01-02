@@ -57,6 +57,7 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use JSON::PP ();
 use Test::More;
+use Encode ();
 use URI::Escape qw(uri_escape);
 
 use lib 'lib';
@@ -226,6 +227,80 @@ ok( !defined $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS},
         'D3: the posted content lands under the route id alpha864' );
     is( $alpha ? $alpha->{id} : undef, 'alpha864',
         'D3: the saved document under the route id carries the route id as its own BOOKMARK' );
+}
+
+
+# ----------------------------------------------------------------
+# D3 loop-back (proof round, 2 Jan 2027): the served-road
+# non-ASCII creation case from t/1251 tests 101-102. The
+# route id on the served road arrives percent-encoded; the
+# served instruction carries the document's own decoded id.
+# The D3 force must land the save under the decoded id -
+# forcing the still-encoded route id saves under the wrong
+# name and the page is not created at its own address.
+# The served source and the document id are character
+# strings; the request path and the form encoding are
+# UTF-8 bytes, exactly as t/1251 stages them.
+# ----------------------------------------------------------------
+{
+    my $app = build_app();
+    my $zh = "\x{4E2D}\x{6587}";
+    my $id_chars   = $zh . 'made864';
+    my $id_bytes   = Encode::encode( 'UTF-8', $id_chars );
+    my $edit_path  = '/app/' . $id_bytes . '/edit';
+
+    my $drain = sub {
+        my ($res) = @_;
+        my $body = $res->[2];
+        if ( ref $body eq 'HASH' && ref $body->{stream} eq 'CODE' ) {
+            my $out = '';
+            $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+            $body = $out;
+        }
+        return $body // '';
+    };
+
+    my $get = $app->handle(
+        path => $edit_path, method => 'GET',
+        remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
+    my $get_body = $drain->($get);
+    ok( $get->[0] == 200 && $get_body =~ /does not exist yet/,
+        'D3 loop-back premise: the missing non-ASCII editor is served on the encoded route' );
+    ok( !eval { $store->load_saved_page($id_chars) },
+        'D3 loop-back premise: nothing is saved under the decoded id before the POST' );
+
+    my ($action) = $get_body =~ m{<form method="post" action="([^"]*)" id="instruction-form"};
+    my ($source) = $get_body =~ m{<textarea class="instruction-source"[^>]*>(.*?)</textarea>}s;
+    if ( defined $source ) {
+        $source =~ s/&lt;/</g; $source =~ s/&gt;/>/g; $source =~ s/&quot;/"/g;
+        $source =~ s/&#39;/'/g;  $source =~ s/&amp;/&/g;
+    }
+    ok( defined $action && defined $source && index( $source, $id_chars ) >= 0,
+        'D3 loop-back premise: the served action stands and the served source carries the decoded id as its BOOKMARK' );
+
+    my %post_fields = (
+        mode => 'edit', dd_autosave => 1, instruction => $source // '' );
+    my $post_body = join '&',
+      map { uri_escape($_) . '=' . uri_escape( utf8::is_utf8( $post_fields{$_} ) ? Encode::encode( 'UTF-8', $post_fields{$_} ) : $post_fields{$_} ) }
+      sort keys %post_fields;
+    my $post = $app->handle(
+        path => URI::Escape::uri_unescape( $action // '' ), method => 'POST',
+        body => $post_body,
+        remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
+    is( $post->[0], 200, 'D3 loop-back: the served-road autosave answers 200' );
+
+    my $saved = eval { $store->load_saved_page($id_chars) };
+    ok( $saved && $saved->{id} eq $id_chars,
+        'D3 loop-back: the save lands under the document decoded id, not the still-encoded route id' );
+    my $encoded_id = uri_escape($id_bytes);
+    ok( !eval { $store->load_saved_page($encoded_id) },
+        'D3 loop-back: no page is created under the still-encoded id' );
+
+    my $again = $app->handle(
+        path => $edit_path, method => 'GET',
+        remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
+    ok( $drain->($again) =~ /Editing this page/,
+        'D3 loop-back: reopening the address says Editing this page, the page stands at its own address' );
 }
 
 # ----------------------------------------------------------------
