@@ -150,6 +150,18 @@ use warnings;
 # ruling on Iris's observation - the tolerance stands and no
 # cell changes for it, and the header now says so, so the
 # staging is not overstated.
+#
+# Delta hostile round (2 Jan 2027, after the original tester's
+# hostile read of the implementation - NOT PASS on two cells,
+# both in this file's own staging): L6's premise is corrected
+# and its staging made live. The booted loop's child resolves
+# its home from the environment it inherits, so the cell
+# localises HOME to the fixture home, waits for the loop's own
+# title (set only after its publication was confirmed) before
+# deleting the record, and asserts the holder's proc state is
+# not Z - the discipline L16 and W3 already carry - so the cell
+# judges the census road on a genuinely live record-lost loop,
+# not on a corpse that kill(0) alone reads as live (fault F-A).
 
 use File::Path qw(make_path);
 use File::Spec;
@@ -615,9 +627,34 @@ subtest 'L6 loop: a real loop whose record is lost at steady state is never dupl
     my $name = 'i733.l6';
     my ( $home, $paths, $files, $store, $runner, $job ) = _fixture($name);
     my ( $pidfile, $statefile, $title ) = _loop_files( $paths, $name );
+    # The booted loop is a separate process that resolves its
+    # own home from the environment it inherits: under the
+    # suite's scratch HOME it cannot read this fixture's job,
+    # dies at once ('Unknown collector') and stands as a corpse
+    # the census cannot see - the shape the hostile read faulted
+    # (F-A). Localising HOME to the fixture home for this cell
+    # lets the spawned loop find its job, confirm the
+    # publication its starter wrote and reach steady state
+    # alive.
+    local $ENV{HOME} = $home;
     my $p1 = $runner->start_loop($job);
     push @mine, $p1;
     ok( $p1, 'premise: a real loop boots in the fixture home' );
+    # Steady state is the loop's own title standing on its
+    # cmdline: the loop sets it only after its publication was
+    # confirmed and it has daemonized, so a loop still starting
+    # - or one that died unconfirmed - never shows it. The
+    # record is deleted only once the loop is past that gate;
+    # deleting it earlier kills the loop at its publication
+    # await and the cell stages a corpse again.
+    my $steady          = 0;
+    my $steady_deadline = time() + 30;
+    while ( time() < $steady_deadline ) {
+        my $seen = $runner->_read_process_title($p1);
+        if ( defined $seen && $seen eq $title ) { $steady = 1; last; }
+        sleep 0.2;
+    }
+    ok( $steady, 'premise: the booted loop reached steady state alive (its title stands on its cmdline, set only after its publication was confirmed)' );
     unlink $pidfile, $statefile;
     my $unproven = 0;
     my $deadline = time() + 15;
@@ -634,6 +671,9 @@ subtest 'L6 loop: a real loop whose record is lost at steady state is never dupl
     }
     ok( $unproven, 'premise: at steady state every proof road reads false for the record-lost loop' );
     ok( _alive($p1), 'premise: the record-lost loop is still live and collecting' );
+    my ( $pstate, undef ) = _proc_state_ppid($p1);
+    ok( defined $pstate && $pstate ne 'Z',
+        'premise: the record-lost loop is not a dead-but-unreaped corpse (its proc state is not Z, the discipline L16 and W3 carry) - the start below is judged on a live holder, not on kill(0) succeeding over a corpse' );
     my ( $ret, $err, $loud ) = _call_captured( sub { $runner->start_loop($job) } );
     ok( ( !defined $ret && $loud =~ /\Q$p1\E/ ) || ( defined $ret && $ret == $p1 ),
         'the second start spawns no duplicate: it refuses naming the found pid, or adopts the loop back' );
