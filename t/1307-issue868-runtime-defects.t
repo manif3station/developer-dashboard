@@ -435,6 +435,14 @@ sub d4_write {
     my $err = do { local $@; eval { go { d4_write('d4-evrey') } { after => 5, evrey => 5 }; 1 } ? '' : $@ };
     ok( $err ne '', 'D4: unknown key beside a valid key dies' );
     like( $err, qr/evrey/, 'D4: the beside-valid death names the unknown key' );
+    # The wait comes first, as in the sibling cells: beside a
+    # valid after => 5 trigger, an immediate check would read
+    # "never ran" while the timer was still pending if a
+    # regression ever registered the valid trigger before the
+    # death - and the pending timer would leak into the next
+    # cells' wait_all. At the correct head nothing registered,
+    # so the wait returns at once.
+    wait_all();
     is( d4_ran('d4-evrey'), 0, 'D4: the beside-valid call never ran' );
 }
 {
