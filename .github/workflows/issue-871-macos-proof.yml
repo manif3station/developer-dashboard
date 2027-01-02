@@ -5,6 +5,8 @@ name: Issue 871 macOS fallback proof
 # 1 Jan 2027) the same leg runs on the hosted-runner pattern instead -
 # Peter's issue-864 workflow is the standing build. The code and tests
 # checked out are exactly PR 906 head 487a96cf4 plus this workflow file,
+# re-fired once on the machinery branch after two queue-stuck attempts
+# of the first run executed nothing (see issue871-proof-final.md),
 # which lives only on this scratch proof branch. The deciding files are
 # t/1293 (whole) and t/15 (whole, judged by exact counts and names on
 # this leg); the composed set beside them is t/1104 (whole - its native
