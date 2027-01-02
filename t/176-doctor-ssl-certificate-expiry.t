@@ -204,19 +204,33 @@ SKIP: {
 # is judged from the first valid instant, and the day count
 # is exactly 10 there.
 make_cert(10);
-my $soon_now =
-  Developer::Dashboard::Doctor::_ssl_parse_startdate(
-    scalar `openssl x509 -in $cert_file -noout -startdate` )
-  // die 'AC-1 fixture: could not read the certificate start date';
-my $soon_report = $doctor->run( fix => 0, now => $soon_now );
-my @soon = ssl_issues($soon_report);
-is( scalar @soon, 1, 'AC-1 a certificate expiring in 10 days raises exactly one issue' );
-is( ( $soon[0]->{severity} || '' ), 'warning',
-    'AC-1 and it is a WARNING, not a failure' );
-like( ( $soon[0]->{detail} || '' ), qr/\b10\b/,
-    'AC-1 and the detail names the days remaining' );
-is( ( $soon[0]->{path} || '' ), $cert_file,
-    'AC-1 and it names the certificate path' );
+# PR 912 (Gitar's premise on this fixture, judged standing):
+# the start date is read back in list form with the exit
+# checked - the earlier backtick interpolated the cert path
+# unquoted through a shell and never checked the status, so
+# a spaced path or a failed openssl yielded empty output and
+# the file died instead of failing one assertion.
+my ( $ac1_window, undef, $ac1_window_exit ) = capture {
+    system( 'openssl', 'x509', '-in', $cert_file, '-noout', '-startdate' );
+};
+my $soon_now = $ac1_window_exit == 0
+  ? Developer::Dashboard::Doctor::_ssl_parse_startdate( $ac1_window // '' )
+  : undef;
+ok( defined $soon_now,
+    'AC-1 fixture: the certificate start date is read back for the reference now' );
+SKIP: {
+    skip 'the certificate start date could not be read, so AC-1 cannot be judged', 4
+      if !defined $soon_now;
+    my $soon_report = $doctor->run( fix => 0, now => $soon_now );
+    my @soon = ssl_issues($soon_report);
+    is( scalar @soon, 1, 'AC-1 a certificate expiring in 10 days raises exactly one issue' );
+    is( ( $soon[0]->{severity} || '' ), 'warning',
+        'AC-1 and it is a WARNING, not a failure' );
+    like( ( $soon[0]->{detail} || '' ), qr/\b10\b/,
+        'AC-1 and the detail names the days remaining' );
+    is( ( $soon[0]->{path} || '' ), $cert_file,
+        'AC-1 and it names the certificate path' );
+}
 
 # AC-2: expired is a FAILURE, separately reportable from the warning, because the
 # two call for different actions - plan a restart, versus restart now.
