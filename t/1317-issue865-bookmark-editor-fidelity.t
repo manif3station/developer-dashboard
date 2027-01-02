@@ -113,6 +113,20 @@ sub run_outputs {
         'item1: the no-digit id CODE does not run beside CODE1 on the provider road' );
     unlike( $dout, qr/NODIGIT/,
         'item1: no no-digit block output appears at all' );
+
+    my $dashid = Developer::Dashboard::PageDocument->from_hash( {
+        id    => 'prov865d',
+        title => 'Provider 865 dash id',
+        meta  => { codes => [
+            { id => 'CODE-1', body => 'print "DASHNUM|";' },
+            { id => 'CODE1',  body => 'print "ONE|";' },
+        ] },
+    } );
+    my $dashout = run_outputs($dashid);
+    is( $dashout, 'ONE|',
+        'item1: the dash-tolerant id CODE-1 does not run beside CODE1 on the provider road' );
+    unlike( $dashout, qr/DASHNUM/,
+        'item1: no dash-id block output appears at all' );
 }
 
 # ---------------------------------------------------------------- item 2
@@ -258,6 +272,18 @@ sub stash_roundtrip {
     is_deeply( stash_roundtrip( { '' => 10, plain => 1 } ),
         { '' => 10, plain => 1 },
         'item5: an empty key round-trips beside a plain key, whole stash intact' );
+    is_deeply( stash_roundtrip( { 'a;b' => 11, plain => 1 } ),
+        { 'a;b' => 11, plain => 1 },
+        'item5: a semicolon key round-trips beside a plain key, whole stash intact' );
+    is_deeply( stash_roundtrip( { 'a=b' => 12, plain => 1 } ),
+        { 'a=b' => 12, plain => 1 },
+        'item5: an equals key round-trips beside a plain key, whole stash intact' );
+    is_deeply( stash_roundtrip( { "a\tb" => 13, plain => 1 } ),
+        { "a\tb" => 13, plain => 1 },
+        'item5: a tab-bearing key round-trips beside a plain key, whole stash intact' );
+    is_deeply( stash_roundtrip( { 'x;y=z#w@v' => 14, plain => 1 } ),
+        { 'x;y=z#w@v' => 14, plain => 1 },
+        'item5: a key combining several unstaged characters round-trips beside a plain key, whole stash intact' );
 
     my $json_state = JSON::PP->new->decode('{"my-key": 7, "plain": 1}');
     is_deeply( stash_roundtrip($json_state), { 'my-key' => 7, plain => 1 },
@@ -365,7 +391,9 @@ tester; her five faults (near-miss ids, separator-line body and
 arrayref entry, extra STASH key forms, empty long-home ddfile,
 and this missing POD) are corrected in this file, as are her
 delta re-attack remainders (the no-digit CODE id, and the colon,
-comma and empty STASH keys).
+comma and empty STASH keys), as are her second delta re-attack
+remainders (the dash-tolerant CODE-1 id, and the semicolon, equals,
+tab-bearing and combined-character STASH keys).
 
 =head1 EXAMPLES
 
