@@ -199,13 +199,16 @@ sub _effective_web_workers {
 # record's editor and indicators values unless the caller named
 # them itself - the flags were the session's, never the saved
 # config's, so the config cannot supply them on a restart.
+# Adoption reads only the liveness-pruned running record: a
+# record left standing by a crashed session is not a live
+# session speaking, and donates nothing.
 # Input: optional no_editor and no_indicators values.
 # Output: the input hash with any undefined key filled from the
-# current web record when that record carries it.
+# running web record when that record carries it.
 sub _adopt_running_session_flags {
     my ( $self, %args ) = @_;
     return %args if defined $args{no_editor} && defined $args{no_indicators};
-    my $record = eval { $self->web_state } || {};
+    my $record = eval { $self->running_web } || {};
     return %args if ref($record) ne 'HASH';
     $args{no_editor}     = $record->{no_editor}     if !defined $args{no_editor}     && defined $record->{no_editor};
     $args{no_indicators} = $record->{no_indicators} if !defined $args{no_indicators} && defined $record->{no_indicators};

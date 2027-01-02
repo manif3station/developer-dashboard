@@ -1444,16 +1444,28 @@ elsif ( $cmd eq 'serve' ) {
         my $host = $settings->{host};
         my $port = $settings->{port};
         my $ssl  = $settings->{ssl};
+        # Issue 862: a port option in this subcommand is an
+        # explicitly supplied port, judged apart from the saved
+        # value it overrides; the parse records it through the
+        # callback discipline of the plain serve seat, so every
+        # spelling Getopt accepts counts as supplied.
+        my $port_named = 0;
         GetOptionsFromArray(
             \@ARGV,
             'host=s' => \$host,
-            'port=i' => \$port,
+            'port=i' => sub { my ( undef, $value ) = @_; $port = $value; $port_named = 1; },
             'ssl!'   => \$ssl,
         );
         # Issue 862: the subcommand's count is explicit - on
         # Windows a count above 1 is refused before it can be
         # saved or started.
         _refuse_explicit_windows_workers($workers);
+        # Issue 862: an explicitly supplied port is validated
+        # at this seat before the save and the start, on the
+        # plain serve terms - see _refuse_invalid_serve_port.
+        # No port named: the saved or default port proceeds
+        # unrefused on its existing path.
+        _refuse_invalid_serve_port($port) if $port_named;
         my $saved = $config->save_global_web_workers($workers);
         my $running = $runtime->running_web;
         my $pid;
@@ -1504,16 +1516,24 @@ elsif ( $cmd eq 'serve' ) {
     # same callback discipline as the workers count, so every
     # spelling Getopt accepts counts as supplied.
     my $port_named = 0;
+    # Issue 862: the editor and indicators options become
+    # session choices only when this command names them. Their
+    # named-ness is recorded from the parse itself, on the
+    # workers and port discipline, so every spelling Getopt
+    # accepts counts as named; a flag the serve does not name
+    # leaves its value to the record and config fallback.
+    my $editor_named     = 0;
+    my $indicators_named = 0;
     GetOptionsFromArray(
         \@ARGV,
         'host=s'        => \$host,
         'port=i'        => sub { my ( undef, $value ) = @_; $port = $value; $port_named = 1; },
         'workers=i'     => sub { my ( undef, $value ) = @_; $workers = $value; $workers_named = 1; },
         'ssl!'          => \$ssl,
-        'editor!'       => \$editor_enabled,
-        'endit!'        => \$editor_enabled,
-        'indicator!'    => \$indicators_enabled,
-        'indicators!'   => \$indicators_enabled,
+        'editor!'       => sub { my ( undef, $value ) = @_; $editor_enabled = $value; $editor_named = 1; },
+        'endit!'        => sub { my ( undef, $value ) = @_; $editor_enabled = $value; $editor_named = 1; },
+        'indicator!'    => sub { my ( undef, $value ) = @_; $indicators_enabled = $value; $indicators_named = 1; },
+        'indicators!'   => sub { my ( undef, $value ) = @_; $indicators_enabled = $value; $indicators_named = 1; },
         'foreground!'   => \$foreground,
     );
     # Issue 862, narrowed contract: an explicit count above 1
@@ -1527,16 +1547,19 @@ elsif ( $cmd eq 'serve' ) {
     # default port proceeds unrefused on its existing path.
     _refuse_invalid_serve_port($port) if $port_named;
     # Issue 862: the session's editor and indicators values ride
-    # into serve_all, which records them in the serve's own web
-    # record; they are never saved back to the global settings.
+    # into serve_all only when this command named them, which
+    # records them in the serve's own web record; they are
+    # never saved back to the global settings. A flag the serve
+    # does not name stays undefined here, so the record carries
+    # no key for it and the config fallback engages as designed.
     my $result = $runtime->serve_all(
-        foreground    => $foreground,
-        host          => $host,
-        port          => $port,
-        workers       => $workers,
-        ssl           => $ssl,
-        no_editor     => $editor_enabled ? 0 : 1,
-        no_indicators => $indicators_enabled ? 0 : 1,
+        foreground => $foreground,
+        host       => $host,
+        port       => $port,
+        workers    => $workers,
+        ssl        => $ssl,
+        ( $editor_named     ? ( no_editor     => $editor_enabled ? 0 : 1 )     : () ),
+        ( $indicators_named ? ( no_indicators => $indicators_enabled ? 0 : 1 ) : () ),
     );
     if (!$foreground) {
         print json_encode($result);
