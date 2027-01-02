@@ -22,7 +22,9 @@ use Test::More;
 #      never consulted; the built-in response stands.
 # D2 - a built-in handler's result, 404 included, never falls through
 #      to a custom route declared for the same path
-#      (/js/ghost866.js, /app/ghost866).
+#      (/js/ghost866.js, /app/ghost866, and - added on Faye's pin
+#      attack fault F3 - /css/ghost866.css, /ajax/ghost866 and
+#      /skill/ghost866/run).
 # D3 - runtime re-dispatch escapes kind: inside one runtime layer the
 #      reversed whole list lets a later kind beat an earlier kind, so
 #      /kind866 declared under both app and others resolves to others,
@@ -70,7 +72,10 @@ write_file( File::Spec->catfile( $cfg, 'routes.json' ), <<'EOF' );
    "/system/status" : "/app/welcome866",
    "/app/ghost866"  : "/app/welcome867",
    "/plain866"      : "/app/welcome868",
-   "/js/ghost866.js" : "/js/websocket.js"
+   "/js/ghost866.js" : "/js/websocket.js",
+   "/css/ghost866.css" : "/js/jquery.js",
+   "/ajax/ghost866" : "/app/welcome870",
+   "/skill/ghost866/run" : "/app/welcome869"
 }
 EOF
 
@@ -148,7 +153,7 @@ is( scalar( keys %{ $config->api_keys } ), 1,
     'premise: staged config service reads the one staged API key' );
 is( $config->web_settings->{no_indicators}, 0,
     'premise: staged config service reads the staged web settings' );
-for my $p ( '/system/status', '/app/ghost866', '/plain866', '/js/ghost866.js' ) {
+for my $p ( '/system/status', '/app/ghost866', '/plain866', '/js/ghost866.js', '/css/ghost866.css', '/ajax/ghost866', '/skill/ghost866/run' ) {
     my $spec = $dispatcher->resolve_custom_route_path($p);
     ok( $spec, "premise: custom route spec resolves for $p" );
 }
@@ -179,6 +184,33 @@ for my $p ( '/system/status', '/app/ghost866', '/plain866', '/js/ghost866.js' ) 
     my ( $code, $type, $body ) = dispatch_get('/app/ghost866');
     like( $body, qr/welcome867/,
         'D2: built-in /app result for /app/ghost866 falls through to its declared custom route' );
+}
+
+# --- D2, remaining built-in families (Faye pin attack F3): /css rides
+# the /js static branch; /ajax and /skill are built-in handlers whose
+# 404s likewise never fell through to a custom route declared for
+# their paths, so a fix covering only the families above would green
+# every pin with the defect standing in these three.
+{
+    my ( $ccode, $ctype, $cbody ) = dispatch_get('/css/ghost866.css');
+    is( $ccode, 200,
+        'D2: built-in 404 for /css/ghost866.css falls through to its declared custom route' );
+    my ( $jcode, $jtype, $jbody ) = dispatch_get('/js/jquery.js');
+    is( $cbody, $jbody, 'D2: fallthrough serves the declared custom css target body' );
+}
+{
+    my ( $acode, $atype, $abody ) = dispatch_get('/ajax/ghost866');
+    is( $acode, 200,
+        'D2: built-in ajax 404 for /ajax/ghost866 falls through to its declared custom route' );
+    like( $abody, qr/welcome870/,
+        'D2: fallthrough serves the declared custom ajax target' );
+}
+{
+    my ( $scode, $stype, $sbody ) = dispatch_get('/skill/ghost866/run');
+    is( $scode, 200,
+        'D2: built-in skill 404 for /skill/ghost866/run falls through to its declared custom route' );
+    like( $sbody, qr/welcome869/,
+        'D2: fallthrough serves the declared custom skill target' );
 }
 
 # --------------------------------------------------------------------
@@ -394,6 +426,15 @@ if ( $reg && $reg->can('all_paths') ) {
 }
 print "REG_WS866=",
   ( $reg && ( index( $dump, $ws ) >= 0 || ( grep { $_ eq $ws } $reg->workspace_roots ) ) ? 1 : 0 ), "\n";
+my $spaths = $captured_server->{paths};
+my $sdump  = '';
+if ( $spaths && $spaths->can('all_paths') ) {
+    require Data::Dumper;
+    my $sall = eval { $spaths->all_paths } || {};
+    $sdump = Data::Dumper->new( [$sall], ['all'] )->Terse(1)->Dump;
+}
+print "SERVER_PATHS_WS866=",
+  ( $spaths && ( index( $sdump, $ws ) >= 0 || ( grep { $_ eq $ws } $spaths->workspace_roots ) ) ? 1 : 0 ), "\n";
 CHILD
 
     my ( $child_fh, $child_file ) = tempfile( 'dd-866-child-XXXXXX', SUFFIX => '.pl', TMPDIR => 1, UNLINK => 0 );
@@ -408,7 +449,7 @@ CHILD
         return $? >> 8;
     };
     unlink $child_file;
-    my %got = map { /^([A-Z_]+)=(.*)$/ ? ( $1 => $2 ) : () } split /\n/, $stdout;
+    my %got = map { /^([A-Z0-9_]+)=(.*)$/ ? ( $1 => $2 ) : () } split /\n/, $stdout;
 
     is( $exit, 0, 'premise: the app.psgi child process runs clean' )
       or diag "child stderr: $stderr";
@@ -428,6 +469,8 @@ CHILD
         'D5: the app app.psgi builds holds a config service that can sync collectors' );
     is( $got{SERVER_PATHS}, 'Developer::Dashboard::PathRegistry',
         'D5: the server app.psgi builds carries the path registry, so skill lib/Dashboard.pm routes can load' );
+    is( $got{SERVER_PATHS_WS866}, 1,
+        'D5: the registry the server app.psgi builds resolves the configured workspace root - the server is not handed a second, wrong registry' );
     is( $got{SERVER_WORKERS}, 3,
         'D5: the server app.psgi builds takes the configured web worker count' );
     is( $got{SERVER_SSL}, 1,
