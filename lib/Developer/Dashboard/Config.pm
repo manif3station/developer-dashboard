@@ -88,6 +88,14 @@ sub load_global {
         }
         $merged = $self->_merge_hashes( $merged, $config );
     }
+    # Issue 864, D4a: provenance, not the key, is the boundary.
+    # A top-level _<name> key written by hand into a config file
+    # is not a skill namespace: it is dropped here, before the
+    # genuine skill fragments below are merged in, so it can
+    # neither project menu collectors nor shadow a real skill's
+    # fragment. Only _skill_config_fragments may introduce
+    # _<name> keys into the merged view.
+    delete @{$merged}{ grep { /\A_/ } keys %{$merged} };
     my @skill_config_entries;
     my @fragments = $self->_skill_config_fragments(
         $args{skill_config_entries},
@@ -194,6 +202,16 @@ sub merged {
       if exists $args{skill_config_entries_out} && ref( $args{skill_config_entries_out} ) ne 'ARRAY';
     my $global = $self->load_global(%args);
     my $repo   = $self->load_repo;
+
+    # Issue 864, D4a: the repo layer is a hand-written config
+    # file too, so its _<name> keys are dropped before the merge
+    # for the same provenance reason as in load_global - a
+    # repo-local _real must not shadow the genuine skill
+    # fragment the global load already merged in.
+    if ( ref($repo) eq 'HASH' ) {
+        $repo = { %{$repo} };
+        delete @{$repo}{ grep { /\A_/ } keys %{$repo} };
+    }
 
     return $global if ref($repo) eq 'HASH' && !%{$repo};
     return $self->_merge_hashes( $global, $repo );

@@ -187,10 +187,16 @@ sub prepare_page {
         $runtime_context = { %{$runtime_context}, params => \%params };
     }
 
-    # Issue 863: a safe-method render (a HEAD on a saved page)
-    # prepares the page with no CODE executed at all: no
-    # outputs, no errors, and no side effect from any block.
-    my $runtime = $args{skip_code_blocks}
+    # Issue 864, D1: with transient URLs off, CODE on a provider
+    # or skill page does not execute at all - no output and no
+    # side effects. Saved pages are the owner's own and always
+    # execute; with the flag on, provider and skill CODE
+    # executes again. The flag is the switch. Issue 863: a
+    # safe-method render (a HEAD on a saved page) likewise
+    # prepares the page with no CODE executed at all.
+    my $runtime =
+      ( $args{skip_code_blocks}
+        || ( ( $source eq 'provider' || $source eq 'skill' ) && !$self->_transient_urls_allowed ) )
       ? { outputs => [], errors => [] }
       : $self->run_code_blocks(
         page            => $page,
@@ -202,9 +208,22 @@ sub prepare_page {
     $page->{meta}{runtime_errors}  = $runtime->{errors};
     $self->_render_templates(
         page            => $page,
+        source          => $source,
         runtime_context => $runtime_context,
     );
     return $page;
+}
+
+# _transient_urls_allowed()
+# Whether DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS stands on in
+# this process, in the same spelling the Zipper context flag
+# already accepts.
+# Input: none.
+# Output: boolean.
+sub _transient_urls_allowed {
+    my ($self) = @_;
+    return defined $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS}
+      && $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} =~ /\A(?:1|true|yes|on)\z/i ? 1 : 0;
 }
 
 # run_code_blocks(%args)
@@ -304,6 +323,152 @@ sub _runtime_value_text {
 # Processes bookmark HTML sections through Template Toolkit.
 # Input: page document and runtime context hash.
 # Output: none; mutates page layout in place.
+
+# Issue 864, D2 and PR 879 item (h), Gitar round 2 item
+# (b): on an EVAL_PERL-off render, PERL and RAWPERL blocks
+# are stripped from the body before the service sees it -
+# a block the strip missed reaches the service and blanks
+# the whole render. The strip is a scanner, not two
+# regexes, because the bodies that blanked were structural:
+# a PERL block whose code carries an END directive (the
+# block closes early and the spilled code residue plus the
+# real END would render as text or break the parse), a
+# named TAGS preset declaring the delimiters in one word,
+# and a repeated TAGS written in the delimiters the first
+# TAGS made active.
+
+my %_TT_TAG_PRESETS = (
+    default   => [ '[%',  '%]' ],
+    template  => [ '[%',  '%]' ],
+    template1 => [ '[%',  '%]' ],
+    template2 => [ '<!',  '!>' ],
+    metatext  => [ '%%',  '%%' ],
+    star      => [ '[*',  '*]' ],
+    html      => [ '<!--', '-->' ],
+    xml       => [ '<?',  '?>' ],
+    asp       => [ '<%',  '%>' ],
+    php       => [ '<?php', '?>' ],
+);
+
+sub _tt_directive_segments {
+    my ( $template, $start, $end ) = @_;
+    my ( $qs, $qe ) = ( quotemeta($start), quotemeta($end) );
+    my @segments;
+    my $pos = 0;
+    while ( $template =~ /$qs\s*[-+~=]?\s*(.*?)\s*[-+~=]?\s*$qe/gs ) {
+        my ( $whole, $inner ) = ( $&, $1 );
+        my $begin = $-[0];
+        push @segments, [ 'text', substr( $template, $pos, $begin - $pos ) ]
+          if $begin > $pos;
+        # The directive word is the whole first token
+        # (HeyDeer round 2): a variable that merely shares
+        # a directive prefix, perl_version beside PERL, is
+        # not the directive.
+        my ($word) = $inner =~ /\A\s*([A-Za-z_][A-Za-z0-9_]*)/;
+        push @segments, [ 'dir', $whole, uc( $word || '' ), $inner ];
+        $pos = $begin + length($whole);
+    }
+    push @segments, [ 'text', substr( $template, $pos ) ]
+      if $pos < length($template);
+    return @segments;
+}
+
+sub _tt_tags_declared_pair {
+    my ($inner) = @_;
+    return if !defined $inner;
+    my $args = $inner;
+    $args =~ s/\A\s*TAGS\s+//i;
+    if ( $args =~ /\A(\S+)\s+(\S+)\s*\z/ ) {
+        return ( $1, $2 );
+    }
+    if ( $args =~ /\A(\S+)\s*\z/ && $_TT_TAG_PRESETS{ lc $1 } ) {
+        return @{ $_TT_TAG_PRESETS{ lc $1 } };
+    }
+    return;
+}
+
+# _strip_perl_blocks_no_eval($template)
+#
+# The walk is delimiter-state-aware (PR 879, CodeRabbit
+# round item (c), folding into the Gitar round 2 item (b)
+# strip): Template Toolkit lexes a body positionally, so a
+# block written under delimiters that are not yet active
+# at its position is literal text and is preserved whole;
+# only blocks under the delimiters active at their
+# position are stripped. A TAGS directive switches the
+# active pair for the rest of the body, in its two
+# argument form and its named preset form alike. After a
+# block is stripped, a text run followed by an END that
+# no open block directive is waiting for is the block's
+# own spilled residue and its real close, so both go with
+# it; an END a standing block directive (FOREACH, IF and
+# their kin) is waiting for is never touched.
+sub _strip_perl_blocks_no_eval {
+    my ($template) = @_;
+    return $template if !defined $template;
+
+    # The opener set is the whole END-closed directive
+    # family (Gitar on the machinery PR, via Ryan): a
+    # family member missing from the set lets the spill
+    # rule eat that block's own text and its END - TRY
+    # and VIEW were the staged members.
+    my %block_openers = map { $_ => 1 }
+      qw(IF UNLESS FOREACH FOR WHILE BLOCK FILTER WRAPPER MACRO SWITCH TRY VIEW);
+    my @pair  = ( '[%', '%]' );
+    my @stack;
+    my $out  = '';
+    my $rest = $template;
+    while ( length $rest ) {
+        my @segments = _tt_directive_segments( $rest, @pair );
+        my $switched = 0;
+        my $consumed = scalar @segments;
+        for ( my $idx = 0; $idx < @segments; $idx++ ) {
+            my $segment = $segments[$idx];
+            if ( $segment->[0] eq 'dir' && $segment->[2] eq 'TAGS' ) {
+                $out .= $segment->[1];
+                my @declared = _tt_tags_declared_pair( $segment->[3] );
+                @pair = @declared if @declared;
+                $consumed = $idx + 1;
+                $switched = 1;
+                last;
+            }
+            if ( $segment->[0] eq 'dir'
+                && ( $segment->[2] eq 'PERL' || $segment->[2] eq 'RAWPERL' ) )
+            {
+                my $j = $idx + 1;
+                $j++
+                  while $j < @segments
+                  && !( $segments[$j][0] eq 'dir' && $segments[$j][2] eq 'END' );
+                $j++;    # the END that closes the block
+                while ( !@stack
+                    && $j + 1 < @segments
+                    && $segments[$j][0] eq 'text'
+                    && $segments[ $j + 1 ][0] eq 'dir'
+                    && $segments[ $j + 1 ][2] eq 'END' )
+                {
+                    $j += 2;
+                }
+                $idx      = $j - 1;
+                $consumed = $j;
+                next;
+            }
+            if ( $segment->[0] eq 'dir' ) {
+                if ( $block_openers{ $segment->[2] } ) {
+                    push @stack, $segment->[2];
+                }
+                elsif ( $segment->[2] eq 'END' && @stack ) {
+                    pop @stack;
+                }
+            }
+            $out .= $segment->[1];
+            $consumed = $idx + 1;
+        }
+        last if !$switched;
+        $rest = join( '', map { $_->[1] } @segments[ $consumed .. $#segments ] );
+    }
+    return $out;
+}
+
 sub _render_templates {
     my ( $self, %args ) = @_;
     my $page = $args{page} || die 'Missing page';
@@ -329,17 +494,48 @@ sub _render_templates {
         runtime_context => \%template_runtime,
     );
 
+    # Issue 864, D2: a provider page body is rendered with
+    # EVAL_PERL off, and its PERL/RAWPERL blocks are removed
+    # before rendering, so they never execute while ordinary
+    # template rendering still works. Every other source keeps
+    # EVAL_PERL exactly as before.
+    # Gitar loop-back on PR 879, upheld by Ryan: the disable
+    # extends to skill source under flag-off as well - with
+    # transient URLs off, a skill page PERL or RAWPERL block
+    # must not execute either. With the flag on, skill keeps
+    # EVAL_PERL, matching the D1 switch for CODE.
+    my $page_source = $args{source} || '';
+    my $eval_perl = $page_source eq 'provider' ? 0
+      : $page_source eq 'skill' && !$self->_transient_urls_allowed ? 0
+      : 1;
+
+    # Issue 864, PR 879 item (g): the template stash callbacks
+    # (eval, func, method) are a second execution channel
+    # beside PERL blocks. Gitar round 2 item (e): the gate is
+    # the render's own EVAL_PERL boundary - callbacks live
+    # exactly when EVAL_PERL is on for this render (saved
+    # always, skill only with transient URLs on, provider
+    # never, in either transient mode), because a provider
+    # page's body Perl never executes in any mode and the
+    # eval callback is body Perl through the template. Inert
+    # callbacks return '', so a calling template renders
+    # empty instead of executing or failing.
+    my $callbacks_live = $eval_perl ? 1 : 0;
+
     my $system = $self->_system_context(%args);
     my @tt_roots = $self->_template_include_roots($page);
-    my $tt = $self->_template_processor_for_roots(\@tt_roots);
+    my $tt = $self->_template_processor_for_roots( \@tt_roots, $eval_perl );
     return if !$tt;
 
     for my $field (qw(body)) {
         $template = $layout->{$field};
+        if ( !$eval_perl && !ref($template) ) {
+            $template = _strip_perl_blocks_no_eval($template);
+        }
         my $rendered = '';
         my $page_data = $page->as_hash;
         my $template_document = !ref($template)
-          ? $self->_template_document_for_source( $tt, \@tt_roots, $template )
+          ? $self->_template_document_for_source( $tt, \@tt_roots, $template, $eval_perl )
           : undef;
         my $template_input = $template_document || \$template;
         my $ok = $tt->process(
@@ -365,17 +561,17 @@ sub _render_templates {
                 # a sub written to take its real arguments starting at
                 # position 0; use method() for one written as an instance/
                 # class method expecting the invocant first.
-                func => sub {
+                func => $callbacks_live ? sub {
                     my ( $class, $method, @rest ) = @_;
                     return '' if !$class || !$method || !$class->can($method);
                     return UNIVERSAL::can( $class, $method )->(@rest);
-                },
-                method => sub {
+                } : sub { return ''; },
+                method => $callbacks_live ? sub {
                     my ( $class, $method, @rest ) = @_;
                     return '' if !$class || !$method || !$class->can($method);
                     return $class->$method(@rest);
-                },
-                eval => sub {
+                } : sub { return ''; },
+                eval => $callbacks_live ? sub {
                     my ($code) = @_;
                     my $result = $self->_run_single_block(
                         code            => $code,
@@ -386,7 +582,7 @@ sub _render_templates {
                     );
                     die $result->{stderr} if $result->{stderr} ne '';
                     return $result->{stdout};
-                },
+                } : sub { return ''; },
                 %$state,
             },
             \$rendered,
@@ -411,8 +607,9 @@ sub _render_templates {
 # Input: configured Template service, ordered include roots, and scalar source.
 # Output: fresh Template::Document, or undef to use normal Template processing.
 sub _template_document_for_source {
-    my ( $self, $tt, $roots, $source ) = @_;
+    my ( $self, $tt, $roots, $source, $eval_perl ) = @_;
     return if ref($source);
+    $eval_perl = 1 if !defined $eval_perl;
     my $scope = $self->{_template_processor_scope};
     return if ref($scope) ne 'HASH';
     my $source_bytes = bytes::length($source);
@@ -421,6 +618,10 @@ sub _template_document_for_source {
     my $root_key = join "\0", map {
         defined $_ && !ref($_) ? length($_) . ':' . $_ : '0:';
     } @roots;
+    # Issue 864, D2: a tree compiled with EVAL_PERL on must never
+    # be reused for a render that runs with it off, or the other
+    # way round, so the flag is part of the cache key.
+    $root_key .= "\0eval_perl=" . ( $eval_perl ? 1 : 0 );
     my $cache_entry_bytes = $source_bytes + bytes::length($root_key);
     my $cache = $self->{_template_parsed_tree_cache} ||= {
         sources => {},
@@ -442,7 +643,7 @@ sub _template_document_for_source {
         # transiently compiled before admission, but retained cache memory stays
         # bounded by source size and entry count.
         return if $source_bytes > 262_144 || $cache_entry_bytes > 262_144;
-        my $parser = Template::Config->parser( { EVAL_PERL => 1, INCLUDE_PATH => \@roots } );
+        my $parser = Template::Config->parser( { EVAL_PERL => $eval_perl ? 1 : 0, INCLUDE_PATH => \@roots } );
         return if !$parser;
 
         my $tree = $parser->parse(
@@ -522,7 +723,8 @@ sub _template_document_for_source {
 # Input: array reference of allowed include directory paths.
 # Output: Template Toolkit service object, or undef when initialization fails.
 sub _template_processor_for_roots {
-    my ( $self, $roots ) = @_;
+    my ( $self, $roots, $eval_perl ) = @_;
+    $eval_perl = 1 if !defined $eval_perl;
     my @roots = ref($roots) eq 'ARRAY'
       ? grep { defined $_ && !ref($_) && length $_ } @$roots
       : ();
@@ -530,13 +732,17 @@ sub _template_processor_for_roots {
     my $cache_key = join "\0", map {
         length($_) . ':' . $_ . ':' . ( -d $_ ? 1 : 0 );
     } @roots;
+    # Issue 864, D2: services are cached per EVAL_PERL setting as
+    # well as per roots, so a provider render (off) never reuses
+    # a saved render's service (on), or the reverse.
+    $cache_key .= "\0eval_perl=" . ( $eval_perl ? 1 : 0 );
     my $scope = $self->{_template_processor_scope};
     my $cache = ref($scope) eq 'HASH' ? ( $scope->{processors} ||= {} ) : {};
     return $cache->{$cache_key} if $cache->{$cache_key};
 
     my $tt = Template->new(
         {
-            EVAL_PERL    => 1,
+            EVAL_PERL    => $eval_perl ? 1 : 0,
             INCLUDE_PATH => \@roots,
         }
     );
@@ -546,10 +752,10 @@ sub _template_processor_for_roots {
     if (!$tt) {
         @roots = grep { -d } @roots;
         $tt = Template->new(
-            { EVAL_PERL => 1, INCLUDE_PATH => \@roots }
+            { EVAL_PERL => $eval_perl ? 1 : 0, INCLUDE_PATH => \@roots }
         ) if @roots;
         $tt ||= Template->new(
-            { EVAL_PERL => 1, INCLUDE_PATH => ['.'] }
+            { EVAL_PERL => $eval_perl ? 1 : 0, INCLUDE_PATH => ['.'] }
         );
         return if !$tt;
     }

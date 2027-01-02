@@ -2868,6 +2868,33 @@ sub page_edit_post_response {
             );
         }
         $page->{meta}{raw_instruction} = $instruction;
+        # Issue 864, D3: the route id is the save destination. A
+        # posted instruction whose BOOKMARK names a different id
+        # never creates or writes that other page; the content
+        # lands under the route id, as the skill branch below
+        # already forces. A route with no id keeps the posted id,
+        # as before.
+        if ( defined $args{id} && $args{id} ne '' ) {
+            # The route id arrives as PATH_INFO bytes; the
+            # document's own id is the decoded character form
+            # the store files pages under. Force the decoded
+            # route id, so a non-ASCII page created from its
+            # own served editor lands at its own address
+            # (t/1251 regression in the 864 proof report),
+            # while a genuinely different posted id still
+            # never becomes the destination. PR 879
+            # CodeRabbit round item (d) proposed the file's
+            # _utf8_text convention here; it does not fit
+            # this seat - the served road delivers the id
+            # as a flagged string of UTF-8 byte characters,
+            # which _utf8_text returns unchanged, and the
+            # save then misses the decoded id (t/1305 tests
+            # 24 and 26, probed 2 Jan 2027). The decode
+            # below is the form that handles every road.
+            my $route_id = $args{id};
+            my $decoded  = eval { decode( 'UTF-8', $route_id, FB_CROAK | LEAVE_SRC ) };
+            $page->{id} = defined $decoded ? $decoded : $route_id;
+        }
         $page->{id} = $args{id} if !defined $page->{id} || $page->{id} eq '';
         my $source_kind = 'saved';
         if ( $existing_page && ( $existing_page->{meta}{source_kind} || '' ) eq 'skill' ) {
@@ -5471,7 +5498,7 @@ function ddClosingAckStands(response, text, instruction) {
       || typeof ack.id !== 'string' || ack.id === ''
       || typeof ack.play_url !== 'string' || ack.play_url === ''
       || !ddAckDestinationStands(ack)) return false;
-  const expected = ddExpectedBookmark(instruction) || ddRouteBookmark();
+  const expected = ddRouteBookmark() || ddExpectedBookmark(instruction);
   const plain = /^[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*(?:\/[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)*$/;
   return !(expected && plain.test(expected) && ack.id !== expected);
 }
@@ -7371,7 +7398,12 @@ sub _legacy_app_response {
         );
         $parsed = $self->{runtime}->prepare_page(
             page            => $parsed,
-            source          => 'saved',
+            # Issue 864, PR 879 item (f): the page's own
+            # recorded source kind governs, never a hard-coded
+            # 'saved' - a provider page loaded by this route
+            # was prepared as saved, so its CODE ran ungated
+            # and its PERL blocks executed with the flag off.
+            source          => ( $parsed->{meta} || {} )->{source_kind} || 'saved',
             # Issue 863: HEAD is a safe method, so a HEAD on a
             # saved page renders it without executing its CODE;
             # the side effects belong to the GET road alone.
@@ -7404,7 +7436,12 @@ sub _legacy_app_response {
         return [ 400, 'text/plain; charset=utf-8', "Unsupported bookmark URL scheme\n" ]
           if $scheme ne 'http' && $scheme ne 'https';
 
-        my $port = defined $ENV{_PORT} ? $ENV{_PORT} : '';
+        # Issue 864, D5: the local-token exception keys off the
+        # dashboard's own configured web port, never $ENV{_PORT},
+        # which nothing in the tree produces - an exported _PORT
+        # must not silently enable the internal forward.
+        my $port = $self->_web_settings->{port};
+        $port = defined $port ? "$port" : '';
         my $is_local_token = $scheme eq 'http'
           && ( $authority_uri->host || '' ) eq '127.0.0.1'
           && $port ne ''
