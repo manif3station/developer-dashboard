@@ -50,11 +50,13 @@ sub write_file {
 }
 
 # Populate $bin so that exactly the named commands resolve through PATH.
+# Issue 575: the stubs are executable, because a command that resolves
+# through PATH must be runnable - a 0644 stub is the shadow 575 rejects.
 sub only_commands {
     my %want = map { $_ => 1 } @_;
     for my $c (qw(python python3 node bash sh pwsh powershell)) {
         my $p = File::Spec->catfile( $bin, $c );
-        if ( $want{$c} ) { write_file( $p, "#stub\n" ) }
+        if ( $want{$c} ) { write_file( $p, "#stub\n" ); chmod 0755, $p }
         else             { unlink $p }
     }
     return;
