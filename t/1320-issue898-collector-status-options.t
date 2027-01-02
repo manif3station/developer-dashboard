@@ -99,8 +99,8 @@ sub run_status {
 {
     my ( $stdout, $stderr, $exit ) = run_status('--bogus898');
     ok( $exit != 0 && $stderr =~ /Unknown option: bogus898/
-          && $stderr =~ /Usage: d2 collector status <name>/ && $stdout !~ /\{\}/,
-        '898 defect: an option-shaped name argument is refused - the warning names it, the status usage follows, the exit is non-zero and no empty result is printed' )
+          && $stderr =~ /Usage: d2 collector status <name>/ && $stdout eq '',
+        '898 defect: an option-shaped name argument is refused - the warning names it, the status usage follows, the exit is non-zero and stdout carries no result of any shape' )
       or diag "exit=$exit stdout=[$stdout] stderr=[$stderr]";
 }
 
@@ -108,18 +108,16 @@ sub run_status {
 {
     my ( $stdout, $stderr, $exit ) = run_status( 'pin898.collector', '--bogus898' );
     ok( $exit != 0 && $stderr =~ /Unknown option: bogus898/
-          && $stderr =~ /Usage: d2 collector status <name>/ && $stdout !~ /pin898\.collector/
-          && $stdout !~ /\{\}/,
-        '898 defect: a trailing unrecognised option is refused the same way, and neither the status JSON nor an empty result is printed' )
+          && $stderr =~ /Usage: d2 collector status <name>/ && $stdout eq '',
+        '898 defect: a trailing unrecognised option is refused the same way, and stdout carries no result of any shape' )
       or diag "exit=$exit stdout=[$stdout] stderr=[$stderr]";
 }
 
 # Defect shape 2b: any trailing argument, option-shaped or not.
 {
     my ( $stdout, $stderr, $exit ) = run_status( 'pin898.collector', 'extra898' );
-    ok( $exit != 0 && $stderr =~ /Usage: d2 collector status <name>/ && $stdout !~ /pin898\.collector/
-          && $stdout !~ /\{\}/,
-        '898 defect: a trailing positional argument dies with the status usage, non-zero, and neither the status JSON nor an empty result is printed' )
+    ok( $exit != 0 && $stderr =~ /Usage: d2 collector status <name>/ && $stdout eq '',
+        '898 defect: a trailing positional argument dies with the status usage, non-zero, and stdout carries no result of any shape' )
       or diag "exit=$exit stdout=[$stdout] stderr=[$stderr]";
 }
 
