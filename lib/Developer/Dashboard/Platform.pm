@@ -278,6 +278,12 @@ sub system_menu_helper_standing {
     # A pid of 0 is not a helper: kill with pid 0 probes the
     # caller's own process group, which always reads as alive.
     return 0 if $pid == 0;
+    # A pid past INT_MAX is not a pid this platform can hold:
+    # numifying an oversized token truncates it onto an unrelated
+    # pid (or -1), whose probe reads as alive for a helper that
+    # does not stand. The bound stands before the probe, as in
+    # GoRoutineProcess.xs (pid == 0 || pid > (UV)INT_MAX).
+    return 0 if $pid > 2147483647;
     return kill( 0, $pid + 0 ) ? 1 : 0;
 }
 

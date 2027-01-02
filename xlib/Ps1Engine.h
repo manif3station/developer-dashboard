@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <ctype.h>
 #include <math.h>
@@ -3578,8 +3579,9 @@ typedef struct {
  * stands exactly when that named process is still running. No
  * record, an unreadable or unparseable record, a pid of 0 (kill
  * with pid 0 probes the caller's own process group, never the
- * named process), or a record whose process has ended all read
- * as no helper standing. */
+ * named process), a pid past INT_MAX (an oversized token would
+ * truncate onto an unrelated pid before the probe), or a record
+ * whose process has ended all read as no helper standing. */
 static int system_menu_helper_standing(void) {
 #ifndef _WIN32
     char *path = NULL;
@@ -3632,11 +3634,20 @@ static int system_menu_helper_standing(void) {
             if (pid_tok && pid_len > 0) {
                 long pid = 0;
                 int digits = 1;
+                int oversized = 0;
                 for (size_t k = 0; k < pid_len; k++) {
                     if (!isdigit((unsigned char)pid_tok[k])) { digits = 0; break; }
+                    /* The bound stands before the probe, as in
+                     * GoRoutineProcess.xs (pid == 0 || pid >
+                     * (UV)INT_MAX): accumulation stops the moment
+                     * the value would pass INT_MAX, and an
+                     * oversized token reads as not standing -
+                     * its truncated value would name an unrelated
+                     * pid (or -1), never the recorded process. */
+                    if (pid > (INT_MAX - (pid_tok[k] - '0')) / 10) { oversized = 1; break; }
                     pid = pid * 10 + (pid_tok[k] - '0');
                 }
-                if (digits && pid > 0)
+                if (digits && !oversized && pid > 0)
                     standing = (kill((pid_t)pid, 0) == 0 || errno == EPERM) ? 1 : 0;
             }
             free(raw);
