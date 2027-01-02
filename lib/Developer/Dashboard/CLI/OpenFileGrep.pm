@@ -14,7 +14,9 @@ our @EXPORT_OK = qw(grep_matching_files native_grep_usage);
 
 # grep_matching_files(%args)
 # Runs grep with the caller's argument vector and extracts unique matching
-# paths from its line-numbered output.
+# paths from its line-numbered output. A match line labelled
+# "(standard input)" is identified as standard input itself (issue 867
+# D1) and that label is returned in place of a path.
 # Input: hash containing an array reference of grep arguments (excluding argv[0]).
 # Output: ordered list of matching file path strings; no-match returns an empty list.
 sub grep_matching_files {
@@ -60,7 +62,12 @@ sub grep_matching_files {
         my $file;
         while ( $line =~ /:(\d+):/g ) {
             my $candidate = substr( $line, 0, $-[0] );
-            if ( -f $candidate ) {
+            # Issue 867 D1: grep labels standard-input matches
+            # "(standard input)", which is not a file on disk; the
+            # label itself is the identifier, returned as-is so the
+            # print road prints it and the open road hands it to the
+            # editor as the stdin token.
+            if ( $candidate eq '(standard input)' || -f $candidate ) {
                 $file = $candidate;
                 last;
             }
