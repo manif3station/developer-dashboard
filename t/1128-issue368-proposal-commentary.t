@@ -153,7 +153,7 @@ sub _json_carries_claim {
     my ($node) = @_;
     if ( ref $node eq "HASH" ) {
         for my $key ( keys %{$node} ) {
-            return 1 if _normalised($key) =~ /browser(?:'s|[ -])title/i;
+            return 1 if _normalised($key) =~ /browser(?:'s)?[ -]title/i;
             return 1 if _json_carries_claim( $node->{$key} );
         }
     }
@@ -163,7 +163,7 @@ sub _json_carries_claim {
         }
     }
     elsif ( defined $node && !ref $node ) {
-        return 1 if _normalised($node) =~ /browser(?:'s|[ -])title/i;
+        return 1 if _normalised($node) =~ /browser(?:'s)?[ -]title/i;
     }
     return 0;
 }
@@ -171,7 +171,7 @@ sub _json_carries_claim {
 sub _md_carries_claim {
     my ($text) = @_;
     for my $line ( split /\n/, $text ) {
-        return 1 if _normalised($line) =~ /browser(?:'s|[ -])title/i;
+        return 1 if _normalised($line) =~ /browser(?:'s)?[ -]title/i;
     }
     return 0;
 }
