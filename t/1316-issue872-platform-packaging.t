@@ -59,6 +59,18 @@
 # are the boundary controls standing green today (12 hours
 # before expiry warns, 25 hours after fails).
 #
+# Correction round four (Sana's delta3 re-attack, FAULTS 2;
+# Ryan's ruling): both faults were red-while-true. The
+# PREREQ_PM cells judge the generated MYMETA runtime
+# requires (generated in a scratch copy, plus a darwin-OS
+# generation for the platform module), because the block
+# eval ran in the test's scope and one variable-valued entry
+# poisoned literal declarations beside it. The installer
+# whole-literal rule now also accepts a double-quoted
+# literal with no $ and no backtick, and a parenthesised
+# single literal - the spellings PowerShell reads as the
+# same string; expressions beyond those stay red.
+#
 # Correction round three (Sana's delta2 re-attack, FAULTS 4;
 # Ryan's ruling): the Perl-side judges stop repairing text
 # and judge the parsed surface - the PREREQ_PM block is
@@ -146,18 +158,75 @@ like( $server_pm, qr/^use IO::Socket::SSL \(\);/m,
     'A1 premise: Web::Server compiles IO::Socket::SSL unconditionally' );
 
 my $makefile = slurp( File::Spec->catfile( $repo, 'Makefile.PL' ) );
-my ($prereq_block) = $makefile =~ /PREREQ_PM\s*=>\s*\{(.*?)\n    \}/s;
-$prereq_block //= '';
-# Round three (Ryan's ruling on Sana's delta2 attack): the
-# Perl-side judges judge the PARSED surface, not text - the
-# same surfaces her ground truth reads. The PREREQ_PM block
-# is evaluated as the hash literal MakeMaker reads, so
-# comments of every shape vanish in the parsing exactly as
-# they do for the installer, and an unparseable block reds
-# here exactly as Makefile.PL would die on it.
-my $prereq = eval "{ $prereq_block }";
-$prereq = {} unless ref $prereq eq 'HASH';
-ok( exists $prereq->{'IO::Socket::SSL'},
+# Round four (Ryan's ruling on Sana's delta3 attack): the
+# PREREQ_PM cells judge the GENERATED MYMETA runtime
+# requires - the surface installers read, and the attack's
+# ground truth in every round. Round three's block eval ran
+# in the test's scope, so one variable-valued entry (an
+# ordinary Makefile.PL idiom) poisoned the whole block and
+# red literal declarations standing beside it; generating
+# MYMETA runs Makefile.PL in its own scope, so the scope
+# divergence closes by construction. The tree is copied to a
+# scratch directory and Makefile.PL runs there, never in the
+# checkout under test. A5 also reads a second generation
+# with $^O set to darwin, the platform the module is for, so
+# a platform-conditional declaration is judged where its own
+# platform's installer reads it.
+sub _mymeta_runtime_requires {
+    my ($darwin) = @_;
+    require File::Find;
+    require File::Copy;
+    require JSON::PP;
+    my $tmp = tempdir( CLEANUP => 1 );
+    my $copied = eval {
+        File::Find::find( {
+            no_chdir => 1,
+            wanted   => sub {
+                my $path = $File::Find::name;
+                my $rel  = File::Spec->abs2rel( $path, $repo );
+                return if $rel eq '.';
+                my @parts = File::Spec->splitdir($rel);
+                if ( -d $path ) {
+                    return $File::Find::prune = 1
+                      if $parts[0] eq '.git' || $parts[0] eq 'blib';
+                    make_path( File::Spec->catfile( $tmp, $rel ) );
+                    return;
+                }
+                return if $rel =~ /\A(?:Makefile|MYMETA\.(?:json|yml)|pm_to_blib)\z/;
+                File::Copy::copy( $path, File::Spec->catfile( $tmp, $rel ) )
+                  or die "copy $rel: $!";
+            },
+        }, $repo );
+        1;
+    };
+    return {} if !$copied;
+    my ( $rfh, $runner ) = tempfile( 't1316-mm-XXXXXXXX', SUFFIX => '.pl', TMPDIR => 1, UNLINK => 1 );
+    print {$rfh} <<'EOF';
+use strict;
+use warnings;
+my ( $dir, $darwin ) = @ARGV;
+$^O = 'darwin' if $darwin;
+chdir $dir or die $!;
+local @ARGV = ();
+do './Makefile.PL';
+die $@ if $@;
+EOF
+    close $rfh or return {};
+    my $rc = do {
+        local $ENV{PERL_MM_USE_DEFAULT} = 1;
+        system( $^X, $runner, $tmp, $darwin ? 1 : 0 );
+    };
+    return {} if $rc != 0;
+    my $json_path = File::Spec->catfile( $tmp, 'MYMETA.json' );
+    return {} if !-f $json_path;
+    my $meta = eval { JSON::PP->new->decode( slurp($json_path) ) };
+    return {} if ref $meta ne 'HASH';
+    my $req = $meta->{prereqs}{runtime}{requires};
+    return ref $req eq 'HASH' ? $req : {};
+}
+my $mymeta_host   = _mymeta_runtime_requires(0);
+my $mymeta_darwin = _mymeta_runtime_requires(1);
+ok( exists $mymeta_host->{'IO::Socket::SSL'},
     'A2: Makefile.PL PREREQ_PM declares IO::Socket::SSL' );
 
 my $cpanfile = slurp( File::Spec->catfile( $repo, 'cpanfile' ) );
@@ -178,7 +247,7 @@ $dist_prereqs //= '';
 like( $dist_prereqs, qr/^IO::Socket::SSL\s*=/m,
     'A4: dist.ini [Prereqs] declares IO::Socket::SSL' );
 
-ok( exists $prereq->{'Mac::FSEvents'},
+ok( exists $mymeta_host->{'Mac::FSEvents'} || exists $mymeta_darwin->{'Mac::FSEvents'},
     'A5: Makefile.PL PREREQ_PM declares Mac::FSEvents' );
 # A6 judges the declaration as a macOS install reads it: the
 # tree's own shape declares the module under a $^O eq 'darwin'
@@ -242,10 +311,19 @@ $ps1_nc = join "\n", map {
     }
     substr( $line, 0, $cut );
 } split /\n/, $ps1_nc;
-my @builds = $ps1_nc =~ /^\s*\$JenkinsStrawberryBuild\s*=\s*'([^']*)'\s*;?\s*$/mg;
-my @msis   = $ps1_nc =~ /^\s*\$JenkinsStrawberryMsiName\s*=\s*'([^']*)'\s*;?\s*$/mg;
-my $pin_build = @builds ? $builds[-1] : undef;
-my $pin_msi   = @msis   ? $msis[-1]   : undef;
+# Round four, fault 2: the whole-literal rule also accepts
+# the spellings PowerShell reads as exactly the same string -
+# a double-quoted literal carrying no $ and no backtick, and
+# a parenthesised single literal. Expressions beyond those
+# stay red, as ruled.
+my $whole_lit = qr/(?:'([^']*)'|"([^"$`]*)"|\(\s*'([^']*)'\s*\)|\(\s*"([^"$`]*)"\s*\))/;
+my ( $pin_build, $pin_msi );
+while ( $ps1_nc =~ /^\s*\$JenkinsStrawberryBuild\s*=\s*$whole_lit\s*;?\s*$/mg ) {
+    $pin_build = $1 // $2 // $3 // $4;
+}
+while ( $ps1_nc =~ /^\s*\$JenkinsStrawberryMsiName\s*=\s*$whole_lit\s*;?\s*$/mg ) {
+    $pin_msi = $1 // $2 // $3 // $4;
+}
 ok( defined $pin_build && defined $floor_mk
       && eval { version->parse($pin_build) >= version->parse($floor_mk) },
     'B2: the Jenkins-node Strawberry pin is not below the product floor' );
