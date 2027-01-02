@@ -35,7 +35,7 @@ jobs:
       - name: Check out proof branch head
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
 
       - name: Head guard - code is exactly 64ece828 outside this workflow
@@ -76,6 +76,7 @@ jobs:
         if: always()
         shell: bash
         run: |
+          [ -f /tmp/issue867-tap.txt ] || { echo "::error::no TAP log: the pack never ran"; exit 1; }
           total=$(grep -cE '^(ok|not ok) ' /tmp/issue867-tap.txt || true)
           skips=$(grep -cE '^ok .*# [Ss]kip' /tmp/issue867-tap.txt || true)
           fails=$(grep -cE '^not ok ' /tmp/issue867-tap.txt || true)
