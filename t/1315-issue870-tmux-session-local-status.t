@@ -443,6 +443,30 @@ sub _sweep_scoping {
     # command's stdin takes its last heredoc only: an
     # earlier heredoc queued on the same command is
     # discarded as data, however it judged alone (F9).
+    # Delta correction round nine, Nora FAULTS 9, in Ryan's
+    # adjudicated shapes: the launcher family (nice, timeout,
+    # nohup) is skipped with its flags and values in the
+    # segment walk, as sudo is (F1); sudo's long value-options
+    # consume the next word in both walks (F2); ssh's
+    # value-flag class carries ssh(1)'s argument letters
+    # whole, E and o included (F3); the -c judgement is the
+    # full consumer judgement applied recursively, the ssh
+    # remote-command rule included, and PowerShell's
+    # unambiguous prefixes of -Command join its spelling
+    # (F4, F5 - -EncodedCommand's string is not plain text
+    # and stays a named limit); env's --split-string=
+    # attached form is re-tokenised in both walks (F6); the
+    # delimiter parse consumes $'...' as quoting, the $ no
+    # part of the word (F7); the generator tail's semicolon
+    # is as optional as the statement's own (F8); and pending
+    # heredocs activate in the order their bodies stand in
+    # the file, across both queues, with script entries
+    # closed by any delimiter line a data activation carries
+    # (F9). X25, a command substitution between two heredoc
+    # operators on one command, was re-checked first: it
+    # agreed by cancellation before this round, and the
+    # last-heredoc demotion now reaches across the
+    # substitution, so it agrees by judgement.
     my $read_command_text = sub {
         my ($text) = @_;
         my $out        = '';
@@ -450,12 +474,12 @@ sub _sweep_scoping {
         my $word_start = 1;
         my $i          = 0;
         my $n          = length $text;
-        my @hd_pending;
+        my @hd_queue;
         my $hd_active;
         my $hd_dash = 0;
-        my @hd_script_pending;
         my @hd_script_active;
         my $hd_prev;
+        my $hd_cmdsub = 0;
         my $sol = 1;
         my $hd_tokens = sub {
             my ($s) = @_;
@@ -536,7 +560,10 @@ sub _sweep_scoping {
                         }
                         if ( $a =~ /\A--/ ) {
                             shift @w;
-                            if (   @w
+                            if ( $a =~ /\A--split-string=(.+)\z/s ) {
+                                unshift @w, $hd_tokens->($1);
+                            }
+                            elsif (   @w
                                 && $a !~ /=/
                                 && $a =~ /\A--(unset|chdir|split-string)\z/ )
                             {
@@ -571,6 +598,11 @@ sub _sweep_scoping {
                         my $a = shift @w;
                         last if $a eq '--';
                         if ( @w && $a =~ /\A-[A-Za-z]*[ughpCTD]\z/ ) {
+                            shift @w;
+                        }
+                        if (   @w
+                            && $a =~ /\A--(?:user|group|host|prompt|chdir|close-from|command-timeout)\z/ )
+                        {
                             shift @w;
                         }
                     }
@@ -610,28 +642,34 @@ sub _sweep_scoping {
             }
             return ('');
         };
+        my $hd_script_for;
         my $hd_dashc = sub {
             my ( $consumer, @after ) = @_;
+            my $is_ps = defined $consumer
+              && $consumer =~ /\A(?:pwsh|powershell)\z/;
             for my $idx ( 0 .. $#after ) {
                 my $t = $after[$idx];
                 next
                   unless $t =~ /\A-[A-Za-z]*c\z/
-                  || $t =~ /\A-command\z/i;
+                  || $t =~ /\A-command\z/i
+                  || ( $is_ps
+                    && $t =~ /\A-(?:com|comm|comma|comman|command)\z/i );
                 my $str = $after[ $idx + 1 ];
                 return 0 unless defined $str;
                 my ( $sc, @sa ) = $hd_walk->( $hd_tokens->($str) );
-                return ( length $sc && $hd_family->($sc) ) ? 1 : 0;
+                return 0 unless length $sc;
+                return $hd_script_for->( $sc, @sa ) ? 1 : 0;
             }
             return 1;
         };
-        my $hd_script_for = sub {
+        $hd_script_for = sub {
             my ( $consumer, @after ) = @_;
             return 0 unless defined $consumer && length $consumer;
             if ( $consumer eq 'ssh' ) {
                 my @r = @after;
                 while ( @r && $r[0] =~ /\A-/ ) {
                     my $a = shift @r;
-                    if ( @r && $a =~ /\A-[A-Za-z]*[bcDeFiJlLmOpQRSWw]\z/ ) {
+                    if ( @r && $a =~ /\A-[A-Za-z]*[bcDEeFiJlLmOopQRSWw]\z/ ) {
                         shift @r;
                     }
                 }
@@ -673,6 +711,15 @@ sub _sweep_scoping {
                     $hd_active = undef;
                 }
                 else {
+                    for my $si ( reverse 0 .. $#hd_script_active ) {
+                        my $se = $hd_script_active[$si];
+                        my $sc = $line;
+                        $sc =~ s/\A\t+// if $se->[1];
+                        if ( $sc eq $se->[0] ) {
+                            splice( @hd_script_active, $si );
+                            last;
+                        }
+                    }
                     $out .= "\n" if $eol >= 0;
                     $i = $eol < 0 ? $n : $eol + 1;
                     next;
@@ -729,6 +776,13 @@ sub _sweep_scoping {
                 my $delim = '';
                 while ( $j < $n ) {
                     my $dc = substr( $text, $j, 1 );
+                    if (   $dc eq '$'
+                        && $j + 1 < $n
+                        && substr( $text, $j + 1, 1 ) =~ /['"]/ )
+                    {
+                        $j++;
+                        next;
+                    }
                     if ( $dc eq q{'} || $dc eq q{"} ) {
                         my $q = $dc;
                         $j++;
@@ -761,7 +815,7 @@ sub _sweep_scoping {
                       = !@hd_script_active
                       && ( $head =~ /\A\s*(?:return|print)\b/
                           || $head =~ /\A\s*(?:my|our|state)\b[^=]*=/ )
-                      && $rest =~ /\A\s*\)?\s*;\s*\}?\s*(?:#.*)?\z/;
+                      && $rest =~ /\A\s*\)?\s*;?\s*\}?\s*(?:#.*)?\z/;
                     my ($seat) = $head =~ /([^;|&()]+)\z/;
                     $seat = "" unless defined $seat;
                     my @words = $hd_tokens->($seat);
@@ -769,33 +823,47 @@ sub _sweep_scoping {
                     push @after, $hd_tokens->($rest);
                     my $script = $generator
                       || $hd_script_for->( $consumer, @after );
-                    my $entry = [ $delim, $dash ];
+                    my $entry
+                      = [ $delim, $dash, scalar @hd_script_active, $script ];
                     if ( $hd_prev && $hd_prev->{script} ) {
                         my $old = $hd_prev->{entry};
-                        @hd_script_pending
-                          = grep { "$_" ne "$old" } @hd_script_pending;
-                        push @hd_pending, $old;
+                        for my $qe (@hd_queue) {
+                            $qe->[3] = 0 if "$qe" eq "$old";
+                        }
                     }
-                    if ($script) {
-                        push @hd_script_pending, $entry;
-                    }
-                    else {
-                        push @hd_pending, $entry;
-                    }
+                    push @hd_queue, $entry;
                     $hd_prev = { script => $script, entry => $entry };
                 }            }
             $out .= $ch;
-            if ( $ch eq "\n" && @hd_pending && !defined $hd_active ) {
-                my $next_hd = shift @hd_pending;
-                $hd_active = $next_hd->[0];
-                $hd_dash   = $next_hd->[1];
-            }
-            if ( $ch eq "\n" && @hd_script_pending ) {
-                push @hd_script_active, shift @hd_script_pending;
+            if ( $ch eq "\n" && @hd_queue && !defined $hd_active ) {
+                for my $qi ( 0 .. $#hd_queue ) {
+                    next
+                      unless $hd_queue[$qi][2] == scalar @hd_script_active;
+                    my $head = splice( @hd_queue, $qi, 1 );
+                    if ( $head->[3] ) {
+                        push @hd_script_active, [ $head->[0], $head->[1] ];
+                    }
+                    else {
+                        $hd_active = $head->[0];
+                        $hd_dash   = $head->[1];
+                    }
+                    last;
+                }
             }
             $hd_prev = undef if $ch eq "\n";
-            $hd_prev = undef
-              if $state eq 'normal' && $ch =~ /[;|&()]/;
+            if (   $state eq 'normal'
+                && $ch eq '('
+                && $i > 0
+                && substr( $text, $i - 1, 1 ) eq '$' )
+            {
+                $hd_cmdsub++;
+            }
+            elsif ( $state eq 'normal' && $ch eq ')' && $hd_cmdsub ) {
+                $hd_cmdsub--;
+            }
+            elsif ( $state eq 'normal' && $ch =~ /[;|&()]/ ) {
+                $hd_prev = undef;
+            }
             $word_start = ( $ch =~ /\s/ || $ch =~ /[;|&()]/ ) ? 1 : 0;
             $sol = 1 if $ch eq "\n";
             $i++;
@@ -1043,6 +1111,8 @@ sub _sweep_scoping {
         my $command;
         my $env_args  = 0;
         my $sudo_args = 0;
+        my $launch;
+        my $launch_dur = 0;
         my $kw_skip;
         while (@tokens) {
             my $token = shift @tokens;
@@ -1053,6 +1123,11 @@ sub _sweep_scoping {
             my $text = $token->{text};
             if ($env_args) {
                 if ( $text =~ /\A--/ ) {
+                    if ( $text =~ /\A--split-string=(.+)\z/s ) {
+                        unshift @tokens, $tokenise->($1);
+                        $env_args = 0;
+                        next;
+                    }
                     if (   @tokens
                         && $text !~ /=/
                         && $text =~ /\A--(unset|chdir|split-string)\z/ )
@@ -1105,12 +1180,41 @@ sub _sweep_scoping {
                 next if $text =~ /\A[A-Za-z_][A-Za-z0-9_]*=/;
                 if ( $text eq '--' ) { $sudo_args = 0; next; }
                 if ( $text =~ /\A-/ ) {
-                    if ( @tokens && $text =~ /\A-[A-Za-z]*[ughpCTD]\z/ ) {
+                    if (   @tokens
+                        && $text =~ /\A--(?:user|group|host|prompt|chdir|close-from|command-timeout)\z/ )
+                    {
+                        shift @tokens;
+                    }
+                    elsif ( @tokens && $text =~ /\A-[A-Za-z]*[ughpCTD]\z/ ) {
                         shift @tokens;
                     }
                     next;
                 }
                 $sudo_args = 0;
+            }
+            if ( defined $launch ) {
+                if ( $text =~ /\A-/ ) {
+                    if (@tokens) {
+                        if (   $launch eq 'nice'
+                            && ( $text =~ /\A-[A-Za-z]*n\z/
+                                || $text eq '--adjustment' ) )
+                        {
+                            shift @tokens;
+                        }
+                        elsif ( $launch eq 'timeout'
+                            && ( $text =~ /\A-[A-Za-z]*[ks]\z/
+                                || $text =~ /\A--(?:kill-after|signal)\z/ ) )
+                        {
+                            shift @tokens;
+                        }
+                    }
+                    next;
+                }
+                if ( $launch eq 'timeout' && !$launch_dur ) {
+                    $launch_dur = 1;
+                    next;
+                }
+                $launch = undef;
             }
             next if $text =~ /\A[A-Za-z_][A-Za-z0-9_]*=/;
             if ( $keyword{$text} ) {
@@ -1124,6 +1228,12 @@ sub _sweep_scoping {
             $candidate =~ s{\A.*/}{};
             if ( $candidate eq "env" ) { $env_args = 1; next; }
             if ( $candidate eq "sudo" ) { $sudo_args = 1; next; }
+            if ( $candidate eq "nice" || $candidate eq "timeout" ) {
+                $launch     = $candidate;
+                $launch_dur = 0;
+                next;
+            }
+            next if $candidate eq "nohup";
             next if $candidate eq "busybox";
             $command = $token;
             last;
