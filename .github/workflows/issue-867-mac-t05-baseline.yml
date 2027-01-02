@@ -1,0 +1,100 @@
+name: Issue 867 macOS t/05 baseline (master bb35d1cce)
+
+# Baseline Mac leg for Ryan's judgement on issue 867 (PR 917): the
+# composed head 27935dfa showed 13 issue-798 family reds in
+# t/05-cli-smoke on the macOS 15 fallback leg, unbaselined because
+# t/05 had never run on a Mac leg in this cycle. This vehicle runs
+# t/05 alone on the same vehicle pattern at master bb35d1cce, so
+# the same cells can be read at master: red at master names them
+# pre-existing, green at master names them the composed head's.
+# Peter's proven registration route (2 Jan 2027): this repo's
+# pull_request proof workflows register on revolution-based
+# vehicles, not master-based ones, so the trigger names revolution
+# and the vehicle PR bases there. The code and tests checked out
+# are exactly master bb35d1cce plus this workflow file, which
+# lives only on this scratch proof branch. The guard step fails
+# the job when the pack ran zero real tests, ended in a plan
+# skip_all, or skipped everything, so a skip-only green cannot
+# stand as proof.
+on:
+  pull_request:
+    branches:
+      - revolution
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-867-mac-t05-baseline-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-baseline-proof:
+    name: macOS 15 baseline (t/05 at master bb35d1cce)
+    if: github.event_name != 'pull_request' || github.head_ref == 'proof/issue867-mac-t05-baseline'
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Check out proof branch head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Head guard - code is exactly bb35d1cce outside this workflow
+        shell: bash
+        run: |
+          if ! git diff --exit-code bb35d1cce24316f9911b39c23f41d54190a66910 HEAD -- . ':(exclude).github/workflows/*' > /tmp/head-diff.txt; then
+            echo "::error::scratch head differs from bb35d1cce outside the workflow file:"
+            cat /tmp/head-diff.txt
+            exit 1
+          fi
+          echo "head guard: tree outside .github/workflows is exactly bb35d1cce"
+
+      - name: Set up threaded Perl 5.40
+        uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
+        with:
+          perl-version: '5.40'
+          multi-thread: true
+          enable-modules-cache: false
+
+      - name: Install declared dependencies
+        run: cpanm --installdeps --notest .
+
+      - name: Report native Perl platform
+        run: perl -V
+
+      - name: Build XS and native helper
+        run: |
+          perl Makefile.PL
+          make -j 10
+
+      - name: Run t/05 baseline pack
+        shell: bash
+        run: |
+          set -o pipefail
+          prove -j 5 -b -lv t/05-cli-smoke.t 2>&1 | tee /tmp/issue867-tap.txt
+
+      - name: Guard the pack counts
+        if: always()
+        shell: bash
+        run: |
+          [ -f /tmp/issue867-tap.txt ] || { echo "::error::no TAP log: the pack never ran"; exit 1; }
+          total=$(grep -cE '^(ok|not ok) ' /tmp/issue867-tap.txt || true)
+          skips=$(grep -cE '^ok .*# [Ss]kip' /tmp/issue867-tap.txt || true)
+          fails=$(grep -cE '^not ok ' /tmp/issue867-tap.txt || true)
+          plan_skip=$(grep -cE '^1\.\.0 # SKIP' /tmp/issue867-tap.txt || true)
+          echo "## Issue 867 t/05 baseline on macOS 15 at bb35d1cce: $total tests, $fails failed, $skips skipped, $plan_skip plan skip_all" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$plan_skip" -gt 0 ]; then
+            echo "::error::a pack file ended in a plan skip_all: zero real tests ran for it, so this green proves nothing."
+            exit 1
+          fi
+          if [ "$total" -eq 0 ]; then
+            echo "::error::the pack ran zero real tests: a skip-only green is not proof."
+            exit 1
+          fi
+          if [ "$skips" -eq "$total" ]; then
+            echo "::error::the pack skipped every one of its tests: a skip-only green is not proof."
+            exit 1
+          fi
