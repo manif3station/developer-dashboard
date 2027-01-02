@@ -129,6 +129,29 @@ sub run_outputs {
         'item1: no dash-id block output appears at all' );
 }
 
+{
+    my $battery = Developer::Dashboard::PageDocument->from_hash( {
+        id    => 'prov865e',
+        title => 'Provider 865 separator battery',
+        meta  => { codes => [
+            { id => 'CODE-1', body => 'print "BAD-DASH|";' },
+            { id => 'CODE_1', body => 'print "BAD-UNDER|";' },
+            { id => 'CODE 1', body => 'print "BAD-SPACE|";' },
+            { id => 'CODE.1', body => 'print "BAD-DOT|";' },
+            { id => 'CODE+1', body => 'print "BAD-PLUS|";' },
+            { id => 'CODE/1', body => 'print "BAD-SLASH|";' },
+            { id => 'CODE:1', body => 'print "BAD-COLON|";' },
+            { id => 'CODE~1', body => 'print "BAD-TILDE|";' },
+            { id => 'CODE1',  body => 'print "ONE|";' },
+        ] },
+    } );
+    my $bout = run_outputs($battery);
+    is( $bout, 'ONE|',
+        'item1 battery: the separator family of near-miss ids staged together runs nothing beside CODE1' );
+    unlike( $bout, qr/BAD-/,
+        'item1 battery: no separator-family block output appears at all' );
+}
+
 # ---------------------------------------------------------------- item 2
 sub page_with_codes {
     my ($codes) = @_;
@@ -285,6 +308,17 @@ sub stash_roundtrip {
         { 'x;y=z#w@v' => 14, plain => 1 },
         'item5: a key combining several unstaged characters round-trips beside a plain key, whole stash intact' );
 
+    {
+        my @punct = map { chr } ( 33 .. 47, 58 .. 64, 91 .. 96, 123 .. 126 );
+        my %battery_state = ( plain => 1 );
+        my $n = 100;
+        $battery_state{ 'a' . $_ . 'b' } = $n++ for @punct;
+        my $combo = join '', map { 'x' . $_ } @punct;
+        $battery_state{$combo} = 999;
+        is_deeply( stash_roundtrip( \%battery_state ), \%battery_state,
+            'item5 battery: every printable punctuation key, singly and in combination, round-trips beside a plain key, whole stash intact' );
+    }
+
     my $json_state = JSON::PP->new->decode('{"my-key": 7, "plain": 1}');
     is_deeply( stash_roundtrip($json_state), { 'my-key' => 7, plain => 1 },
         'item5: a JSON-authored stash survives its canonical save' );
@@ -393,7 +427,9 @@ and this missing POD) are corrected in this file, as are her
 delta re-attack remainders (the no-digit CODE id, and the colon,
 comma and empty STASH keys), as are her second delta re-attack
 remainders (the dash-tolerant CODE-1 id, and the semicolon, equals,
-tab-bearing and combined-character STASH keys).
+tab-bearing and combined-character STASH keys), as are her
+third re-attack remainders, closed battery-shaped: a separator-family
+id battery for item 1 and a printable-punctuation key battery for item 5.
 
 =head1 EXAMPLES
 
