@@ -1778,6 +1778,9 @@ sub generate_self_signed_cert {
     # failed. The message names the kind that happened.
     die "openssl is required to generate an SSL certificate, but the openssl binary is missing or could not be run"
       if $probe_exit == -1;
+    die "openssl is required to generate an SSL certificate, but the openssl binary was killed by signal "
+      . ( $probe_exit & 127 ) . " when run"
+      if $probe_exit & 127;
     die "openssl is required to generate an SSL certificate, but the openssl binary failed when run (exit status "
       . ( $probe_exit >> 8 ) . ")"
       if $probe_exit != 0;
@@ -2025,6 +2028,9 @@ sub _ssl_cert_has_expected_profile {
     };
     die "openssl is required to inspect SSL certificate $cert_file, but the openssl binary is missing or could not be run"
       if $probe_exit == -1;
+    die "openssl is required to inspect SSL certificate $cert_file, but the openssl binary was killed by signal "
+      . ( $probe_exit & 127 ) . " when run"
+      if $probe_exit & 127;
     die "openssl is required to inspect SSL certificate $cert_file, but the openssl binary failed when run (exit status "
       . ( $probe_exit >> 8 ) . ")"
       if $probe_exit != 0;

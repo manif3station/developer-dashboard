@@ -523,6 +523,16 @@ sub _ssl_certificate_issues {
             }
         );
     }
+    if ( $probe_exit & 127 ) {
+        return (
+            {
+                kind     => 'certificate',
+                severity => 'unknown',
+                path     => $cert_file,
+                detail   => "openssl is required to check the certificate at $cert_file, but the openssl binary was killed by signal " . ( $probe_exit & 127 ) . " when run - cannot determine expiry",
+            }
+        );
+    }
     if ( $probe_exit != 0 ) {
         return (
             {
