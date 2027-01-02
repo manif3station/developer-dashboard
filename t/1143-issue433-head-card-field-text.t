@@ -139,31 +139,50 @@ ok( index( $html, 'Missing - never seeded by Tab, add it from the list' ) >= 0,
     'the HEAD state line stands as built' );
 
 # Fully normalised claim judging (issue 883 correction
-# round three, on June's second delta re-attack): the
-# claim is judged on text as a reader reads it.
-# _normalised folds the curly apostrophe and the
-# non-breaking space to their plain forms - in both the
+# rounds three and four, on June's delta re-attacks):
+# the claim is judged on text as a reader reads it.
+# _normalised folds every typographic dress the claim
+# has been caught in to its plain form - in both the
 # decoded character form the JSON values arrive in and
-# the UTF-8 byte form the MD is read in - and collapses
-# any run of whitespace or hyphens to one separator.
-# _carries_claim then judges sentence by sentence, so a
-# full stop severs the claim - "browser. Title" is two
-# sentences, not the claim (June's G6, ruled out) -
-# while a claim wrapped across the lines of one
-# sentence is judged whole. An optional "tab" between
-# the words is the same claim in these files (June's
-# G7, ruled in): every such phrase here is guidance
-# about this field. JSON values reach these helpers
-# decoded, their escapes already resolved by the
-# decode, and each value is judged on its own:
-# fragments split across nodes state the claim to no
-# reader and are not judged.
+# the UTF-8 byte form the MD is read in: the apostrophe
+# class (the curly apostrophe, the modifier letter
+# apostrophe) to the ASCII apostrophe; the dash class
+# (the typographic dashes, the minus sign) to the ASCII
+# hyphen; the space class (the no-break space, the
+# ogham and ideographic spaces, the U+2000 family with
+# the thin space, the narrow no-break and medium
+# spaces, and the invisible format characters -
+# zero-width space, word joiner, byte order mark) to a
+# plain space. Any run of separators - whitespace,
+# hyphens or slashes - then collapses to one
+# separator. The MD form is rendered before it is
+# read, so _md_carries_claim first resolves its HTML
+# entities, as the JSON decode resolves that form's
+# escapes. _carries_claim then judges sentence by
+# sentence, so a full stop severs the claim -
+# "browser. Title" is two sentences, not the claim
+# (June's G6, ruled out) - while a claim wrapped
+# across the lines of one sentence is judged whole.
+# An optional "tab" between the words is the same
+# claim in these files (June's G7, ruled in): every
+# such phrase here is guidance about this field. The
+# underscore, dot and comma forms, and the plural
+# "browsers title", stay out (ruled by Ryan on the
+# round-three delta re-attack): they change the
+# phrase's grammar into an identifier, a property
+# path or a list, or change the claim's first word.
+# JSON values reach these helpers decoded, their
+# escapes already resolved by the decode, and each
+# value is judged on its own: fragments split across
+# nodes state the claim to no reader and are not
+# judged.
 sub _normalised {
     my ($text) = @_;
     $text = defined $text ? $text : '';
-    $text =~ s/(?:\x{2019}|\xe2\x80\x99)/'/g;
-    $text =~ s/(?:\x{a0}|\xc2\xa0)/ /g;
-    $text =~ s/[\s-]+/ /g;
+    $text =~ s/(?:\x{2019}|\xe2\x80\x99|\x{2bc}|\xcb\xbc)/'/g;
+    $text =~ s/(?:[\x{2010}-\x{2015}\x{2212}]|\xe2\x80[\x90-\x95]|\xe2\x88\x92)/-/g;
+    $text =~ s/(?:[\x{a0}\x{1680}\x{2000}-\x{200b}\x{202f}\x{205f}\x{2060}\x{3000}\x{feff}]|\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8b\xaf]|\xe2\x81[\x9f\xa0]|\xe3\x80\x80|\xef\xbb\xbf)/ /g;
+    $text =~ s/[\s\-\/]+/ /g;
     return $text;
 }
 
@@ -195,8 +214,48 @@ sub _json_carries_claim {
     return 0;
 }
 
+# The MD is rendered before it is read - on GitHub, in
+# any preview - so its HTML entities are resolved
+# before judging, as the JSON decode resolves that
+# form's escapes: numeric entities to their characters
+# (carried as UTF-8 bytes, the form the MD text is read
+# in), and the named entities a claim could hide
+# behind to theirs.
+sub _entity_bytes {
+    my ($code) = @_;
+    return chr $code if $code < 128;
+    my $char = chr $code;
+    utf8::encode($char);
+    return $char;
+}
+
+sub _md_entities {
+    my ($text) = @_;
+    my %named = (
+        nbsp  => "\xc2\xa0",
+        rsquo => "\xe2\x80\x99",
+        lsquo => "\xe2\x80\x98",
+        ndash => "\xe2\x80\x93",
+        mdash => "\xe2\x80\x94",
+        apos  => "'",
+        quot  => '"',
+        amp   => '&',
+        lt    => '<',
+        gt    => '>',
+    );
+    $text =~ s/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/
+        do { my ( $dec, $hex, $name ) = ( $1, $2, $3 );
+             my $hit = defined $name ? $named{ lc $name } : undef;
+             defined $dec ? _entity_bytes($dec)
+           : defined $hex ? _entity_bytes( hex $hex )
+           : defined $hit ? $hit
+           :                "&$name;" }/ge;
+    return $text;
+}
+
 sub _md_carries_claim {
     my ($text) = @_;
+    $text = _md_entities($text);
     # Lines within a paragraph are one text to a reader,
     # so the paragraph is judged whole; paragraphs and
     # sections stay apart, so scattered fragments are
@@ -225,7 +284,7 @@ ok( index( $json_text, $old_clause ) < 0,
 # The nowhere guards judge the claim itself, not one
 # verbatim string (issue 883 correction, on June's pin
 # attack), on fully normalised text (correction rounds
-# two and three, on June's delta re-attacks): escapes
+# two to four, on June's delta re-attacks): escapes
 # resolved, separators and apostrophes folded to their
 # plain forms, paragraphs and sentences judged as a
 # reader meets them - see _normalised and
@@ -234,7 +293,11 @@ ok( index( $json_text, $old_clause ) < 0,
 # is not the claim and never reds (G6, ruled out); a
 # claim wrapped inside one sentence, or carrying the
 # word "tab" between its words, is the claim and reds
-# (G7, ruled in). After the true fix the claim stands
+# (G7, ruled in); the underscore, dot and comma forms
+# and the plural "browsers title" are not the claim
+# either (ruled out on the round-three delta
+# re-attack) and never red. After the true fix the
+# claim stands
 # nowhere in either form - it occurs only in the two
 # before texts - so no corrected line can false-red:
 # the after texts and the "Browser and search settings"
