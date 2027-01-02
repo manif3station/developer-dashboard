@@ -17,6 +17,8 @@ use lib File::Spec->catdir( $Bin, 'lib' );
 use Local::WebSocketProbe;
 use Capture::Tiny qw(capture);
 use JSON::XS ();
+use IO::Socket::INET ();
+use Socket qw(AF_UNIX SOCK_STREAM PF_UNSPEC);
 
 # Issue 869, seated part (d): silent drops. Ryan's scope ruling
 # on the ticket (comment 8281030809, 1 Jan 2027), on Amara's
@@ -40,6 +42,21 @@ use JSON::XS ();
 # and the first error of the run is on the server log with
 # count 1. On master every defect cell reds: the peer sees a
 # bare close with no frame, and the log stays empty.
+#
+# One combination cell stands apart, after the wire sections:
+# a client whose output overflow is already latched (the
+# queue-time refusal of issue 549) meets a frame-layer error
+# in the same _consume_frames pass (Gitar's premise on PR 894,
+# judged standing in records/869-gitar-premise.md). Every
+# sibling loud close preserves the latch as 4002 d2-overflow
+# at server priority; the frame-layer seat must do the same,
+# and the counted frame-error line must still land. That road
+# cannot be staged at the wire: a latch tripped across reads
+# is already ended loudly by _flush_client before any later
+# frame is consumed, so the cell stages it in process, through
+# _consume_frames itself, on a fabricated client over a
+# socketpair (the t/1177 shape). Before the fix it reds: the
+# wire close is 1002 and the latched 4002 is lost.
 #
 # Seated part (e), the missing WebSocket benchmark, is pinned
 # at the foot of this file on the problem-48 bench pattern.
@@ -243,6 +260,44 @@ for my $opcode ( 3, 11 ) {
     close $s;
 }
 
+# ---- The latched-overflow combination (Gitar, PR 894) --------
+{
+    # The overflow latch stands (output was refused at queue
+    # time, issue 549), then a frame-layer error lands in the
+    # same pass: an unmasked frame, the parser-refusal seat.
+    my ( $sock_a, $sock_b ) = IO::Socket::INET->socketpair( AF_UNIX, SOCK_STREAM, PF_UNSPEC )
+      or die "socketpair: $!";
+    $sock_a->blocking(0);
+    $sock_b->blocking(0);
+    my $payload = 'ws:collector:nope869latched';
+    my $frame   = pack( 'CC', 0x81, length $payload ) . $payload;    # mask bit clear: a parser refusal
+    my $client  = {
+        fd => 99, sock => $sock_a, out => '', in => $frame,
+        phase => 'open', subs => {}, frag_opcode => undef, frag_data => '',
+        overflow => 1,
+    };
+    my $state = { clients => { 99 => $client }, cfg => { liveness_seconds => 45 } };
+    my @warned;
+    {
+        local $SIG{__WARN__} = sub { push @warned, @_ };
+        Developer::Dashboard::WebSocket::_consume_frames( {}, $state, $client, undef, undef, undef );
+    }
+    my $f = drain( $sock_b, 2 );
+    is( close_code($f), 4002, 'latched overflow: a frame-layer error keeps the latched 4002 close, not 1002' )
+      or diag show($f);
+    my ($close_frame) = grep { $_->[0] == 8 } @$f;
+    is( $close_frame ? substr( $close_frame->[1], 2 ) : undef, 'd2-overflow',
+        'latched overflow: the close carries the d2-overflow reason' );
+    ok( !@{ texts($f) } && @$f == 1, 'latched overflow: nothing is routed, the close is the only frame' )
+      or diag show($f);
+    ok( ( grep { /^websocket serving: a frame-layer protocol error ended the connection: .* \(count 1\)$/ } @warned )
+          && ( $state->{frame_errors} // 0 ) == 1,
+        'latched overflow: the counted frame-error line still lands' )
+      or diag join( "\n", @warned );
+    close $sock_a;
+    close $sock_b;
+}
+
 eval { $server->stop } if $server;
 open STDERR, '>&', $saved_err or die "restore STDERR: $!";
 
@@ -308,8 +363,10 @@ t/1311-issue869-websocket-silent-drops.t - pins for issue 869's seated silent-dr
 Prove that a frame-layer protocol error is never dropped
 silently: the peer receives a close frame carrying 1002 before
 the connection closes, nothing is routed, and the drop is
-logged with a running count on the counted-drop pattern. Prove
-also that a runnable benchmark measuring the WebSocket frame
+logged with a running count on the counted-drop pattern, and
+that a frame-layer error meeting a latched output overflow
+keeps the latched 4002 d2-overflow close while the counted
+line still lands. Prove also that a runnable benchmark measuring the WebSocket frame
 path stands in the tree on the problem-48 bench pattern.
 
 =head1 WHY IT EXISTS
