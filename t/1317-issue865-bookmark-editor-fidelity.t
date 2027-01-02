@@ -167,6 +167,39 @@ sub run_outputs {
         'item1 battery: no doubled or trailing separator output appears at all' );
 }
 
+{
+    # The separator position admits wide characters past the byte
+    # range, so the battery gains a generated wide arm beside the
+    # byte sweep: wide representatives generated from ranges
+    # across the BMP and astral planes, not named points. Any
+    # one-character tolerance in that position, for any wide
+    # codepoint in these ranges, reds here.
+    my @wide_gen;
+    push @wide_gen, map { chr } ( 0x100 .. 0x17F, 0x370 .. 0x3FF,
+        0x2000 .. 0x206F, 0x2600 .. 0x26FF, 0x4E00 .. 0x4E3F,
+        0xE000 .. 0xE07F, 0xFFF0 .. 0xFFFD );
+    push @wide_gen, map { chr } grep { ( $_ - 0x1F300 ) % 8 == 0 }
+        ( 0x1F300 .. 0x1F5FF );
+    push @wide_gen, map { chr } ( 0x1F600 .. 0x1F64F );
+    push @wide_gen, map { chr } grep { ( $_ - 0x20000 ) % 4 == 0 }
+        ( 0x20000 .. 0x2007F );
+    push @wide_gen, map { chr } grep { ( $_ - 0x10FF80 ) % 8 == 0 }
+        ( 0x10FF80 .. 0x10FFFF );
+    my @codes = map { { id => 'CODE' . $_ . '1', body => 'print "BADW|";' } }
+        @wide_gen;
+    push @codes, { id => 'CODE1', body => 'print "ONE|";' };
+    my $wide = Developer::Dashboard::PageDocument->from_hash( {
+        id    => 'prov865g',
+        title => 'Provider 865 wide separator battery',
+        meta  => { codes => \@codes },
+    } );
+    my $wout = run_outputs($wide);
+    is( $wout, 'ONE|',
+        'item1 battery wide: every generated wide separator beside CODE1 runs nothing' );
+    unlike( $wout, qr/BADW/,
+        'item1 battery wide: no generated wide-separator block output appears at all' );
+}
+
 # ---------------------------------------------------------------- item 2
 sub page_with_codes {
     my ($codes) = @_;
@@ -369,6 +402,33 @@ sub stash_roundtrip {
             'item5 battery full range: every byte value, C1 and Latin-1 ranges, and astral and wide keys round-trip beside a plain key, whole stash intact' );
     }
 
+    {
+        # The wide arm is generated from ranges, not named points:
+        # BMP and astral representatives generated across the same
+        # ranges as the id battery's wide arm, each singly in a
+        # key beside a plain control key, plus one combined key,
+        # judged whole-stash. A quoting fix enumerating any staged
+        # set of wide codepoints reds here on its neighbours.
+    my @wide_keys;
+    push @wide_keys, map { chr } ( 0x100 .. 0x17F, 0x370 .. 0x3FF,
+        0x2000 .. 0x206F, 0x2600 .. 0x26FF, 0x4E00 .. 0x4E3F,
+        0xE000 .. 0xE07F, 0xFFF0 .. 0xFFFD );
+    push @wide_keys, map { chr } grep { ( $_ - 0x1F300 ) % 8 == 0 }
+        ( 0x1F300 .. 0x1F5FF );
+    push @wide_keys, map { chr } ( 0x1F600 .. 0x1F64F );
+    push @wide_keys, map { chr } grep { ( $_ - 0x20000 ) % 4 == 0 }
+        ( 0x20000 .. 0x2007F );
+    push @wide_keys, map { chr } grep { ( $_ - 0x10FF80 ) % 8 == 0 }
+        ( 0x10FF80 .. 0x10FFFF );
+        my %range_state = ( plain => 1 );
+        my $n = 400;
+        $range_state{ 'a' . $_ . 'b' } = $n++ for @wide_keys;
+        my $combo = join '', map { 'x' . $_ } @wide_keys;
+        $range_state{$combo} = 999;
+        is_deeply( stash_roundtrip( \%range_state ), \%range_state,
+            'item5 battery wide range: generated BMP and astral keys, singly and in combination, round-trip beside a plain key, whole stash intact' );
+    }
+
     my $json_state = JSON::PP->new->decode('{"my-key": 7, "plain": 1}');
     is_deeply( stash_roundtrip($json_state), { 'my-key' => 7, plain => 1 },
         'item5: a JSON-authored stash survives its canonical save' );
@@ -485,7 +545,11 @@ from the printable punctuation class, and the key battery extends past
 printable ASCII to control-character and non-ASCII keys, as are her
 fifth re-attack remainders: the id battery now generates its separator
 from the whole byte range, and the key battery generates its non-ASCII
-arm from the byte, C1 and Latin-1 ranges plus astral and wide keys.
+arm from the byte, C1 and Latin-1 ranges plus astral and wide keys, as
+are her sixth re-attack remainders: both batteries now carry a wide arm
+generated from ranges across the BMP and astral planes, not named
+codepoints, so a tolerance or quoting fix aimed at any staged wide
+codepoint reds on its generated neighbours.
 
 =head1 EXAMPLES
 
