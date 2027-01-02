@@ -542,6 +542,18 @@ sub _start_loop_locked {
     my $pidfile = $self->_pidfile($name);
     my $title   = $self->_process_title($name);
 
+    # Issue 733 REFUSE-AND-REPORT (Michael's ruling, 2 Jan 2027):
+    # a start that finds a live record in its own namespace that
+    # it cannot prove is its own refuses loudly and spawns
+    # nothing over it. The gate runs before adoption and before
+    # any cleanup, so a refused record stands byte-identical.
+    $self->{_start_refusal} = undef;
+    if ( my $refusal = $self->_loop_start_refusal( $name, $pidfile, $title ) ) {
+        $self->{_start_refusal} = $refusal;
+        warn "$refusal\n";
+        return undef;
+    }
+
     my $adopted_pid = $self->_adopt_existing_loop_if_running(
         pidfile       => $pidfile,
         name          => $name,
@@ -551,7 +563,7 @@ sub _start_loop_locked {
     );
     return $adopted_pid if defined $adopted_pid;
 
-    return $self->_start_windows_loop_process(
+    my $started_pid = $self->_start_windows_loop_process(
         configured_interval => $configured_interval,
         interval            => $interval,
         job                 => $job,
@@ -559,6 +571,9 @@ sub _start_loop_locked {
         schedule_mode       => $schedule_mode,
         title               => $title,
     );
+    $self->{_spawned_loop_pid}{$name} = $started_pid
+      if defined $started_pid && $started_pid =~ /\A[1-9][0-9]*\z/;
+    return $started_pid;
 }
 
 # _adopt_existing_loop_if_running(%args)
@@ -644,7 +659,13 @@ sub _adopt_existing_loop_if_running {
         # well as by proc/ps identity, so the supervisor's start_loop does not
         # create a DUPLICATE loop when it races the fresh loop before that loop
         # has set its process title.
-        if ( $self->_is_managed_loop( $pid, $name ) || $self->_state_confirms_managed_loop( $name, $pid ) ) {
+        # Issue 733: a proven holder that is dead but unreaped (proc
+        # state Z) is not adopted - kill(0) succeeds on the corpse and
+        # both proof readers still read proven on it, so the judgement
+        # seam here must exclude it explicitly; the dead record then
+        # falls to the cleanup below and start_loop spawns a fresh
+        # generation over it (December rule 4).
+        if ( !$self->_pid_is_zombie($pid) && ( $self->_is_managed_loop( $pid, $name ) || $self->_state_confirms_managed_loop( $name, $pid ) ) ) {
             my %identity = $self->_loop_identity_fields($pid);
             my $token = $identity{startticks} // $identity{starttime};
             if ( !defined $token || $token eq '' ) {
@@ -699,6 +720,173 @@ sub _adopt_existing_loop_if_running {
         $self->_cleanup_loop_files( $name, $cleanup_state );
     }
 
+    return undef;
+}
+
+# last_start_refusal()
+# Issue 733: the refusal message the most recent start_loop on
+# this runner refused with, or undef when it did not refuse. The
+# watchdog reads it to write the blocked outcome a refusal
+# demands instead of a restart verdict.
+# Input: none.
+# Output: refusal message string or undef.
+sub last_start_refusal {
+    my ($self) = @_;
+    return $self->{_start_refusal};
+}
+
+# _loop_refusal_message($name, $pid, $pidfile, $statefile, $shape)
+# Issue 733: the one refusal text for the loop road. It names
+# the record found - the held pid, the collector namespace, what
+# proof failed, in the product's prove-centred vocabulary - and
+# the remedy tied to the found record: its own file paths and
+# the clear instruction governing them.
+# Input: collector name, held pid, pidfile path, state file
+# path, and the record shape word ('record' or 'worker').
+# Output: refusal message string.
+sub _loop_refusal_message {
+    my ( $self, $name, $pid, $pidfile, $statefile, $shape ) = @_;
+    return sprintf
+      "d2: refusing to start collector '%s': live %s pid %d stands in this collector's record (pidfile %s, state record %s) and no proof proves it is this runtime's own loop - the record is unproven, the recorded start token cannot prove the holder, and identity proof does not prove the holder managed by this runtime. Nothing was spawned over it and its record files were left unchanged. To clear it, stop pid %d and remove the record files %s and %s, then start the collector again",
+      $name, $shape, $pid, $pidfile, $statefile, $pid, $pidfile, $statefile;
+}
+
+# _find_unproven_loop_by_title($name, $title)
+# Issue 733: the discovery census for the start gate. A loop
+# whose record files are lost at steady state is invisible to
+# every proof road (its own $0 assignment has overwritten the
+# environ and cmdline the proof readers judge), so the gate
+# asks the process table by exact title, the candidacy the
+# identity principle allows: discovery alone never proves
+# identity, so a live title holder this runtime cannot prove
+# its own is refused and named, never spawned over and never
+# adopted from discovery alone.
+# Input: collector name and process title strings.
+# Output: a live unproven pid carrying the title, or undef.
+sub _find_unproven_loop_by_title {
+    my ( $self, $name, $title ) = @_;
+    opendir my $dh, $PROCFS_ROOT or return;
+    my @candidates = sort { $a <=> $b } grep { /\A[0-9]+\z/ } readdir $dh;
+    closedir $dh;
+    for my $pid (@candidates) {
+        next if $pid == $$;
+        next if !$self->_pid_live_for_start($pid);
+        next if !$self->_same_pid_namespace($pid);
+        my $cmdline = $self->_read_proc_file("$PROCFS_ROOT/$pid/cmdline");
+        next if !defined $cmdline || $cmdline eq '';
+        my $running = $self->_read_process_title($pid);
+        next if !defined $running || $running ne $title;
+        next
+          if $self->_is_managed_loop( $pid, $name )
+          || $self->_state_confirms_managed_loop( $name, $pid );
+        return $pid + 0;
+    }
+    return;
+}
+
+# _loop_start_refusal($name, $pidfile, $title)
+# Issue 733 REFUSE-AND-REPORT gate for the loop road, judged
+# before adoption and before any cleanup or spawn:
+# - a live pid named by the pidfile or the state record that
+#   identity proof cannot prove is this runtime's own loop
+#   refuses, naming the record;
+# - a dead loop's live recorded worker refuses the same way
+#   (December rule 5: the worker is asked before any spawn);
+# - a live loop discovered by title census with its record
+#   lost refuses, naming the found pid;
+# - a torn state record with nobody discoverable warns loud
+#   and lets the start proceed (December rule 4: torn-nobody
+#   spawns loud, it does not brick the start).
+# A proven holder never refuses: adoption is its road. A dead
+# or zombie holder never refuses: the dead-record road is its
+# road. The gate writes nothing.
+# Input: collector name, pidfile path and process title.
+# Output: refusal message string, or undef when the start may
+# proceed.
+sub _loop_start_refusal {
+    my ( $self, $name, $pidfile, $title ) = @_;
+    my $statefile = $self->_statefile($name);
+
+    my $pidfile_pid;
+    if ( -f $pidfile ) {
+        my $recorded = eval { slurp_file($pidfile) };
+        if ( defined $recorded ) {
+            chomp $recorded;
+            $pidfile_pid = $recorded
+              if defined $recorded && $recorded =~ /\A[1-9][0-9]*\z/;
+        }
+    }
+
+    my $state;
+    my $torn = 0;
+    if ( -f $statefile ) {
+        $state = eval { $self->loop_state($name) };
+        $torn = 1 if $@;
+    }
+    my $state_hash = ref($state) eq 'HASH' ? $state : undef;
+
+    my %seen;
+    my @candidates;
+    for my $pid ( $pidfile_pid, $state_hash ? $state_hash->{pid} : undef ) {
+        next if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/ || $seen{$pid}++;
+        push @candidates, $pid + 0;
+    }
+    # A proven candidate takes the adoption road, never the
+    # refusal: a stale pidfile beside a proven successor in the
+    # state record is the race adoption already sorts out.
+    for my $pid (@candidates) {
+        next if !$self->_pid_live_for_start($pid);
+        return undef
+          if $self->_is_managed_loop( $pid, $name )
+          || $self->_state_confirms_managed_loop( $name, $pid );
+    }
+    for my $pid (@candidates) {
+        next if !$self->_pid_live_for_start($pid);
+        # A record naming the starting process itself is stale
+        # by construction: this process is the starter, not a
+        # loop for this collector, so the named pid is proven
+        # not to hold the seat - the ordinary road replaces the
+        # record (the issue 479 stale-pidfile road).
+        next if $pid == $$;
+        return $self->_loop_refusal_message( $name, $pid, $pidfile, $statefile, 'record' );
+    }
+
+    # The worker ask: the recorded loop pid is not live, but the
+    # record names live workers. A live worker this runtime
+    # cannot prove blocks the spawn and keeps its record.
+    my $loop_pid_live = grep { $self->_pid_live_for_start($_) } @candidates;
+    if ( $state_hash && !$loop_pid_live ) {
+        for my $worker ( $self->_state_active_worker_pids($name) ) {
+            next if !$self->_pid_live_for_start($worker);
+            return $self->_loop_refusal_message( $name, $worker, $pidfile, $statefile, 'worker' );
+        }
+    }
+
+    # The record-lost census: no live record candidate stands,
+    # so ask the process table before any spawn.
+    if ( my $found = $self->_find_unproven_loop_by_title( $name, $title ) ) {
+        return $self->_loop_refusal_message( $name, $found, $pidfile, $statefile, 'record' );
+    }
+
+    # This runner's own spawn ledger is the last discovery road
+    # for a generation whose record files were lost after this
+    # process started it. The ledger names only the pid this
+    # runner spawned for this collector; it is not identity
+    # proof, so a spawned pid that still answers kill(0) and
+    # cannot be proven through any record or census road is
+    # refused and named, never duplicated. Once the spawned pid
+    # no longer answers, the ledger entry is stale and clears.
+    if ( my $spawned = $self->{_spawned_loop_pid}{$name} ) {
+        if ( kill 0, $spawned ) {
+            return $self->_loop_refusal_message( $name, $spawned, $pidfile, $statefile, 'record' );
+        }
+        delete $self->{_spawned_loop_pid}{$name};
+    }
+
+    if ($torn) {
+        warn "d2: collector '$name' loop state record $statefile is torn or unreadable; "
+          . "a whole census discovered no live loop for '$name', so a fresh loop will be started and the torn record replaced\n";
+    }
     return undef;
 }
 
@@ -3072,6 +3260,7 @@ sub stop_loop {
             $mark_stopped, $record_user_stop );
         die "Collector '$name' state-file cleanup was not confirmed; record retained\n"
           if !$cleaned;
+        delete $self->{_spawned_loop_pid}{$name};
         return $pid;
     }
     my $cleaned = $self->_cleanup_loop_files(
@@ -3079,6 +3268,7 @@ sub stop_loop {
         $mark_stopped, $record_user_stop );
     die "Collector '$name' state-file cleanup was not confirmed; record retained\n"
       if !$cleaned;
+    delete $self->{_spawned_loop_pid}{$name};
 
     # Nobody found returns what the pidfile recorded (a zero
     # or torn entry, or undef where no pidfile stood): the
@@ -3091,6 +3281,40 @@ sub stop_loop {
 # state when its pidfile is missing, unreadable, or stale.
 # Input: none.
 # Output: sorted list of loop hash references.
+# _pid_is_zombie($pid)
+# Issue 733: true when the pid is dead but unreaped (proc state
+# Z). kill(0) succeeds on such a corpse and the record proof
+# readers still read proven on it, so every judgement seam that
+# treats a pid as a live holder - running_loops, adoption, the
+# supervisor running check - must exclude it explicitly. The
+# proof readers themselves are untouched: they judge the record,
+# this judges the corpse. Callable as a method or as a plain
+# function (RuntimeManager calls it fully qualified).
+# Input: process id integer.
+# Output: boolean zombie flag.
+sub _pid_is_zombie {
+    my $pid = pop @_;
+    return 0 if !defined $pid || $pid !~ /\A[0-9]+\z/ || $pid <= 0;
+    open my $fh, '<', "$PROCFS_ROOT/$pid/stat" or return 0;
+    local $/;
+    my $stat = <$fh>;
+    close $fh;
+    return 0 if !defined $stat;
+    return ( $stat =~ /\) ([A-Za-z]) / && $1 eq 'Z' ) ? 1 : 0;
+}
+
+# _pid_live_for_start($pid)
+# Issue 733: signal-liveness for a start decision - the pid
+# answers kill(0) and is not a dead-but-unreaped corpse.
+# Input: process id integer.
+# Output: boolean live flag.
+sub _pid_live_for_start {
+    my ( $self, $pid ) = @_;
+    return 0 if !defined $pid || $pid !~ /\A[0-9]+\z/ || $pid <= 0;
+    return 0 if !kill 0, $pid;
+    return $self->_pid_is_zombie($pid) ? 0 : 1;
+}
+
 sub running_loops {
     my ($self) = @_;
     my $root = $self->{paths}->collectors_root;
@@ -3123,7 +3347,7 @@ sub running_loops {
             next;
         }
         my $same_namespace = $pid ? $self->_same_pid_namespace($pid) : 0;
-        if ( $pid && $same_namespace && ( $self->_is_managed_loop( $pid, $name ) || $self->_state_confirms_managed_loop( $name, $pid ) ) ) {
+        if ( $pid && $same_namespace && !$self->_pid_is_zombie($pid) && ( $self->_is_managed_loop( $pid, $name ) || $self->_state_confirms_managed_loop( $name, $pid ) ) ) {
             push @running, { name => $name, pid => $pid, state => scalar $self->loop_state($name) };
             $running_names{$name} = 1;
             next;
@@ -3144,6 +3368,7 @@ sub running_loops {
         next if !defined $pid || $pid !~ /\A\d+\z/ || $pid <= 0;
         if ( $reaped_pidfile_pids{$name}{$pid} ) {
             if ( $self->_same_pid_namespace($pid)
+                && !$self->_pid_is_zombie($pid)
                 && $self->_state_confirms_managed_loop( $name, $pid ) )
             {
                 push @running, { name => $name, pid => $pid, state => $state };
@@ -3165,6 +3390,7 @@ sub running_loops {
             next;
         }
         next if !$self->_same_pid_namespace($pid);
+        next if $self->_pid_is_zombie($pid);
         next if !$self->_state_confirms_managed_loop( $name, $pid );
         push @running, { name => $name, pid => $pid, state => $state };
         $running_names{$name} = 1;
@@ -3865,7 +4091,12 @@ sub _pending_loop_state_file {
 sub _write_loop_state {
     my ( $self, $name, $data ) = @_;
     my $file = $self->_statefile($name);
-    my $existing = eval { $self->loop_state($name) } || {};
+    my $existing = eval { $self->loop_state($name) };
+    # Issue 733: a state file holding a non-hash payload (the []
+    # record) is no record at all for the merge - dereferencing it
+    # as a hash died raw 'Not a HASH reference' inside the adopt
+    # write, which is a crash shape, never a qualified outcome.
+    $existing = {} if ref($existing) ne 'HASH';
     my %data = %{ $data || {} };
     my $started_at_fallback = delete $data{_started_at_fallback};
     my %state = (
