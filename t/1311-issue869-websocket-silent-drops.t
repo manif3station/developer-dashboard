@@ -277,7 +277,7 @@ sub bench_run {
 }
 
 SKIP: {
-    skip 'benchmark module missing', 8 if !$BENCH_LOADED;
+    skip 'benchmark module missing', 9 if !$BENCH_LOADED;
     my ( $help_out, $help_err, $help_exit ) = bench_run('--help');
     is( $help_exit, 0, 'benchmark --help exits successfully' );
     like( $help_out, qr/--frames N/, 'benchmark --help lists the frame count' );
