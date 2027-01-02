@@ -56,7 +56,7 @@ sub _run_list_command {
     $registry = {} if $key ne '' && !exists $registry->{$key};
 
     if ( $output eq 'json' ) {
-        print json_encode( { api => $registry } );
+        print json_encode( { api => _public_registry($registry) } );
         return 0;
     }
 
@@ -212,7 +212,7 @@ sub _render_mutation_result {
         file    => $args{file},
         key     => $args{key},
     };
-    $payload->{api} = { $args{key} => $args{entry} } if ref( $args{entry} ) eq 'HASH';
+    $payload->{api} = { $args{key} => _public_entry( $args{entry} ) } if ref( $args{entry} ) eq 'HASH';
 
     if ( $args{output} eq 'json' ) {
         print json_encode($payload);
@@ -230,6 +230,30 @@ sub _render_mutation_result {
     return 0;
 }
 
+# _public_entry($entry)
+# Copies one API registry entry for output, dropping the stored
+# secret digest: d2 api output never prints the secret, in either
+# shape (issue 861). Storage is untouched - the registry the web
+# layer reads still holds the digest.
+# Input: registry entry hash reference.
+# Output: copy of the entry without the secret field.
+sub _public_entry {
+    my ($entry) = @_;
+    return $entry if ref($entry) ne 'HASH';
+    my %public = %{$entry};
+    delete $public{secret};
+    return \%public;
+}
+
+# _public_registry($registry)
+# Applies _public_entry to every entry of an API registry.
+# Input: registry hash reference.
+# Output: registry hash reference with no secret fields.
+sub _public_registry {
+    my ($registry) = @_;
+    return { map { $_ => _public_entry( $registry->{$_} ) } keys %{$registry} };
+}
+
 # _api_table($registry)
 # Renders one API registry hash as a readable table.
 # Input: hash reference keyed by API client name.
@@ -244,7 +268,7 @@ sub _api_table {
         my @routes = @{ $entry->{ajax} || [] };
         @routes = ('') if !@routes;
         for my $route (@routes) {
-            push @rows, [ $key, $entry->{secret} || '', $route ];
+            push @rows, [ $key, ( $entry->{secret} ? '(set)' : '' ), $route ];
         }
     }
     return "Key  Secret  Route\n---  ------  -----\n" if !@rows;
