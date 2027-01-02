@@ -1055,11 +1055,33 @@ sub page_header_items {
           : defined $indicator->{icon} && $indicator->{icon} ne ''
           ? $indicator->{icon}
           : $real_label;
+        # Issue 837: the header takes the prompt's staleness
+        # treatment whole. Staleness is judged by this
+        # store's own is_stale with its own max_age - one
+        # definition, no header-specific threshold or copy
+        # of the rule - and a stale record presents the
+        # stale state and the stale (yellow circle) icon,
+        # never its fresh status icon, for every status
+        # is_stale covers, exactly as the prompt renders a
+        # stale record in the stale colour whatever its
+        # status. The item also carries the record's
+        # updated_at, fresh and stale alike, for the
+        # last-update criterion. Nothing here writes: the
+        # stored record is never mutated by the render.
+        my $stale = $self->is_stale($indicator) ? 1 : 0;
         push @items, {
             prog   => $indicator->{name},
             alias  => $alias,
-            status => $self->_page_status_icon($indicator),
-            state  => $self->_page_status_state($indicator),
+            status => $stale ? '&#x1F7E1;' : $self->_page_status_icon($indicator),
+            state  => $stale ? 'stale' : $self->_page_status_state($indicator),
+            # The updated_at carry is conditional (Ryan's
+            # adjudication on the t/02 cells, 2 Jan 2027):
+            # a record with an updated_at carries it; a
+            # record without one keeps the payload shape
+            # issue 773 pinned, with no key at all.
+            ( defined $indicator->{updated_at}
+              ? ( updated_at => $indicator->{updated_at} )
+              : () ),
         };
     }
     return @items;
