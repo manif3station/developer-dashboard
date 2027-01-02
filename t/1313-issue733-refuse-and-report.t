@@ -135,6 +135,21 @@ use warnings;
 # (S11); D3 the supervisor mirror of L16 (S12): a proven
 # supervisor holder dead but unreaped is not adopted on the
 # direct-start road.
+#
+# Round three (2 Jan 2027, after Iris's round-two delta
+# re-attack, FAULTS 1): D4 the zombie family on the supervise
+# entry - W3 stages a proven loop holder dead but unreaped
+# through _supervise_collectors_once, the holder forked through
+# an intermediate parent so the census cannot reap it (the
+# staging is load-bearing and is named in the cell: a direct
+# child is reaped by running_loops before judging, and the
+# cell would green on master for the reap, not for any proof).
+# The same round re-trues the naming comment above
+# _judge_naming: the proof-failure element judges the proof
+# naming in the product's prove-centred vocabulary, per Ryan's
+# ruling on Iris's observation - the tolerance stands and no
+# cell changes for it, and the header now says so, so the
+# staging is not overstated.
 
 use File::Path qw(make_path);
 use File::Spec;
@@ -159,8 +174,8 @@ plan skip_all =>
   'issue 733 start roads are staged on Linux /proc in this file; Windows and macOS legs are staged on their own legs per the ticket ruling - a skip is never a pass'
   if $^O ne 'linux';
 
-# 16 loop cells + 12 supervisor cells + 2 watchdog cells = 30.
-plan tests => 30;
+# 16 loop cells + 12 supervisor cells + 3 watchdog cells = 31.
+plan tests => 31;
 
 my $scratch_home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $scratch_home;
@@ -319,6 +334,16 @@ sub _remedy_re {
 # what to clear. Judged wording-tolerantly on the three ruled
 # elements: the namespace or seat, a proof-failure element, and
 # a remedy element. Used by _judge_refusal and by L7.
+#
+# The proof-failure element judges the proof naming in the
+# product's prove-centred vocabulary (Ryan's ruling on Iris's
+# round-two observation): the ruling's own words and the
+# product's readers are prove-words - a record "it cannot prove
+# is its own"; _record_proves_pid, _state_confirms_managed_loop -
+# so a refusal naming the failed proof in that voice passes the
+# element. Verify-family synonyms are outside the judged centre
+# and the pins do not owe them; the tolerance is prove-centred
+# by ruling, not a claim that any faithful wording greens.
 sub _judge_naming {
     my (%a) = @_;
     my $label = $a{label};
@@ -383,6 +408,48 @@ sub _finish_sup_cell {
     @mine = grep { $_ != $ret } @mine;
     return;
 }
+
+# A holder forked through an intermediate parent: the parent forks
+# the holder and sleeps without reaping it, so the holder is NOT
+# this file's child. The staging is load-bearing (delta fault D4):
+# a direct child of the judging process is reaped by running_loops'
+# census before it can be judged, and a cell staging a direct
+# child would green on master for the reap, not for any proof.
+# Returns (parent, holder). The parent is this file's own child
+# and is pushed to @mine; the holder is this file's own fixture
+# process one generation down, killed only as the staged corpse
+# step below and reaped by init once the parent is cleaned up.
+sub _detached_holder {
+    my $rd;
+    pipe( $rd, my $wr ) or die "pipe: $!";
+    my $parent = fork();
+    die "fork: $!" if !defined $parent;
+    if ( $parent == 0 ) {
+        close $rd;
+        my $holder = fork();
+        die "fork: $!" if !defined $holder;
+        if ( $holder == 0 ) { sleep 600; _exit(0); }
+        print {$wr} "$holder\n";
+        close $wr;
+        sleep 600;
+        _exit(0);
+    }
+    close $wr;
+    push @mine, $parent;
+    my $holder = <$rd>;
+    close $rd;
+    chomp $holder if defined $holder;
+    return ( $parent, $holder + 0 );
+}
+
+sub _proc_state_ppid {
+    my ($pid) = @_;
+    my $stat = _slurp("/proc/$pid/stat");
+    return ( undef, undef ) if !defined $stat;
+    return ( $1, $2 + 0 ) if $stat =~ /\) ([A-Za-z]) (\d+) /;
+    return ( undef, undef );
+}
+
 
 # ---------------- THE LOOP ROAD (start_loop / adopt) ----------------
 
@@ -1305,6 +1372,89 @@ subtest 'W2 watchdog: one undecidable record blocks only its own collector; anot
         kill 'TERM', $spawned if _alive($spawned);
         @mine = grep { $_ != $spawned } @mine;
     }
+    done_testing();
+};
+
+subtest 'W3 watchdog: a proven loop holder dead but unreaped (zombie), staged through an intermediate parent, is not counted as the running loop by the supervise pass' => sub {
+    my $name = 'i733.w3';
+    my ( $home, $paths, $files, $store, $runner, $job ) = _fixture($name);
+    my ( $manager, $config ) = _manager_for( $paths, $files, $store, $runner );
+    $config->save_global( { collectors => [$job] } );
+    my ( $pidfile, $statefile, $title ) = _loop_files( $paths, $name );
+    my $in_config = grep { ref($_) eq 'HASH' && ( $_->{name} || '' ) eq $name }
+      @{ $config->collectors || [] };
+    is( $in_config, 1, 'premise: the watched job stands in the manager config' );
+    my ( $parent, $holder ) = _detached_holder();
+    my ( undef, $hppid ) = _proc_state_ppid($holder);
+    is( $hppid, $parent,
+        'premise: the holder was forked through the intermediate parent (the load-bearing staging: a direct child of this file is reaped by the census before it can be judged, and the cell would green for the reap)' );
+    ok( $hppid != $$, 'premise: the holder is not this file\'s child' );
+    my $htok = $runner->_loop_start_token($holder);
+    _write_file( $pidfile, "$holder\n" );
+    _write_file( $statefile,
+        encode_json(
+            {   name         => $name,
+                pid          => $holder,
+                process_name => $title,
+                status       => 'running',
+                kind         => 'collector',
+                startticks   => $htok->{ticks},
+                runtime      => $paths->state_root,
+                home         => $home,
+            }
+        ) );
+    is( $runner->_state_confirms_managed_loop( $name, $holder ), 1, 'premise: while it lives, the record proves the holder' );
+    is( $runner->_is_managed_loop( $holder, $name ), 1, 'premise: while it lives, identity proof proves the holder' );
+    kill 'KILL', $holder;
+    my $zstate   = '?';
+    my $deadline = time() + 10;
+    while ( time() < $deadline ) {
+        my ( $st, undef ) = _proc_state_ppid($holder);
+        $zstate = defined $st ? $st : '?';
+        last if $zstate eq 'Z';
+        sleep 0.05;
+    }
+    is( $zstate, 'Z', 'premise: the holder is dead but unreaped (proc state Z); the intermediate parent has not reaped it and this file cannot - it is not this file\'s child' );
+    ok( kill( 0, $holder ), 'premise: kill(0) still succeeds on the corpse, so signal-liveness alone would count it running' );
+    is( $runner->_state_confirms_managed_loop( $name, $holder ), 1, 'premise: the record proof still reads proven on the corpse (the trap this cell pins)' );
+    is( $runner->_is_managed_loop( $holder, $name ), 1, 'premise: identity proof still reads proven on the corpse' );
+    my @running = $runner->running_loops;
+    my ( $state_after_census, undef ) = _proc_state_ppid($holder);
+    is( $state_after_census, 'Z', 'premise: the census does not reap the corpse - it is not the census process\'s child either - so the staging survives the census' );
+    my ($corpse_entry) = grep { ( $_->{name} || '' ) eq $name && ( $_->{pid} || 0 ) == $holder } @running;
+    ok( !$corpse_entry, 'running_loops does not return the corpse as a running entry' );
+    my ( $ret, $err, $loud ) =
+      _call_captured( sub { $manager->_supervise_collectors_once( names => [$name] ) } );
+    is( $err, '', 'the supervise pass does not die over the corpse' );
+    my $after_pid_raw = _slurp($pidfile);
+    my ($after_pid) = defined $after_pid_raw ? ( $after_pid_raw =~ /^(\d+)/ ) : (undef);
+    my $after_state = eval { $runner->loop_state($name) };
+    my $fresh = defined $after_pid && $after_pid != $holder && _alive($after_pid)
+      && ref($after_state) eq 'HASH' && ( $after_state->{pid} || 0 ) == $after_pid;
+    my $status = $store->read_status($name) || {};
+    my ($att) = grep { ( $_->{name} || '' ) eq $name } @{ $ret->{attention} || [] };
+    my $blocked_named = ( ( $status->{watchdog_status} || '' ) =~ /blocked|unknown/ || $att )
+      && ( ( $status->{watchdog_last_error} || '' ) =~ /\Q$holder\E/
+        || ( $att && ( $att->{reason} || '' ) =~ /\Q$holder\E/ )
+        || $loud =~ /\Q$holder\E/ );
+    ok( $fresh || $blocked_named,
+        'the corpse is not the recorded running loop after the pass: a fresh generation is restarted and recorded, or the collector is written blocked/attention naming the dead record' );
+    if ($fresh) {
+        _finish_loop_cell( $runner, $name, $after_pid, $holder );
+    }
+    else {
+        my $recorded = _slurp($pidfile);
+        if ( defined $recorded && $recorded =~ /^(\d+)/ && $1 != $holder ) {
+            my $spawned = $1 + 0;
+            push @mine, $spawned;
+            eval { $runner->stop_loop($name) };
+            kill 'TERM', $spawned if _alive($spawned);
+            @mine = grep { $_ != $spawned } @mine;
+        }
+    }
+    kill 'KILL', $parent;
+    waitpid( $parent, 0 );
+    @mine = grep { $_ != $parent } @mine;
     done_testing();
 };
 
