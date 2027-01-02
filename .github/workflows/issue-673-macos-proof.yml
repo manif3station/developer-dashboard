@@ -9,6 +9,9 @@ name: Issue 673 macOS fallback proof
 # The deciding files are t/1312, t/1180 and t/1310; the skip count is
 # reported with the verdict and a skip-only green is not proof.
 on:
+  pull_request:
+    branches:
+      - revolution
   workflow_dispatch:
 
 permissions:
@@ -20,6 +23,7 @@ concurrency:
 
 jobs:
   macos-fallback-proof:
+    if: github.event_name != 'pull_request' || github.head_ref == 'machinery/issue673-actions-proof'
     name: macOS 15 fallback (t/1312, t/1180, t/1310)
     runs-on: macos-15
     timeout-minutes: 60
