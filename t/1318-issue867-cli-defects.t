@@ -18,6 +18,10 @@ use lib "$Bin/../lib";
 # 867-map.md and ruled on by Ryan, 2 Jan 2027. D1 grep stdin, D2 unknown
 # options on the lifecycle roads and version, D3 help fallback, D4 directory
 # runner executing once, D5 doctor process exit following its report.
+# Ryan's second ruling, 2 Jan 2027 04:43 GMT: the serve road is IN as D2's
+# third road - the same defect at a third call site of the same pattern
+# (the serve branch's GetOptionsFromArray in _dashboard-core), found inside
+# the 867 mapping pass; no follow-on ticket.
 # Every run is a real bin/d2 subprocess in a throwaway HOME, following the
 # t/1279 staging shape. Controls stand first in each family: a defect cell
 # only judges once its premise control is green in the same run.
@@ -34,7 +38,7 @@ delete $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
 delete $ENV{RESULT};
 chdir $home or die "Unable to chdir to $home: $!";
 
-plan tests => 55;
+plan tests => 61;
 
 # run_d2(%args)
 # Runs bin/d2 once with the given argv and optional stdin text, capturing
@@ -161,7 +165,9 @@ my $fake_editor = write_file(
 # D2 - unknown options on the lifecycle roads refuse with usage instead of
 # proceeding: RuntimeControl (stop), the core collector parser (collector
 # stop), and the version form (an option to a command that takes none).
-# Clean controls stand first for each road.
+# Ryan's second ruling adds the serve road as the third road of the same
+# defect: the serve branch's option parse in _dashboard-core discards the
+# parser result the same way. Clean controls stand first for each road.
 # ---------------------------------------------------------------------------
 {
     my $stop_clean = run_d2( args => ['stop'] );
@@ -188,6 +194,33 @@ my $fake_editor = write_file(
     ok( $version_bogus->{exit} != 0, 'D2: d2 version --bogus867 refuses with a non-zero exit' );
     like( $version_bogus->{stdout} . $version_bogus->{stderr}, qr/usage/i, 'D2: d2 version --bogus867 prints usage' );
     unlike( $version_bogus->{stdout}, qr/^\d+\.\d+\s*$/m, 'D2: d2 version --bogus867 does not print the version as if the option were ignored' );
+
+    # The serve road, staged so it can really start in this throwaway
+    # HOME: unique web and companion (websocket) ports derived from this
+    # process, written into the home's own config before any serve runs.
+    # The default companion port is a box-wide rendezvous, so an
+    # unstaged serve can fail at staging for a reason that is not this
+    # family's defect; the staged ports make the road's own behaviour
+    # the only variable. Every serve run below is followed by a stop in
+    # the same home, so no started service outlives its run.
+    my $serve_port = 22000 + ( $$ % 3000 ) * 2;
+    my $serve_ws_port = $serve_port + 1;
+    write_file(
+        File::Spec->catfile( $home, '.developer-dashboard', 'config', 'config.json' ),
+        "{\n   \"web\" : {\n      \"host\" : \"127.0.0.1\",\n      \"port\" : $serve_port,\n      \"websocket_port\" : $serve_ws_port,\n      \"workers\" : 1\n   }\n}\n",
+    );
+
+    my $serve_clean = run_d2( args => [ 'serve', '--port', $serve_port ] );
+    my $serve_clean_stop = run_d2( args => ['stop'] );
+    is( $serve_clean->{exit}, 0, 'D2 control: d2 serve with a clean option set exits 0' );
+    like( $serve_clean->{stdout}, qr/"pid"\s*:/, 'D2 control: d2 serve prints the started service pid' );
+    is( $serve_clean_stop->{exit}, 0, 'D2 control: d2 stop stops the service the clean serve started' );
+
+    my $serve_bogus = run_d2( args => [ 'serve', '--bogus867', '--port', $serve_port ] );
+    run_d2( args => ['stop'] );    # hygiene: stop anything the bogus run started
+    ok( $serve_bogus->{exit} != 0, 'D2: d2 serve --bogus867 refuses with a non-zero exit' );
+    like( $serve_bogus->{stdout} . $serve_bogus->{stderr}, qr/Usage: d2 serve /, 'D2: d2 serve --bogus867 prints the serve usage' );
+    unlike( $serve_bogus->{stdout}, qr/"pid"\s*:/, 'D2: d2 serve --bogus867 does not proceed to start the service' );
 }
 
 # ---------------------------------------------------------------------------
@@ -336,8 +369,10 @@ throwaway HOME. D1: grep output labelled as standard input is identified
 as stdin and returned with exit 0, in the piped and dash forms, file
 controls unchanged. D2: an unrecognised option on the lifecycle roads
 (RuntimeControl stop, the core collector parser) refuses with usage
-instead of proceeding, and an option handed to version, which takes none,
-is not silently ignored. D3: an unknown action before or after help
+instead of proceeding, an option handed to version, which takes none,
+is not silently ignored, and the serve road - ruled in as the third
+road of the same defect - refuses with the serve usage instead of
+starting the service. D3: an unknown action before or after help
 prints the command's root help, names the unknown action and exits 1,
 matching the top-level road. D4: a directory command's own runner
 executes once, as the command, whatever its name. D5 residual: the
@@ -347,7 +382,9 @@ doctor process exit follows its report, non-zero when ok is 0.
 
 Each family was proven standing on master ddab0eaee by the 867
 investigation (867-map.md): grep died in its result parser on stdin
-output, unknown lifecycle options warned and proceeded with exit 0, help
+output, unknown lifecycle options warned and proceeded with exit 0 (the
+serve instance of that defect was proven live in the same pass: a bogus
+option warned and the server started), help
 after a bad positional died at exit 255, a run.pl directory runner
 executed twice (once as a hook, once as the command), and the doctor
 process exited 0 even when its own report said ok 0. Without pins, a fix
@@ -357,7 +394,8 @@ the warned-and-proceeded or died roads standing behind a green suite.
 =head1 WHEN TO USE
 
 Run this test when changing the open-file grep adapter, lifecycle or
-collector option parsing, the version command's argument handling, the
+collector option parsing, the serve branch's option parsing, the
+version command's argument handling, the
 help request road, the bin/d2 hook chain or directory runner resolution,
 or the doctor branch's exit handling.
 
@@ -367,8 +405,10 @@ Run C<prove -Ilib t/1318-issue867-cli-defects.t> from the repository
 root. The test builds no state outside its throwaway HOMEs: directory
 commands, hooks, a fake editor and doctor fixtures are all staged under
 File::Temp directories and removed on cleanup. On master ddab0eaee the
-designed shape is 29 red cells (the defect cells) against 26 green
-controls and premises; after the ruled fixes every cell is green.
+designed shape is 32 red cells (the defect cells) against 29 green
+controls and premises; after the ruled fixes every cell is green. The
+serve cells stage unique web and companion ports in the throwaway
+home's config and stop every service they start in the same home.
 
 =head1 WHAT USES IT
 
@@ -383,7 +423,8 @@ hooks are staged.
 The piped form C<printf 'needle\n' | d2 of --print grep needle> must
 return the stdin match with exit 0 instead of dying with "Unable to
 identify file in grep output". C<d2 stop --bogus867> must refuse with
-the stop usage and no status table. C<d2 files zzz867 help> must print
+the stop usage and no status table. C<d2 serve --bogus867> must refuse
+with the serve usage and print no service pid. C<d2 files zzz867 help> must print
 the files root help, name zzz867 and exit 1. A directory command whose
 runner is run.pl must append exactly one line to its counter per
 invocation. A doctor run whose JSON report carries ok 0 must exit
