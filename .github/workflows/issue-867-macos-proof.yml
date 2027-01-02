@@ -14,6 +14,7 @@ name: Issue 867 macOS fallback proof
 # stand as proof.
 on:
   pull_request:
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
