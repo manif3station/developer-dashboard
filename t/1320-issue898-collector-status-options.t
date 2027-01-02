@@ -108,16 +108,18 @@ sub run_status {
 {
     my ( $stdout, $stderr, $exit ) = run_status( 'pin898.collector', '--bogus898' );
     ok( $exit != 0 && $stderr =~ /Unknown option: bogus898/
-          && $stderr =~ /Usage: d2 collector status <name>/ && $stdout !~ /pin898\.collector/,
-        '898 defect: a trailing unrecognised option is refused the same way, and the status JSON is not printed' )
+          && $stderr =~ /Usage: d2 collector status <name>/ && $stdout !~ /pin898\.collector/
+          && $stdout !~ /\{\}/,
+        '898 defect: a trailing unrecognised option is refused the same way, and neither the status JSON nor an empty result is printed' )
       or diag "exit=$exit stdout=[$stdout] stderr=[$stderr]";
 }
 
 # Defect shape 2b: any trailing argument, option-shaped or not.
 {
     my ( $stdout, $stderr, $exit ) = run_status( 'pin898.collector', 'extra898' );
-    ok( $exit != 0 && $stderr =~ /Usage: d2 collector status <name>/ && $stdout !~ /pin898\.collector/,
-        '898 defect: a trailing positional argument dies with the status usage, non-zero, and the status JSON is not printed' )
+    ok( $exit != 0 && $stderr =~ /Usage: d2 collector status <name>/ && $stdout !~ /pin898\.collector/
+          && $stdout !~ /\{\}/,
+        '898 defect: a trailing positional argument dies with the status usage, non-zero, and neither the status JSON nor an empty result is printed' )
       or diag "exit=$exit stdout=[$stdout] stderr=[$stderr]";
 }
 
