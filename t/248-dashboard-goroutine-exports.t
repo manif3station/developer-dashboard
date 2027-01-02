@@ -4,8 +4,9 @@ use strict;
 use warnings;
 use Test::More;
 use Config ();
-plan skip_all => 'this perl is built without interpreter threads'
-  if !$Config::Config{useithreads};
+# Issue 710: no whole-file thread skip - only the plain go() cells
+# below skip on a threadless perl, each named at its plain go line.
+my $THREADLESS_710 = !$Config::Config{useithreads};
 
 use Developer::Dashboard;
 
@@ -46,9 +47,13 @@ for my $name (@api) {
 # completion and result travel on a named channel instead of a
 # shared scalar and a routine handle.
 channel( slot => 't248-count', 1 );
-go sub { channel( send => 't248-count', 1 ) };
-is( channel( receive => 't248-count' ), 1,
-    'a value crosses from a worker to the main thread on a named channel' );
+SKIP: {
+    skip 'plain go() perl_clone ground (issue 710): worker send on t248-count - plain go at line 53', 1
+        if $THREADLESS_710;
+    go sub { channel( send => 't248-count', 1 ) };
+    is( channel( receive => 't248-count' ), 1,
+        'a value crosses from a worker to the main thread on a named channel' );
+}
 
 our $named_call_count = 0;
 channel( slot => 't248-named', 1 );
@@ -56,9 +61,13 @@ sub _increment_dashboard_export_count {
     $named_call_count++;
     channel( send => 't248-named', $named_call_count );
 }
-go _increment_dashboard_export_count();
-is( channel( receive => 't248-named' ), 1,
-    'GoRoutine named-call shorthand is installed by the facade import' );
+SKIP: {
+    skip 'plain go() perl_clone ground (issue 710): named-call worker on t248-named - plain go at line 67', 1
+        if $THREADLESS_710;
+    go _increment_dashboard_export_count();
+    is( channel( receive => 't248-named' ), 1,
+        'GoRoutine named-call shorthand is installed by the facade import' );
+}
 
 channel( slot => 't248-ready', 1 );
 channel( send => 't248-ready', 'ready' );

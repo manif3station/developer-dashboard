@@ -11,6 +11,7 @@ use File::Spec;
 use IO::Socket::INET;
 use POSIX qw(setsid);
 use Scalar::Util qw(refaddr);
+use Time::Local qw(timegm);
 use Time::HiRes qw(sleep time);
 
 use Developer::Dashboard::Collector;
@@ -143,7 +144,7 @@ sub new {
 # Input: host, port, workers, ssl, and optional status.
 # Output: the state writer's true value or a propagated error.
 sub _write_web_starting_record {
-    my ( $self, $host, $port, $workers, $ssl, $status ) = @_;
+    my ( $self, $host, $port, $workers, $ssl, $status, $session ) = @_;
     $status = 'starting' if !defined $status;
     my %identity = $self->_record_identity_fields( $$, 'serve' );
     return 0 if !defined $identity{startticks} && !defined $identity{starttime};
@@ -154,9 +155,65 @@ sub _write_web_starting_record {
             started_at => _now_iso8601( tz => 'utc' ),
             status => $status, workers => $workers + 0,
             ssl => $ssl + 0,
+            %{ $session || {} },
             %identity,
         }
     );
+}
+
+# _web_session_flags(%args)
+# Issue 862: the serve session's editor and indicators values,
+# normalised for the web record. A key is carried only when the
+# caller defined it, so a start that never named the flags leaves
+# the record without them and the web app falls back to the
+# standing config for those keys, exactly as before.
+# Input: optional no_editor and no_indicators values.
+# Output: hash of the defined keys as 0 or 1 numbers.
+sub _web_session_flags {
+    my ( $self, %args ) = @_;
+    my %flags;
+    $flags{no_editor}     = $args{no_editor} ? 1 : 0     if defined $args{no_editor};
+    $flags{no_indicators} = $args{no_indicators} ? 1 : 0 if defined $args{no_indicators};
+    return %flags;
+}
+
+# _effective_web_workers($workers)
+# Issue 862, narrowed contract (proof 1622 ruling): the
+# Standalone server Plack uses on Windows serves a single
+# process whatever count it is handed, so on Windows the
+# effective worker count of any serve is 1. The web record
+# reports the effective count, and the satisfies comparison
+# is made effective-to-effective, so a standing Windows serve
+# is never churned for carrying the count it truly serves.
+# Off Windows the configured count is the effective count.
+# Input: a configured worker count.
+# Output: the effective worker count for this platform.
+sub _effective_web_workers {
+    my ( $self, $workers ) = @_;
+    return $workers if !defined $workers;
+    return 1 if is_windows() && $workers > 1;
+    return $workers + 0;
+}
+
+# _adopt_running_session_flags(%args)
+# Issue 862: a restart of a live session adopts the running
+# record's editor and indicators values unless the caller named
+# them itself - the flags were the session's, never the saved
+# config's, so the config cannot supply them on a restart.
+# Adoption reads only the liveness-pruned running record: a
+# record left standing by a crashed session is not a live
+# session speaking, and donates nothing.
+# Input: optional no_editor and no_indicators values.
+# Output: the input hash with any undefined key filled from the
+# running web record when that record carries it.
+sub _adopt_running_session_flags {
+    my ( $self, %args ) = @_;
+    return %args if defined $args{no_editor} && defined $args{no_indicators};
+    my $record = eval { $self->running_web } || {};
+    return %args if ref($record) ne 'HASH';
+    $args{no_editor}     = $record->{no_editor}     if !defined $args{no_editor}     && defined $record->{no_editor};
+    $args{no_indicators} = $record->{no_indicators} if !defined $args{no_indicators} && defined $record->{no_indicators};
+    return %args;
 }
 
 # _clear_own_web_starting_record()
@@ -197,6 +254,7 @@ sub start_web {
     my $ssl = $args{ssl} ? 1 : 0;
     die 'Worker count must be a positive integer' if $workers !~ /^\d+$/ || $workers < 1;
     my $foreground = $args{foreground} ? 1 : 0;
+    my %session = $self->_web_session_flags(%args);
 
     if ($foreground) {
         # Issue 479 hostile eight: a foreground serve is a
@@ -224,7 +282,7 @@ sub start_web {
         # running record itself, written early enough that a
         # stop during the build proves it; a failed build
         # clears it below. No second write replaces it.
-        $self->_write_web_starting_record( $host, $port, $workers, $ssl, 'running' )
+        $self->_write_web_starting_record( $host, $port, $workers, $ssl, 'running', \%session )
           or die "Dashboard foreground serve has no readable start token; no service was started\n";
         local $0 = $self->_web_process_title( $host, $port );
         my $server = eval { $self->{app_builder}->( host => $host, port => $port, workers => $workers, ssl => $ssl ) };
@@ -237,7 +295,7 @@ sub start_web {
         # a later stop proves it instead of guessing from a
         # title. Best effort beside the serve itself.
         eval { $self->{files}->write( 'web_pid', "$$\n" ); 1; };
-        my $companion_started = eval { $self->_start_websocket_companion($port); 1 };
+        my $companion_started = eval { $self->_start_websocket_companion( $port, $host, %session ); 1 };
         if ( !$companion_started ) {
             my $companion_error = $@ || 'the websocket companion did not start';
             $self->_clear_own_web_starting_record;
@@ -267,7 +325,7 @@ sub start_web {
     $running = undef if $running && ( $running->{pid} // 0 ) == $$;
     return $running->{pid}
       if $running
-      && $self->_running_web_satisfies_request( $running, $host, $port, $workers, $ssl );
+      && $self->_running_web_satisfies_request( $running, $host, $port, $workers, $ssl, %session );
 
     # Refuse over a standing service before SSL preparation can
     # rewrite the certificate files that service is using.
@@ -331,6 +389,7 @@ sub start_web {
             port    => $port,
             workers => $workers,
             ssl     => $ssl,
+            %session,
             starter_pid => $args{starter_pid},
         );
     }
@@ -340,11 +399,12 @@ sub start_web {
         port    => $port,
         workers => $workers,
         ssl     => $ssl,
+        %session,
         starter_pid => $args{starter_pid},
     );
 }
 
-# _start_websocket_companion($serving_port)
+# _start_websocket_companion($serving_port, $session_host, %session)
 # Starts the item 80 WebSocket server (Developer::Dashboard::WebSocket)
 # alongside the foreground web service, so the websocket lifecycle
 # follows the web: it starts with the web, on the web settings'
@@ -355,10 +415,19 @@ sub start_web {
 # its required wss endpoint is unavailable. A retained companion
 # is asked to start again so its own lifecycle check can detect a
 # retired serving loop and restart that generation.
-# Input: actual public HTTP or HTTPS serving port.
+# Input: actual public HTTP or HTTPS serving port, and the
+#        serve session's effective host when the caller is a
+#        serve (issue 862: the companion binds the session host,
+#        not the saved host a fresh Config would read; the value
+#        is handed over, never saved globally). The session's
+#        no_editor flag rides the same hand-over (issue 862):
+#        the companion's command gates take the session flag
+#        first, an explicit false included, with the saved
+#        setting only as fallback; it is handed over, never
+#        persisted.
 # Output: true when the companion is running, false when it is not.
 sub _start_websocket_companion {
-    my ( $self, $serving_port ) = @_;
+    my ( $self, $serving_port, $session_host, %session ) = @_;
     my $ssl = $ENV{DEVELOPER_DASHBOARD_WEB_SSL} ? 1 : 0;
     my $started = eval {
         my $server = $self->{websocket_server};
@@ -367,6 +436,8 @@ sub _start_websocket_companion {
             my %websocket_args = (
                 paths => $self->{paths},
                 ssl   => $ssl,
+                ( defined $session_host ? ( host => $session_host ) : () ),
+                ( defined $session{no_editor} ? ( no_editor => $session{no_editor} ) : () ),
             );
             my $public_port = defined $serving_port
               ? valid_port($serving_port)
@@ -1345,6 +1416,7 @@ sub _start_web_background {
         port    => $port,
         workers => $workers,
         ssl     => $ssl,
+        $self->_web_session_flags(%args),
         starter_pid => $args{starter_pid},
     );
     require Developer::Dashboard::GoRoutine;
@@ -1471,8 +1543,18 @@ sub _start_web_background {
         if ( defined $ws_port && $ws_port != $port && @listener_pids ) {
             my @ws_listeners = $self->_listener_pids_for_port($ws_port);
             if (@ws_listeners) {
+                # Issue 862: the contention is judged against
+                # this serve's own host - the session host the
+                # companion was handed and binds - not the
+                # configured host. A one-off or project-layer
+                # host differs from the saved one, and judging
+                # the saved address both misses a foreign
+                # listener on the address the companion
+                # actually bound and can fail this serve over
+                # a listener on an address its companion never
+                # sought.
                 my @contending = $self->_port_listeners_contending(
-                    $ws_port, $self->_configured_web_host, @ws_listeners );
+                    $ws_port, $host, @ws_listeners );
                 if (@contending) {
                     my @ws_foreign =
                       $self->_foreign_listener_pids( $pid, @contending );
@@ -1563,6 +1645,7 @@ sub _start_web_background {
                     status       => 'running',
                     workers      => $workers + 0,
                     ssl          => $ssl + 0,
+                    $self->_web_session_flags(%args),
                     %{$identity},
                 };
                 return $self->_publish_spawned_web_state( $state, $pid, $anchor );
@@ -1618,7 +1701,24 @@ sub _start_web_windows_background {
     # the spawn, still lands inside it. The count stands
     # whole beside it, whichever bound is reached first,
     # and an earlier restart deadline still wins below.
-    my $poll_deadline = time() + 33;
+    # Issue 862: the 33s cap is a PLAIN start's bound. Inside
+    # _restart_web_with_retry it silently overrode the
+    # restart's own 90s budget: every poll on Windows pays
+    # real enumeration (netstat, plus PowerShell identity
+    # reads of seconds each), and a proceeding serve - SSL
+    # pair preparation, companion and backend spawn - that
+    # needs longer than 33s to stand was torn down at the
+    # cap and respawned from zero on every attempt, so no
+    # attempt could ever be accepted and the loop died on
+    # its budget with the listener never ready (proof 1623,
+    # t/1304 tests 28 and 35, the same burn at both heads).
+    # A governing restart deadline is the caller's chosen
+    # budget for the whole restart, attempts included, so
+    # it governs this poll too; the 33s cap binds only a
+    # start no restart is driving.
+    my $poll_deadline = defined $self->{_restart_deadline}
+      ? $self->{_restart_deadline}
+      : time() + 33;
 
     my $keep_prepared = defined $args{starter_pid}
       && $args{starter_pid} =~ /\A\d+\z/;
@@ -1634,6 +1734,7 @@ sub _start_web_windows_background {
         port    => $port,
         workers => $workers,
         ssl     => $ssl,
+        $self->_web_session_flags(%args),
         starter_pid => $args{starter_pid},
     );
     my $pid;
@@ -1787,6 +1888,7 @@ sub _start_web_windows_background {
             status       => 'running',
             workers      => $workers + 0,
             ssl          => $ssl + 0,
+            $self->_web_session_flags(%args),
             %{$identity},
         };
         return $self->_publish_spawned_web_state( $state, $pid, $anchor );
@@ -1821,13 +1923,51 @@ sub _start_web_windows_background {
 # and ssl flag.
 # Output: boolean true when the running service already satisfies the request.
 sub _running_web_satisfies_request {
-    my ( $self, $running, $host, $port, $workers, $ssl ) = @_;
+    my ( $self, $running, $host, $port, $workers, $ssl, %session ) = @_;
     return 0 if !defined $running->{host} || !defined $running->{port};
     return 0 if $running->{host} ne $host;
     return 0 if $running->{port} != $port;
-    return 0 if defined $running->{workers} && $running->{workers} != $workers;
+    # Issue 862, narrowed contract: the worker comparison is
+    # effective-to-effective - on Windows the record carries
+    # the count the serve truly runs (1), and a request naming
+    # a saved or project count above one is satisfied by it.
+    return 0 if defined $running->{workers}
+      && $self->_effective_web_workers( $running->{workers} ) != $self->_effective_web_workers($workers);
     return 0 if defined $running->{ssl} && $running->{ssl} != $ssl;
+    # Issue 862: the session flags compare effective against
+    # effective, per flag, on the same terms as the workers
+    # comparison above and the web app's own read: a side's
+    # effective value is its flag when it carries one, else
+    # the standing config's. Comparing only when both sides
+    # carry the key let a flagless request be satisfied by a
+    # session whose record disables the editor it never asked
+    # about, and an explicit flag by a session whose record
+    # carries no key over a config that enables it.
+    for my $key (qw(no_editor no_indicators)) {
+        return 0
+          if $self->_session_flag_effective_value( $running->{$key}, $key )
+          != $self->_session_flag_effective_value( $session{$key}, $key );
+    }
     return 1;
+}
+
+# _session_flag_effective_value($value, $key)
+# Issue 862: the effective value of one session flag for one
+# side of the satisfies comparison - the side's own flag when
+# it carries one, else the standing config's value for the
+# key, which is the value the web app itself serves by when
+# the session record carries no key. An unreadable config
+# answers false, so two keyless sides still compare equal.
+# Input: the side's flag value or undef, and the flag key.
+# Output: 0 or 1.
+sub _session_flag_effective_value {
+    my ( $self, $value, $key ) = @_;
+    return $value ? 1 : 0 if defined $value;
+    my $config = $self->{config};
+    return 0 if !$config;
+    my $settings = eval { $config->web_settings };
+    return 0 if !$settings || ref($settings) ne 'HASH';
+    return $settings->{$key} ? 1 : 0;
 }
 
 # _state_settle_polls()
@@ -2096,7 +2236,7 @@ sub running_web {
 # _identity_rows()
 # One process listing carrying pid, ppid, ticks and started
 # where the platform supplies them. If procfs is absent on a
-# POSIX platform, use the runner's shared process census.
+# POSIX platform, use ps before the runner's shared census.
 # Input: RuntimeManager object. Output: array reference, or
 # undef where no listing could be read.
 sub _identity_rows {
@@ -5598,15 +5738,17 @@ sub _managed_ajax_processes {
 # and signal its group unvalidated.
 # Input: none.
 # Output: array reference of hash references with pid, ppid,
-# pgid, state, started and ticks keys, or undef when the
-# listing failed. The ticks are the row's raw start ticks,
-# the boot-time-independent half of its identity: a record
-# that carries its own ticks validates against them in
-# preference to the boot-carried epoch (issue 343,
+# pgid, state and started keys, plus ticks on procfs hosts;
+# undef when neither procfs nor a complete POSIX ps listing
+# can be trusted. POSIX ps start times are normalized to UTC
+# epochs. Procfs ticks are the boot-time-independent half
+# of identity: a record carrying ticks validates against
+# them in preference to the boot-carried epoch (issue 343,
 # CodeRabbit finding 4903789162).
 sub _proc_tree_rows {
     my ($self) = @_;
     my @rows;
+    return $self->_posix_process_tree_rows if !$self->_procfs_available && !is_windows();
     return if !$self->_procfs_available;
     my $btime;
     if ( open my $boot_fh, '<', "$PROCFS_ROOT/stat" ) {
@@ -5638,6 +5780,58 @@ sub _proc_tree_rows {
             ticks   => $f[19] + 0,
         };
     }
+    return \@rows;
+}
+
+# _posix_process_tree_rows()
+# Reads the POSIX process table when procfs is unavailable, including macOS.
+# Input: RuntimeManager object reference.
+# Output: an array reference of pid, parent pid, process group, state and UTC
+# start-time records, or undef when the listing cannot be trusted. Kernel
+# rows with pid or process group zero are ignored before start-time parsing.
+sub _posix_process_tree_rows {
+    my ($self) = @_;
+    local $ENV{LC_ALL} = 'C';
+    local $ENV{TZ} = 'UTC';
+    my ( $stdout, $stderr, $exit ) = capture {
+        _bounded_system 'ps', '-axo', 'pid=,ppid=,pgid=,stat=,lstart=';
+        return $? >> 8;
+    };
+    return if !defined $exit || $exit != 0 || !defined $stdout || $stdout eq '';
+
+    my %month = (
+        Jan => 0, Feb => 1, Mar => 2, Apr => 3, May => 4, Jun => 5,
+        Jul => 6, Aug => 7, Sep => 8, Oct => 9, Nov => 10, Dec => 11,
+    );
+    my @rows;
+    for my $line ( split /\n/, $stdout ) {
+        next if $line =~ /^\s*\z/;
+        my ( $row_pid, $row_pgid ) =
+          $line =~ /^\s*(\d+)\s+\d+\s+(\d+)\b/;
+        next if defined $row_pid && ( $row_pid < 1 || $row_pgid < 1 );
+        my ( $pid, $ppid, $pgid, $state, $dow, $mon, $day, $hour, $minute, $second, $year ) =
+          $line =~ /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})\s*\z/;
+        return if !defined $year;
+        my $started = eval { timegm( $second, $minute, $hour, $day, $month{$mon}, $year ) };
+        return if $@ || !defined $started;
+        my @utc = gmtime($started);
+        my @weekday = qw(Sun Mon Tue Wed Thu Fri Sat);
+        return if $utc[ 5 ] + 1900 != $year
+          || $utc[4] != $month{$mon}
+          || $utc[3] != $day
+          || $utc[2] != $hour
+          || $utc[1] != $minute
+          || $utc[0] != $second
+          || $weekday[ $utc[6] ] ne $dow;
+        push @rows, {
+            pid     => $pid + 0,
+            ppid    => $ppid + 0,
+            pgid    => $pgid + 0,
+            state   => substr( $state, 0, 1 ),
+            started => $started,
+        };
+    }
+    return if !@rows;
     return \@rows;
 }
 
@@ -7602,6 +7796,7 @@ sub serve_all {
                 port       => $port,
                 workers    => $workers,
                 ssl        => $ssl,
+                $self->_web_session_flags(%args),
                 starter_pid => $args{starter_pid},
             );
         };
@@ -7625,6 +7820,7 @@ sub serve_all {
         port     => $port,
         workers  => $workers,
         ssl      => $ssl,
+        $self->_web_session_flags(%args),
         starter_pid => $args{starter_pid},
     );
     my @collectors = $self->start_collectors;
@@ -8243,6 +8439,10 @@ sub restart_all {
         $workers = $args{workers};
     }
     my $ssl = $args{ssl} ? 1 : 0;
+    # Issue 862: adopt the running record's session flags before
+    # the stop takes the record down, unless the caller named them.
+    my %session = $self->_adopt_running_session_flags(
+        $self->_web_session_flags(%args) );
     my %progress_args = defined $args{progress} ? ( progress => $args{progress} ) : ();
     my $stopped = $self->stop_all(%progress_args);
     my @collector_results = @{ $stopped->{collector_results} || [] };
@@ -8305,6 +8505,7 @@ sub restart_all {
         port     => $port,
         workers  => $workers,
         ssl      => $ssl,
+        %session,
         %progress_args,
     );
     return {
@@ -8416,6 +8617,10 @@ sub restart_target {
     );
 
     if ( $scope eq 'web' ) {
+        # Issue 862: as restart_all - the running record's session
+        # flags are adopted before the stop, unless named here.
+        my %session = $self->_adopt_running_session_flags(
+            $self->_web_session_flags(%args) );
         my $pid = $self->stop_web( progress => $args{progress} );
 
         # Issue 479 hostile nine A2, as restart_all: 0 left a
@@ -8449,6 +8654,7 @@ sub restart_target {
             port     => $port,
             workers  => $workers,
             ssl      => $ssl,
+            %session,
             progress => $args{progress},
         );
         $result{stopped_web_pid} = $pid;
@@ -8536,6 +8742,13 @@ sub restart_target {
         port     => $port,
         workers  => $workers,
         ssl      => $ssl,
+        # Issue 862: the session flags a caller named ride the
+        # all-scope call too, a defined false included - dropping
+        # them here left restart_all's adoption to re-apply the
+        # old record's values over the caller's explicit word,
+        # the opposite of what the web scope does above.
+        ( defined $args{no_editor}     ? ( no_editor     => $args{no_editor} )     : () ),
+        ( defined $args{no_indicators} ? ( no_indicators => $args{no_indicators} ) : () ),
         progress => $args{progress},
     );
     $result{stopped} = $restarted->{stopped};
@@ -10766,7 +10979,8 @@ sub _run_web_child {
     $ENV{DEVELOPER_DASHBOARD_WEB_SSL}     = $ssl;
     my $prepared_state = eval { $self->web_state } || {};
     my $preserve_prepared = $self->_valid_prepared_serve_record( $prepared_state, $host, $port );
-    my $child_record_written = $self->_write_web_starting_record( $host, $port, $workers, $ssl );
+    my %session = $self->_web_session_flags(%args);
+    my $child_record_written = $self->_write_web_starting_record( $host, $port, $workers, $ssl, undef, \%session );
     # A child that can prove its own token has replaced the handoff with its
     # own starting record. Subsequent status writes must follow that identity,
     # not the now-obsolete starter snapshot.
@@ -11209,6 +11423,16 @@ sub _write_web_state {
             }
         }
     }
+    # Issue 862, narrowed contract: the web record reports the
+    # effective worker count for this platform - on Windows a
+    # serve proceeds single-process whatever saved or project
+    # count it was handed, and the record says so, never the
+    # configured count it cannot honour.
+    if ( defined $payload->{workers} ) {
+        my $effective = $self->_effective_web_workers( $payload->{workers} );
+        $payload = { %$payload, workers => $effective }
+          if $effective != $payload->{workers};
+    }
     $payload = $self->_complete_record_or_no_pid( $payload, 'serve' );
     my $tmp = $self->_pending_web_state_file($file);
     open my $fh, '>:raw', $tmp or die "Unable to write $tmp: $!";
@@ -11514,6 +11738,19 @@ sub _background_web_command {
         $args{workers},
     );
     push @command, '--ssl' if $args{ssl};
+    # Issue 862: a defined false ssl rides the command line too -
+    # the foreground child initialises its ssl from the saved
+    # settings, so an unforwarded false would be re-read there as
+    # the saved value and the detached serve would serve SSL the
+    # session refused.
+    push @command, '--no-ssl' if defined $args{ssl} && !$args{ssl};
+    # Issue 862: the session's editor and indicators values ride
+    # the same command line as host, port, workers and ssl, so the
+    # foreground child writes them into its own web record.
+    push @command, '--no-editor' if $args{no_editor};
+    push @command, '--editor' if defined $args{no_editor} && !$args{no_editor};
+    push @command, '--no-indicators' if $args{no_indicators};
+    push @command, '--indicators' if defined $args{no_indicators} && !$args{no_indicators};
     push @command, '--starter-pid', $args{starter_pid}
       if defined $args{starter_pid} && $args{starter_pid} =~ /\A\d+\z/;
     return @command;
@@ -13452,6 +13689,7 @@ sub _restart_web_with_retry {
     for my $attempt ( 1 .. $attempts ) {
         my $pid = eval { $self->start_web(
             host => $host, port => $port, workers => $workers, ssl => $ssl,
+            $self->_web_session_flags(%args),
             starter_pid => $args{starter_pid} ) };
         my $error = $@;
         if ( defined $pid ) {
@@ -13484,7 +13722,12 @@ sub _restart_web_with_retry {
         # whatever else its wording carries - one spawn, both
         # generations named, no silent re-run onto the new
         # one. Ordinary transient failures still retry.
+        # Issue 862, narrowed contract: a workers refusal is
+        # deterministic, not a transient start failure - it
+        # reaches the caller as itself at once and is never
+        # retried into a restart-budget burn (proof 1622).
         my $retryable_error = $error !~ /generation changed/
+          && $error !~ /refuses workers=/
           && $error =~ /Address already in use|Unable to confirm dashboard web service stayed running|Unable to start dashboard web service/;
         $self->_progress_emit(
             $progress,

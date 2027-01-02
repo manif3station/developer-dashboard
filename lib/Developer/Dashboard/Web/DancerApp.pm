@@ -42,6 +42,17 @@ sub _load_skill_dashboard_modules {
     die "Unable to find the DeveloperDashboard Dancer2 application for skill routes\n" if !$dancer_app;
     my %routes_before = map { $_ => [ @{ $dancer_app->routes->{$_} || [] } ] } keys %{ $dancer_app->routes };
 
+    # Issue 863: the before hooks standing before any skill
+    # module loads, so the ones a skill module adds can be told
+    # apart from the app's own afterwards. An app that cannot
+    # report its hooks (a stand-in in coverage tests) has no
+    # real skill hooks to shield and is left exactly as it was.
+    my %hook_before_load;
+    if ( $dancer_app->can('hooks') ) {
+        my $hooks_before_load = $dancer_app->hooks->{'core.app.before_request'} || [];
+        %hook_before_load = map { refaddr($_) => 1 } @{$hooks_before_load};
+    }
+
     my @loaded;
     for my $entry ( $paths->nested_skill_entries ) {
         next if ref($entry) ne 'HASH' || !defined $entry->{dir} || $entry->{dir} eq '';
@@ -66,6 +77,36 @@ sub _load_skill_dashboard_modules {
         };
         die "Unable to load skill Dashboard module '$real_module': $@" if !$loaded;
         push @loaded, $real_module;
+    }
+
+    # Issue 863: a skill authorisation hook must never reach
+    # the built-in favicon and login routes. Each before hook a
+    # skill module just registered is wrapped so it steps aside
+    # on those two paths and runs everywhere else, its own
+    # skill routes included: shielding the built-ins never
+    # disarms the hook where it belongs. Hooks that stood
+    # before the load keep their exact shape.
+    if ( $dancer_app->can('hooks') && $dancer_app->can('replace_hook') ) {
+        my $hooks_now = $dancer_app->hooks->{'core.app.before_request'} || [];
+        my @shielded_hooks;
+        my $wrapped_any = 0;
+        for my $hook_code ( @{$hooks_now} ) {
+            if ( $hook_before_load{ refaddr($hook_code) } ) {
+                push @shielded_hooks, $hook_code;
+                next;
+            }
+            $wrapped_any = 1;
+            my $original = $hook_code;
+            push @shielded_hooks, sub {
+                my ($context) = @_;
+                my $request = ref($context) && $context->can('request') ? $context->request : undef;
+                my $path    = $request ? $request->path : undef;
+                return if defined $path && ( $path eq '/favicon.ico' || $path eq '/login' );
+                return $original->(@_);
+            };
+        }
+        $dancer_app->replace_hook( 'core.app.before_request', \@shielded_hooks )
+          if $wrapped_any;
     }
 
     my @skill_routes;

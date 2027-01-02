@@ -5,10 +5,13 @@ use warnings;
 
 use Capture::Tiny qw(capture);
 use File::Spec;
+use File::Path qw(make_path);
+use File::Temp qw(tempdir);
 use IPC::Open2;
 use JSON::XS qw(encode_json decode_json);
-use POSIX qw(_exit);
+use POSIX qw(_exit WNOHANG);
 use Test::More;
+use Time::Local qw(timegm);
 use Time::HiRes qw(time sleep);
 
 use lib 'lib';
@@ -244,6 +247,75 @@ my ( $already_down_exit ) = run_lifecycle( 'stop', {
 } );
 is( $already_down_exit, 0, 'already-down entities remain a successful stop' );
 
+my $ps_runtime = bless {}, 'Developer::Dashboard::RuntimeManager';
+my $ps_fixture = join "\n",
+  '  101     1   101 S Mon Dec 21 10:11:12 2026',
+  '  102   101   101 S Mon Dec 21 10:11:13 2026',
+  '';
+my $expected_ps_rows = [
+    {
+        pid     => 101,
+        ppid    => 1,
+        pgid    => 101,
+        state   => 'S',
+        started => timegm( 12, 11, 10, 21, 11, 2026 ),
+    },
+    {
+        pid     => 102,
+        ppid    => 101,
+        pgid    => 101,
+        state   => 'S',
+        started => timegm( 13, 11, 10, 21, 11, 2026 ),
+    },
+];
+{
+    no warnings qw(redefine once);
+    my $bounded_ps_called = 0;
+    local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return 0; };
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0; };
+    local *Developer::Dashboard::RuntimeManager::_bounded_system = sub {
+        $bounded_ps_called++;
+        print $ps_fixture;
+        $? = 0;
+        return 0;
+    };
+    my $ps_rows = $ps_runtime->_proc_tree_rows;
+    is_deeply( $ps_rows, $expected_ps_rows,
+        'a POSIX process listing supplies parent, group, state and exact start tokens without procfs' );
+    ok( $bounded_ps_called,
+        'the POSIX process census uses the bounded external-command path' );
+    local *Developer::Dashboard::RuntimeManager::_bounded_system = sub {
+        $? = 256;
+        return $?;
+    };
+    ok( !defined $ps_runtime->_proc_tree_rows,
+        'a failed POSIX process listing remains unavailable rather than an empty census' );
+    local *Developer::Dashboard::RuntimeManager::_bounded_system = sub {
+        print "101 1 101 S not-a-start-time\n";
+        $? = 0;
+        return 0;
+    };
+    ok( !defined $ps_runtime->_proc_tree_rows,
+        'a malformed POSIX process row invalidates the census instead of being skipped' );
+    local *Developer::Dashboard::RuntimeManager::_bounded_system = sub {
+        print "101 1 101 S Mon Feb 31 10:11:12 2026\n";
+        $? = 0;
+        return 0;
+    };
+    ok( !defined $ps_runtime->_proc_tree_rows,
+        'a normalised invalid calendar date cannot become a process start token' );
+    local *Developer::Dashboard::RuntimeManager::_bounded_system = sub {
+        print
+          "0 0 0 S kernel-task-no-start-token\n"
+          . "101 1 101 S Mon Dec 21 10:11:12 2026\n"
+          . "102 1 0 S helper-no-start-token\n";
+        $? = 0;
+        return 0;
+    };
+    is_deeply( $ps_runtime->_proc_tree_rows, [ $expected_ps_rows->[0] ],
+        'pid-zero and pgid-zero kernel rows are skipped while valid rows remain judgeable' );
+}
+
 my ( $no_collectors_exit ) = run_lifecycle( 'stop', {
     action     => 'stop',
     scope      => 'collector',
@@ -310,7 +382,7 @@ my $bound = Local::Issue574::BoundRuntime->new( 1, 12 );
 my $elapsed_bound = 0;
 {
     no warnings qw(redefine once);
-    local *Developer::Dashboard::RuntimeManager::sleep = sub {
+    local *Developer::Dashboard::RuntimeManager::_charged_sleep = sub {
         $elapsed_bound += $_[0];
         $bound->{clock} += $_[0];
         return 0;
@@ -419,9 +491,9 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'native macOS helper integration requires macOS', 4 if $^O ne 'darwin';
+    skip 'native macOS helper integration requires macOS', 23 if $^O ne 'darwin';
     my $helper = File::Spec->catfile( 'blib', 'arch', 'auto', 'Developer', 'Dashboard', 'system_menu_helper' );
-    skip "native macOS helper was not built at $helper", 4 if !-x $helper;
+    skip "native macOS helper was not built at $helper", 23 if !-x $helper;
     my $start_helper = sub {
         my ( $out, $in );
         my $pid = open2( $out, $in, $helper );
@@ -455,10 +527,349 @@ SKIP: {
     ok( $presented, 'native macOS helper reports the detail window presented' );
     is( $presented->{name}, 'Issue 574 proof', 'detail presentation identifies the opened item' );
     ok( $presented->{layout_complete}, 'detail presentation confirms complete layout' );
-    $send->( $in, { op => 'stop' } );
+
+    # A fixture foreground owns the native helper and opens its detail through
+    # that helper's JSON protocol. It publishes its PID with the same
+    # FileRegistry and serve identity fields as production startup, allowing
+    # public d2 stop to exercise RuntimeManager's real process-family census.
+    require Developer::Dashboard::GoRoutine;
+    require Developer::Dashboard::PathRegistry;
+    require Developer::Dashboard::FileRegistry;
+    require IO::Socket::INET;
+    my $repo = File::Spec->rel2abs('.');
+    my $d2 = File::Spec->catfile( $repo, 'bin', 'd2' );
+    my $fixture = tempdir( CLEANUP => 1 );
+    my $configs = File::Spec->catdir( $fixture, 'configs' );
+    make_path($configs);
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = '';
+    my $state_base = File::Spec->catdir( $fixture, 'state-base' );
+    local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $state_base;
+    my $paths = Developer::Dashboard::PathRegistry->new(
+        home => $fixture, cwd => $fixture );
+    my $files = Developer::Dashboard::FileRegistry->new(paths => $paths);
+    my $state_root = $paths->state_root;
+    my $runtime_layers = join "\n", $paths->runtime_layers;
+    my $census_runtime = bless { files => $files, paths => $paths },
+      'Developer::Dashboard::RuntimeManager';
+    # free_port() returns a currently unused loopback port for the isolated
+    # fixture's web state and configuration.
+    my $free_port = sub {
+        my $socket = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1 )
+          or die "allocate Issue 574 fixture port: $!\n";
+        my $port = $socket->sockport;
+        close $socket or die "close Issue 574 fixture port: $!\n";
+        return $port;
+    };
+    my $service_script = File::Spec->catfile( $fixture, 'service-fixture.pl' );
+    open my $script_fh, '>', $service_script
+      or die "write Issue 574 service fixture: $!\n";
+    print {$script_fh} <<'SERVICE_FIXTURE' or die "write Issue 574 service fixture: $!\n";
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use IPC::Open2;
+use IO::Select;
+use IO::Socket::INET;
+use JSON::XS qw(encode_json decode_json);
+use POSIX qw(WNOHANG);
+use Time::HiRes ();
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::RuntimeManager;
+my ($helper, $ready_file, $generation, $port) = @ARGV;
+my $listener = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1', LocalPort => $port, Listen => 5, ReuseAddr => 1 )
+  or die "open Issue 574 fixture service listener: $!\n";
+my ($helper_out, $helper_in);
+my $helper_pid = open2($helper_out, $helper_in, $helper);
+my $helper_reaped = 0;
+sub stop_helper {
+    return if !$helper_pid || $helper_reaped;
+    kill 'TERM', $helper_pid;
+    my $deadline = Time::HiRes::time() + 5;
+    my $waited = 0;
+    while (Time::HiRes::time() < $deadline) {
+        $waited = waitpid( $helper_pid, WNOHANG );
+        last if $waited != 0;
+        select undef, undef, undef, 0.05;
+    }
+    if ( $waited == 0 ) {
+        kill 'KILL', $helper_pid;
+        waitpid( $helper_pid, 0 );
+    }
+    $helper_reaped = 1;
+}
+END {
+    stop_helper();
+    unlink $ready_file if defined $ready_file;
+}
+select((select($helper_in), $| = 1)[0]);
+print {$helper_in} encode_json({
+    op => 'run', items => [{name => 'Issue 574 service helper', icon => 'D', detail => "live service detail\n"}]
+}), "\n" or die "write helper run command: $!\n";
+print {$helper_in} encode_json({op => 'detail', name => 'Issue 574 service helper'}), "\n"
+  or die "write helper detail command: $!\n";
+my $deadline = Time::HiRes::time() + 10;
+my $presented = 0;
+while (Time::HiRes::time() < $deadline) {
+    my $ready = IO::Select->new($helper_out)->can_read(0.2);
+    next if !$ready;
+    my $line = <$helper_out>;
+    next if !defined $line;
+    my $event = eval { decode_json($line) };
+    if (ref($event) eq 'HASH' && ($event->{event} || '') eq 'detail-presented') {
+        $presented = 1;
+        last;
+    }
+}
+die "native helper detail did not present\n" if !$presented;
+my $paths = Developer::Dashboard::PathRegistry->new;
+my $files = Developer::Dashboard::FileRegistry->new(paths => $paths);
+my $runtime = bless { files => $files, paths => $paths }, 'Developer::Dashboard::RuntimeManager';
+    my %identity = $runtime->_record_identity_fields($$, 'serve');
+$runtime->_write_web_state({
+        %identity, pid => $$, status => 'running', host => '127.0.0.1',
+    port => $port, workers => 1, ssl => 0, generation => $generation,
+});
+open my $path_diag_fh, '>', "$ready_file.paths"
+  or die "write fixture path diagnostic: $!\n";
+print {$path_diag_fh} encode_json({
+    home => $paths->home,
+    runtime_root => $paths->runtime_root,
+    state_root => $paths->state_root,
+    web_state => $files->web_state,
+    runtime_layers => [ $paths->runtime_layers ],
+    web_state_record => $runtime->web_state,
+}) or die "write fixture path diagnostic: $!\n";
+close $path_diag_fh or die "close fixture path diagnostic: $!\n";
+open my $ready_fh, '>', $ready_file or die "write fixture ready file: $!\n";
+print {$ready_fh} "$$ $helper_pid\n" or die "write fixture ready file: $!\n";
+close $ready_fh or die "close fixture ready file: $!\n";
+$SIG{TERM} = sub {
+    stop_helper();
+    unlink $ready_file;
+    exit 0;
+};
+sleep 1 while 1;
+SERVICE_FIXTURE
+    close $script_fh or die "close Issue 574 service fixture: $!\n";
+    # start_fixture($generation) starts a foreground-shaped service process
+    # and its native helper, then returns their registered process ids and
+    # readiness file path.
+    my $start_fixture = sub {
+        my ($generation) = @_;
+        my $port = $free_port->();
+        my $ready_file = File::Spec->catfile( $fixture, "$generation.ready" );
+        my $config_file = File::Spec->catfile( $configs, 'config.json' );
+        open my $config_fh, '>', $config_file or die "write Issue 574 config: $!\n";
+        print {$config_fh} encode_json({ web => { host => '127.0.0.1', port => $port,
+            workers => 1, ssl => JSON::XS::false }, collectors => [] })
+          or die "write Issue 574 config: $!\n";
+        close $config_fh or die "close Issue 574 config: $!\n";
+        local $ENV{HOME} = $fixture;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $configs;
+        my $service = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$repo/blib/arch", "-I$repo/blib/lib", "-I$repo/lib",
+              $service_script, File::Spec->rel2abs($helper), $ready_file, $generation, $port ],
+            { cwd => $fixture,
+              env => { HOME => $fixture,
+                DEVELOPER_DASHBOARD_CONFIGS => $configs,
+                DEVELOPER_DASHBOARD_STATE_ROOT => $state_base,
+                DEVELOPER_DASHBOARD_WEB_SERVICE => 1,
+                DEVELOPER_DASHBOARD_RUNTIME_ROOT => $state_root,
+                DEVELOPER_DASHBOARD_RUNTIME_LAYERS => $runtime_layers },
+              stdout => File::Spec->catfile( $fixture, "$generation.service.out" ),
+              stderr => File::Spec->catfile( $fixture, "$generation.service.err" ) } );
+        push @native_test_children, $service;
+        my $deadline = time + 15;
+        while ( time < $deadline && !-f $ready_file ) {
+            last if waitpid( $service, WNOHANG ) == $service;
+            select undef, undef, undef, 0.1;
+        }
+        my $record = '';
+        if ( open my $ready_fh, '<', $ready_file ) {
+            $record = <$ready_fh> // '';
+            close $ready_fh;
+        }
+        if ( $record eq '' ) {
+            my $service_error = File::Spec->catfile( $fixture, "$generation.service.err" );
+            if ( open my $error_fh, '<', $service_error ) {
+                local $/;
+                my $error = <$error_fh> // '';
+                close $error_fh;
+                diag "Issue 574 service fixture stderr: $error" if $error ne '';
+            }
+        }
+        my ($service_pid, $owned_helper_pid) = $record =~ /\A([0-9]+) ([0-9]+)\s*\z/;
+        die "Issue 574 fixture ready record did not contain both pids\n"
+          if !defined $service_pid || !defined $owned_helper_pid;
+        die "Issue 574 fixture service identity did not match its spawned pid\n"
+          if $service_pid != $service;
+        push @native_test_children, $owned_helper_pid if $owned_helper_pid;
+        return ( $service_pid, $owned_helper_pid, $ready_file );
+    };
+    # stop_fixture($generation, $service_pid, $helper_pid) runs public d2 stop,
+    # then returns its exit verdict, decoded result and native family census.
+    my $stop_fixture = sub {
+        my ( $generation, $service_pid, $helper_pid ) = @_;
+        local $ENV{HOME} = $fixture;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $configs;
+        local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $state_base;
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $state_root;
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = $runtime_layers;
+        my $out = File::Spec->catfile( $fixture, "$generation.stop.out" );
+        my $err = File::Spec->catfile( $fixture, "$generation.stop.err" );
+        my $stopper = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, $d2, 'stop', 'web', '--output', 'json' ],
+            { cwd => $fixture, stdout => $out, stderr => $err } );
+        push @native_test_children, $stopper;
+        my $deadline = time + 60;
+        my $finished;
+        while ( time < $deadline ) {
+            my $waited = waitpid( $stopper, WNOHANG );
+            if ( $waited == $stopper ) {
+                $finished = $? == 0 ? 1 : 0;
+                last;
+            }
+            select undef, undef, undef, 0.1;
+        }
+        if ( !defined $finished ) {
+            kill 'TERM', $stopper;
+            my $term_deadline = time + 5;
+            while ( time < $term_deadline && waitpid( $stopper, WNOHANG ) == 0 ) {
+                select undef, undef, undef, 0.1;
+            }
+            kill 'KILL', $stopper if waitpid( $stopper, WNOHANG ) == 0;
+            waitpid( $stopper, 0 );
+        }
+        my $json = '';
+        if ( open my $out_fh, '<', $out ) {
+            local $/;
+            $json = <$out_fh> // '';
+            close $out_fh;
+        }
+        my $result = eval { decode_json($json) };
+        my $web_status = ref($result) eq 'HASH' && ref($result->{web}) eq 'HASH'
+          ? $result->{web}{status} : undef;
+        if ( !defined $web_status || $web_status ne 'stopped' ) {
+            my $current_state = $census_runtime->web_state;
+            my $path_diag = '';
+            if ( open my $path_diag_fh, '<', "$fixture/$generation.ready.paths" ) {
+                local $/;
+                $path_diag = <$path_diag_fh> // '';
+                close $path_diag_fh;
+            }
+            diag "Issue 574 d2 stop result: $json";
+            diag "Issue 574 fixture web state: "
+              . ( ref($current_state) eq 'HASH' ? encode_json($current_state) : 'unavailable' );
+            diag "Issue 574 service path and state: "
+              . ( $path_diag ne '' ? $path_diag : 'unavailable' );
+            diag "Issue 574 controller state path: " . $files->web_state;
+            my $raw_state = '';
+            if ( open my $raw_state_fh, '<', $files->web_state ) {
+                local $/;
+                $raw_state = <$raw_state_fh> // '';
+                close $raw_state_fh;
+            }
+            diag "Issue 574 raw state after stop: "
+              . ( $raw_state ne '' ? $raw_state : 'unavailable' );
+        }
+        if ( open my $err_fh, '<', $err ) {
+            local $/;
+            my $error = <$err_fh> // '';
+            close $err_fh;
+            diag "Issue 574 d2 stop stderr: $error" if $error ne '';
+        }
+        my $service_reaped = waitpid( $service_pid, WNOHANG ) == $service_pid;
+        my $rows = $census_runtime->_identity_rows;
+        my %visible = map { $_->{pid} => 1 } @{ $rows || [] };
+        my $service_gone = $service_reaped || !$visible{$service_pid};
+        my $helper_gone = !$visible{$helper_pid};
+        my $family_census_empty = defined $rows
+          && !$visible{$service_pid} && !$visible{$helper_pid};
+        @native_test_children = grep { $_ != $stopper } @native_test_children;
+        return ( $finished, $result, $service_gone, $helper_gone,
+            $family_census_empty );
+    };
+    my ( $service_one, $helper_one, $ready_one ) = $start_fixture->('first');
+    ok( $service_one && $helper_one,
+        'service fixture starts only after its owned helper reports detail-presented' );
+    BAIL_OUT('Issue 574 native service fixture did not start')
+      if !$service_one || !$helper_one;
+    ok( $service_one && $helper_one && $service_one != $helper_one,
+        'detail-presented helper is a distinct child of the registered foreground service' );
+    my ( $stopped_one, $result_one, $service_gone_one, $helper_gone_one,
+      $family_census_empty_one )
+      = $stop_fixture->( 'first', $service_one, $helper_one );
+    ok( $stopped_one, 'public d2 stop web exits successfully against the registered fixture' );
+    is( ref($result_one) eq 'HASH' && ref($result_one->{web}) eq 'HASH'
+          ? $result_one->{web}{status} : undef, 'stopped',
+        'public d2 stop confirms the native detail-open service family stopped' );
+    ok( $service_gone_one && $helper_gone_one,
+        'public d2 stop leaves neither the registered foreground nor its detail-open helper' );
+    ok( !-e File::Spec->catfile( $fixture, 'first.ready' ),
+        'confirmed stop removes the fixture ready record during cleanup' );
+    ok( $family_census_empty_one,
+        'native process census has no foreground or detail-open helper after stop' );
+    ok( $census_runtime->_pid_is_running($pid),
+        'the separate native helper bystander survives public service stop' );
+    my ( $service_two, $helper_two ) = $start_fixture->('second');
+    ok( $service_two && $helper_two,
+        'a fresh registered foreground starts with a newly detail-presented helper' );
+    BAIL_OUT('Issue 574 native restart fixture did not start')
+      if !$service_two || !$helper_two;
+    ok( $service_two != $service_one && $helper_two != $helper_one,
+        'restart publishes new foreground and native helper process identities' );
+    my ( $stopped_two, $result_two, $service_gone_two, $helper_gone_two,
+      $family_census_empty_two )
+      = $stop_fixture->( 'second', $service_two, $helper_two );
+    ok( $stopped_two && ref($result_two) eq 'HASH'
+          && ref($result_two->{web}) eq 'HASH'
+          && $result_two->{web}{status} eq 'stopped',
+        'the restarted detail-open family also stops through public d2' );
+    ok( $service_gone_two && $helper_gone_two && $family_census_empty_two,
+        'the restarted foreground and helper are both gone after confirmation' );
+    @native_test_children = grep {
+        $_ != $service_one && $_ != $helper_one
+          && $_ != $service_two && $_ != $helper_two
+    } @native_test_children;
+
+    my $runtime = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my $rows = $runtime->_identity_rows;
+    my ($helper_row) = grep { $_->{pid} == $pid } @{ $rows || [] };
+    my $proof = $helper_row
+      ? $runtime->_identity_gate( [$pid], kind => 'serve', anchors => [$helper_row], rows => $rows )
+      : undef;
+    ok( $proof && $runtime->_proof_targets( $proof, $pid ),
+        'native process census proves the live helper generation while detail is open' );
+    my $term_sent = $proof ? $runtime->_gated_signal( 'TERM', $proof, $pid ) : 0;
+    ok( $term_sent, 'RuntimeManager sends TERM through its exact identity gate' );
+    my $reaped = 0;
+    my $stop_until = time + 10;
+    while ( time < $stop_until ) {
+        my $waited = waitpid( $pid, WNOHANG );
+        if ( $waited == $pid ) {
+            $reaped = 1;
+            last;
+        }
+        sleep 0.05;
+    }
+    if ( !$reaped ) {
+        kill 'KILL', $pid;
+        waitpid( $pid, 0 );
+    }
+    ok( $reaped, 'native helper exits and is reaped inside the ten-second TERM bound' );
     close $in;
-    waitpid( $pid, 0 );
     @native_test_children = grep { $_ != $pid } @native_test_children;
+    my $post_stop_rows = $runtime->_identity_rows;
+    ok( defined $post_stop_rows,
+        'native post-stop family census is available before judging absence' );
+    my ( $family_stopped, $family_unproven, $family_incomplete ) =
+      $runtime->_complete_serve_family( [$pid], {}, [$pid], 1 );
+    is_deeply( $family_stopped, [], 'native post-stop census finds no helper family survivor' );
+    is_deeply( $family_unproven, [], 'native post-stop census has no unproven helper survivor' );
+    is( $family_incomplete, 0, 'native post-stop census is complete after the helper exits' );
     my ( $new_pid, $new_out, $new_in ) = $start_helper->();
     push @native_test_children, $new_pid;
     $send->( $new_in, { op => 'run', items => [ { name => 'Restarted helper', icon => 'R', detail => 'ready' } ] } );
@@ -472,7 +883,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'PPID=1 orphan reproduction requires POSIX fork', 2 if $^O eq 'MSWin32';
+    skip 'orphan reproduction requires POSIX fork', 2 if $^O eq 'MSWin32';
     pipe my $reader, my $writer or die "create orphan proof pipe: $!\n";
     my $middle = fork();
     die "fork orphan proof parent: $!\n" if !defined $middle;
@@ -502,7 +913,8 @@ SKIP: {
     if ( defined $orphan && $orphan =~ /\A\d+\z/ && open my $ps, '-|', 'ps', '-o', 'pid=,ppid=,pgid=', '-p', $orphan ) {
         my $line = <$ps> // '';
         close $ps;
-        my ( $pid, $parent, $group ) = split /\s+/, $line;
+        my ( $pid, $parent, $group ) =
+          $line =~ /^\s*(\d+)\s+(\d+)\s+(\d+)\s*\z/;
         $ppid = $parent // '';
         $observed_row = {
             pid => $pid, ppid => $parent, pgid => $group,
@@ -510,13 +922,14 @@ SKIP: {
         } if defined $pid && defined $parent && defined $group;
     }
     $ppid =~ s/\s+//g;
-    is( $ppid, '1', 'fixture reproduces a live child reparented to PPID 1' );
+    ok( $ppid =~ /\A\d+\z/ && $ppid != $middle,
+        'fixture reproduces a live child reparented away from its original parent' );
     my $orphan_runtime = Local::Issue574::OrphanCensusRuntime->new($observed_row || {});
     my ( $orphan_family, $orphan_unproven, $orphan_incomplete ) =
       $orphan_runtime->Developer::Dashboard::RuntimeManager::_complete_serve_family(
         [ $middle ], {}, [], 1 );
     is_deeply( $orphan_runtime->{found}, [$orphan],
-        'real stop-family census finds the PPID=1 orphan by the served process group' );
+        'real stop-family census finds the reparented orphan by the served process group' );
     kill 'TERM', $orphan if defined $orphan && $orphan =~ /\A\d+\z/;
     @native_test_children = grep { !defined $orphan || $_ != $orphan } @native_test_children;
 }
@@ -562,14 +975,25 @@ all-scope stop. A family fixture verifies nested descendant selection and
 that the foreign bystander is not selected. On POSIX systems, a native signal
 test sends TERM only to two owned children, reaps them, and verifies an
 unrelated child survived. A separate orphan fixture lets a grandchild outlive
-its parent, checks that it is live under PPID 1, and passes its process-group
+its parent, checks that it is live under a different parent, and passes its process-group
 row through RuntimeManager's actual stop-family census. Fake monotonic clocks
 exercise the ten-second graceful and five-second post-KILL elapsed bounds
-with a poll interval longer than either bound. On macOS, the compiled native
-helper receives its JSON protocol commands; the test checks its rendered
-detail-presented event, stops it, starts a fresh helper, and checks that the
-new helper can present detail. The macOS workflow runs this ticket test on a
-native runner; non-macOS skips do not count as that proof.
+with a poll interval longer than either bound. On macOS, the test drives the
+compiled helper through its JSON protocol and checks the detail-presented
+event. A fixture foreground then starts a native helper as its child, opens
+that helper's detail window, publishes the foreground's serve identity with
+FileRegistry, and waits for readiness. The test invokes the public C<d2 stop
+web> command, checks the complete foreground/helper family is absent from
+the native process census, and starts and stops a fresh pair. A separate
+detail-open helper remains a bystander during that stop. The test also checks
+that a fresh standalone helper can present detail after the first helper is
+stopped. The macOS workflow runs this ticket test on a native runner;
+non-macOS skips do not count as that proof.
+
+When procfs is unavailable, RuntimeManager uses a complete POSIX C<ps>
+listing with parent id, process group, state and start time. This test
+supplies a deterministic listing and verifies that failed or malformed
+output remains unavailable rather than becoming an empty census.
 
 =head1 EXAMPLES
 

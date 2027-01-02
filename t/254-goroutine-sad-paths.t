@@ -4,8 +4,10 @@ use strict;
 use warnings;
 use Test::More;
 use Config ();
-plan skip_all => 'this perl is built without interpreter threads'
-  if !$Config::Config{useithreads};
+# Issue 710: no whole-file thread skip - only the plain go()
+# destructor cells below skip on a threadless perl, each named at
+# its plain go line. Part 2's readable-triggered routine judges.
+my $THREADLESS_710 = !$Config::Config{useithreads};
 
 use Cwd qw(abs_path);
 use File::Temp qw(tempfile);
@@ -57,12 +59,16 @@ use Developer::Dashboard::GoRoutine;
 my ( undef, $destroyed_file ) = tempfile( UNLINK => 1 );
 unlink $destroyed_file;
 $DyingReturn::PATH = $destroyed_file;
-go sub { return DyingReturn->new };
-my $wait_died = eval { wait_all(); 1 } ? 0 : 1;
-my $wait_err = $@;
-ok( -e $destroyed_file, 'destructor ran during dispatch cleanup' );
-ok(!$wait_died, 'wait_all did not die from a destructor error');
-is($wait_err, '', 'no error propagated from the dying destructor');
+SKIP: {
+    skip 'plain go() perl_clone ground (issue 710): part 1 dying destructor - plain go at line 65', 3
+        if $THREADLESS_710;
+    go sub { return DyingReturn->new };
+    my $wait_died = eval { wait_all(); 1 } ? 0 : 1;
+    my $wait_err = $@;
+    ok( -e $destroyed_file, 'destructor ran during dispatch cleanup' );
+    ok(!$wait_died, 'wait_all did not die from a destructor error');
+    is($wait_err, '', 'no error propagated from the dying destructor');
+}
 
 # ----------------------------------------------------------------------
 # Part 1b: the same dance in a child perl, which proves PL_runops was
@@ -110,25 +116,29 @@ if (my $out = $ENV{SAD_PATH_CHILD_OUT}) {
 exit(42);
 CHILD
 $child_program =~ s/LIBDIR/$lib_dir/;
-my ($child_fh, $child_file) = tempfile(SUFFIX => '.pl', UNLINK => 1);
-print {$child_fh} $child_program;
-close $child_fh;
-my ($out_fh, $out_file) = tempfile(SUFFIX => '.txt', UNLINK => 1);
-close $out_fh;
-local $ENV{SAD_PATH_CHILD_OUT} = $out_file;
-# NOTE: the map is parenthesised on purpose. An unparenthesised
-#   map { '-I' . $_ } @blib_inc, $child_file
-# maps over $child_file too, so perl receives the script as an -I
-# entry and no program at all, reads empty stdin and exits 0.
-my @child_args = ($^X, '-I' . $lib_dir, (map { '-I' . $_ } @blib_inc), $child_file);
-open my $pipe, '-|', @child_args or die "cannot spawn child: $!";
-my $child_out = do { local $/; <$pipe> };
-close $pipe;
-my $child_rc = $? >> 8;
-my $file_out = do { local $/; open my $rfh, '<', $out_file or die "cannot read child out: $!"; <$rfh> };
-diag('child file out=' . (defined $file_out ? $file_out : 'undef'));
-is($child_rc, 42, 'child exit(42) works after a dying destructor (runops restored)');
-like($child_out // '', qr/destroyed=1/, 'child destructor ran during dispatch cleanup');
+SKIP: {
+    skip 'plain go() perl_clone ground (issue 710): part 1b child dying destructor - plain go at line 107', 2
+        if $THREADLESS_710;
+    my ($child_fh, $child_file) = tempfile(SUFFIX => '.pl', UNLINK => 1);
+    print {$child_fh} $child_program;
+    close $child_fh;
+    my ($out_fh, $out_file) = tempfile(SUFFIX => '.txt', UNLINK => 1);
+    close $out_fh;
+    local $ENV{SAD_PATH_CHILD_OUT} = $out_file;
+    # NOTE: the map is parenthesised on purpose. An unparenthesised
+    #   map { '-I' . $_ } @blib_inc, $child_file
+    # maps over $child_file too, so perl receives the script as an -I
+    # entry and no program at all, reads empty stdin and exits 0.
+    my @child_args = ($^X, '-I' . $lib_dir, (map { '-I' . $_ } @blib_inc), $child_file);
+    open my $pipe, '-|', @child_args or die "cannot spawn child: $!";
+    my $child_out = do { local $/; <$pipe> };
+    close $pipe;
+    my $child_rc = $? >> 8;
+    my $file_out = do { local $/; open my $rfh, '<', $out_file or die "cannot read child out: $!"; <$rfh> };
+    diag('child file out=' . (defined $file_out ? $file_out : 'undef'));
+    is($child_rc, 42, 'child exit(42) works after a dying destructor (runops restored)');
+    like($child_out // '', qr/destroyed=1/, 'child destructor ran during dispatch cleanup');
+}
 
 # ----------------------------------------------------------------------
 # Part 2: malloc failure in go_ev_wait.

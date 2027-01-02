@@ -22,7 +22,7 @@ use bytes ();
 use Developer::Dashboard::PathIdentity qw(current_working_directory _same_or_descendant_path _ancestor_walk_at_bound _ancestor_walk_examinable);
 use Developer::Dashboard::PathRegistry ();
 
-use Developer::Dashboard::JSON qw(json_encode json_encode_with_options json_encode_stored);
+use Developer::Dashboard::JSON qw(json_encode json_encode_with_options json_encode_stored json_decode_stored);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
 use Developer::Dashboard::TextUtils qw(_trim);
 use Developer::Dashboard::HtmlEscape qw(_escape_html _escape_html_attr);
@@ -417,8 +417,43 @@ sub _transient_code_token_response {
 sub _editor_disabled {
     my ($self) = @_;
     return 0 if !blessed( $self->{config} ) || !$self->{config}->can('web_settings');
+    my $session = $self->_session_web_record;
+    return $session->{no_editor} ? 1 : 0 if $session && defined $session->{no_editor};
     my $settings = $self->_web_settings;
     return $settings->{no_editor} ? 1 : 0;
+}
+
+# _session_web_record()
+# Issue 862: this serve session's own web record, read from the
+# state root the serving process runs under. The record carries
+# the session's editor and indicators values, which the serve was
+# started with and which were never saved into the standing
+# config; for those two keys the record reads ahead of the
+# config. Only a serving process reads it - the web service
+# marker is set by the serve's own start paths - so an
+# application built outside a serve sees no record at all.
+# Input: none.
+# Output: web record hash reference, or undef when this process
+# is not a serve, the record is absent, or it cannot be read.
+sub _session_web_record {
+    my ($self) = @_;
+    return $self->{_session_web_record} if exists $self->{_session_web_record};
+    $self->{_session_web_record} = undef;
+    return undef if !$ENV{DEVELOPER_DASHBOARD_WEB_SERVICE};
+    my $config = $self->{config};
+    return undef if !blessed($config) || !blessed( $config->{paths} )
+      || !$config->{paths}->can('state_root');
+    my $file = File::Spec->catfile( $config->{paths}->state_root, 'web.json' );
+    return undef if !-f $file;
+    my $record = eval {
+        open my $fh, '<:raw', $file or die "Unable to read $file: $!\n";
+        local $/;
+        my $raw = <$fh>;
+        close $fh;
+        defined $raw && $raw ne '' ? json_decode_stored($raw) : undef;
+    };
+    $self->{_session_web_record} = ref($record) eq 'HASH' ? $record : undef;
+    return $self->{_session_web_record};
 }
 
 # _indicators_disabled()
@@ -428,6 +463,8 @@ sub _editor_disabled {
 sub _indicators_disabled {
     my ($self) = @_;
     return 0 if !blessed( $self->{config} ) || !$self->{config}->can('web_settings');
+    my $session = $self->_session_web_record;
+    return $session->{no_indicators} ? 1 : 0 if $session && defined $session->{no_indicators};
     my $settings = $self->_web_settings;
     return $settings->{no_indicators} ? 1 : 0;
 }
@@ -1156,6 +1193,22 @@ sub dispatch_request {
           if $invalid_id;
     }
 
+    # Issue 866 D1/D2: a runtime custom route declared for this exact
+    # path is an operator override, not a fallback. It is served before
+    # the built-in patterns, so a built-in pattern no longer shadows a
+    # declared custom path and a built-in handler's result (404
+    # included) no longer stands over one. Skill custom routes keep
+    # the fallback order at the end of this dispatch, and a custom
+    # route's own re-dispatch (which carries its kind in the target
+    # path) does not re-enter this check.
+    if ( $method eq 'GET' && $path ne '/' && !$self->{_custom_route_redispatch} ) {
+        my $early_spec = $self->_skill_dispatcher->resolve_custom_route_path($path);
+        if ( $early_spec && ( $early_spec->{skill_name} // '' ) eq '' ) {
+            my $early_route = $self->_custom_skill_route_response( %args, route_path => $path );
+            return $early_route if $early_route;
+        }
+    }
+
     return $self->root_response(%args) if $path eq '/';
     return $self->authorized_login_redirect_response(%args) if $path eq '/login';
     return $self->apps_redirect_response(%args) if $path eq '/apps';
@@ -1578,6 +1631,21 @@ sub logout_response {
     # login_response() already compensates for with this exact guard.
     my $csrf_response = $self->_csrf_rejection_response(%args);
     return $csrf_response if $csrf_response;
+    # Issue 863: HEAD is a safe method, so a HEAD /logout must
+    # never end a session. It is answered with the redirect the
+    # GET road gives, but the presented session stands and no
+    # cookie is expired: the deletion and the expired cookie
+    # below belong to the state-changing road alone. The guard
+    # stands here, in the one method both seats call, so the
+    # backend and the served Dancer route answer alike.
+    if ( uc( $args{method} || 'GET' ) eq 'HEAD' ) {
+        return [
+            302,
+            'text/plain; charset=utf-8',
+            "Redirecting\n",
+            { 'Location' => $self->_post_logout_location(%args) },
+        ];
+    }
     my $headers = $args{headers} || {};
     # Issue 573: logout ends the presented session only. The account is
     # kept, the user's other sessions stand until expiry or revoke, and no
@@ -2221,6 +2289,7 @@ sub legacy_app_response {
     my ( $params, $body_params ) = $self->_request_params(%args);
     return $self->_legacy_app_response(
         id           => $args{id},
+        method       => uc( $args{method} || 'GET' ),
         query_params => $params,
         body_params  => $body_params,
         raw_query    => $args{query},
@@ -2302,6 +2371,17 @@ sub transient_action_response {
 
     my $token = exists $params->{token} ? $params->{token} : ( $body_params->{token} // '' );
     return _transient_url_forbidden_response() if $token ne '' && !_transient_url_tokens_allowed();
+    # Issue 863: an empty or absent token names no transient
+    # page at all. Loading it died inside PageDocument on an
+    # empty instruction and surfaced as a 500; the road refuses
+    # in words instead, a clean 400 beside the standing
+    # transient answers, before any page is loaded.
+    return [
+        400,
+        'text/plain; charset=utf-8',
+        "Missing action token: POST /action needs a token naming the transient page.\n",
+      ]
+      if $token eq '';
     my $id   = exists $params->{id} ? $params->{id} : ( $body_params->{id} // '' );
     my $page = $self->{pages}->load_transient_page($token);
     $page = $self->_page_with_runtime_state(
@@ -6172,7 +6252,7 @@ sub _editor_intro_html {
     else {
         $text =
             '<h1>Editing this page</h1>'
-          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the section list carries the state of every section up to CODE9999, on the page or not.</p>';
+          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the section list carries the state of every section it lists, on the page or not.</p>';
     }
     return '<section class="editor-intro">' . $text . '</section>';
 }
@@ -7316,6 +7396,10 @@ sub _legacy_app_response {
             # was prepared as saved, so its CODE ran ungated
             # and its PERL blocks executed with the flag off.
             source          => ( $parsed->{meta} || {} )->{source_kind} || 'saved',
+            # Issue 863: HEAD is a safe method, so a HEAD on a
+            # saved page renders it without executing its CODE;
+            # the side effects belong to the GET road alone.
+            skip_code_blocks => ( ( $args{method} || 'GET' ) eq 'HEAD' ? 1 : 0 ),
             # Issue 657: the request the template state already
             # merged, body over query; prepare_page strips the
             # transient keys, so saved and provider CODE sees
@@ -7551,8 +7635,10 @@ sub _resolve_skill_route_spec {
 }
 
 # _custom_skill_route_response(%args)
-# Resolves one non-smart custom skill route path after all primary routes have
-# already declined to handle the request.
+# Resolves one non-smart custom route path. Runtime custom routes are
+# served by dispatch_request before the primary routes (issue 866);
+# skill custom routes still resolve here after the primary routes have
+# declined to handle the request.
 # Input: normalized request metadata plus route_path.
 # Output: response array reference or undef when no custom skill route matches.
 sub _custom_skill_route_response {
@@ -7574,6 +7660,7 @@ sub _custom_skill_route_response {
             $dispatch_path = '/' . $kind . '/' . ( $spec->{file} // '' );
         }
         return if $dispatch_path eq '';
+        local $self->{_custom_route_redispatch} = 1;
         return $self->dispatch_request(
             %args,
             path => $dispatch_path,

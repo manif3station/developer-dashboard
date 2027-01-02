@@ -32,6 +32,9 @@ prove -lv t/44-smart-router-two-stage.t
 docker compose -f integration/blank-env/docker-compose.yml build blank-env
 docker compose -f integration/blank-env/docker-compose.yml run --rm blank-env
 
+docker compose -f integration/blank-env/docker-compose.yml build blank-env-threadless
+docker compose -f integration/blank-env/docker-compose.yml run --rm blank-env-threadless
+
 : <<'__END__'
 
 =pod
@@ -53,7 +56,10 @@ path as C<DASHBOARD_TARBALL>, runs the post-build
 C<t/44-smart-router-two-stage.t> guard against that tarball, rebuilds the
 blank-environment image from F<integration/blank-env/Dockerfile>, and then runs
 the installed-runtime blank-environment integration flow against that freshly
-built image.
+built image. It then repeats the build and the flow for the threadless
+variant, F<integration/blank-env/Dockerfile.threadless> (issue 710), whose
+image refuses a threaded perl at build time and whose flow proves install,
+serve and the realtime round-trip on a perl without interpreter threads.
 
 =cut
 __END__
