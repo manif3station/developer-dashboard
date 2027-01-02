@@ -110,6 +110,19 @@ use warnings;
 # child's own loop, so it is not pinned here; it stands
 # code-evident from _run_collector_supervisor_child and is
 # named for the hostile read, not silently dropped.
+#
+# Correction round (2 Jan 2027, after Iris's cross-pair pin
+# attack, FAULTS 8, all tests-only): F1 the refusal naming is
+# judged on all three ruled elements (namespace, failed proof,
+# remedy) in _judge_naming, used by every refusal cell and by
+# L7; F2 a pidfile-only record is staged on both roads (L14,
+# S8); F3 a state-only record naming a live unproven pid is
+# staged on both roads (L15, S9); F4 the supervisor mirror of
+# L3 is staged (S10); F5 a proven holder that is dead but
+# unreaped is never adopted (L16); F6 W1 judges the status
+# running verdict itself; F7 W2 judges that other collectors
+# continue in the same supervise round; F8 the seven-section
+# POD stands after __END__ below.
 
 use File::Path qw(make_path);
 use File::Spec;
@@ -134,8 +147,8 @@ plan skip_all =>
   'issue 733 start roads are staged on Linux /proc in this file; Windows and macOS legs are staged on their own legs per the ticket ruling - a skip is never a pass'
   if $^O ne 'linux';
 
-# 13 loop cells + 7 supervisor cells + 1 watchdog cell = 21.
-plan tests => 21;
+# 16 loop cells + 10 supervisor cells + 2 watchdog cells = 28.
+plan tests => 28;
 
 my $scratch_home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $scratch_home;
@@ -275,15 +288,44 @@ sub _sup_files {
     );
 }
 
+# The remedy element of a ruled refusal: the record file paths
+# themselves, or a clear/remove instruction naming the record.
+sub _remedy_re {
+    my ( $pidfile, $statefile ) = @_;
+    return qr/\Q$pidfile\E|\Q$statefile\E|(?:remove|delete|clear)\b.{0,120}?(?:record|pidfile|state|loop|supervisor)/is;
+}
+
+# The ruled naming (attack fault F1): a refusal names the record
+# it found - pid, namespace, what proof failed - and the remedy,
+# what to clear. Judged wording-tolerantly on the three ruled
+# elements: the namespace or seat, a proof-failure element, and
+# a remedy element. Used by _judge_refusal and by L7.
+sub _judge_naming {
+    my (%a) = @_;
+    my $label = $a{label};
+    like( $a{loud}, $a{seat_re}, "$label: the refusal names the namespace or seat it guards" );
+    like( $a{loud}, qr/unproven|unproved|cannot prove|proof (?:failed|failure)|not proven|unconfirmed|no proof/i,
+        "$label: the refusal names what proof failed" );
+    like( $a{loud}, $a{remedy_re}, "$label: the refusal names the remedy (what to clear)" );
+    return;
+}
+
 # The refusal shape the ruling demands, judged the same way on both
 # roads: nothing spawned, the refusal loud and naming the held pid,
-# no raw crash text, both record files byte-identical, holder alive
-# and untouched.
+# the namespace, the failed proof and the remedy, no raw crash
+# text, both record files byte-identical, holder alive and
+# untouched.
 sub _judge_refusal {
     my (%a) = @_;
     my $label = $a{label};
     ok( !defined $a{ret}, "$label: start spawns nothing over the live unproven record" );
     like( $a{loud}, qr/\Q$a{holder}\E/, "$label: the refusal names the held pid $a{holder}" );
+    _judge_naming(
+        label     => $label,
+        loud      => $a{loud},
+        seat_re   => $a{seat_re},
+        remedy_re => $a{remedy_re} || _remedy_re( $a{pidfile}, $a{statefile} ),
+    );
     unlike( $a{loud}, qr/Not a HASH reference/, "$label: no raw crash text in the refusal" );
     is( _slurp( $a{pidfile} ), $a{pidfile_before}, "$label: pidfile byte-identical" );
     is( _slurp( $a{statefile} ), $a{state_before}, "$label: state record byte-identical" );
@@ -343,6 +385,7 @@ subtest 'L1 loop: live unproven record refuses' => sub {
         label         => 'L1',
         ret           => $ret,
         loud          => $loud,
+        seat_re       => qr/\Q$name\E/,
         holder        => $holder,
         pidfile       => $pidfile,
         statefile     => $statefile,
@@ -384,6 +427,7 @@ subtest 'L2 loop: live foreign holder with an intact mismatching token refuses' 
         label         => 'L2 (January ruling: a live foreign pid refuses; December clean-and-spawn is superseded)',
         ret           => $ret,
         loud          => $loud,
+        seat_re       => qr/\Q$name\E/,
         holder        => $holder,
         pidfile       => $pidfile,
         statefile     => $statefile,
@@ -411,6 +455,7 @@ subtest 'L3 loop: torn state naming a live pid refuses' => sub {
         label         => 'L3',
         ret           => $ret,
         loud          => $loud,
+        seat_re       => qr/\Q$name\E/,
         holder        => $holder,
         pidfile       => $pidfile,
         statefile     => $statefile,
@@ -438,6 +483,7 @@ subtest 'L4 loop: [] state naming a live pid gives a qualified refusal, never a 
         label         => 'L4',
         ret           => $ret,
         loud          => $loud,
+        seat_re       => qr/\Q$name\E/,
         holder        => $holder,
         pidfile       => $pidfile,
         statefile     => $statefile,
@@ -545,6 +591,12 @@ subtest 'L7 loop: dead loop with a live recorded worker refuses and retains the 
     my ( $ret, $err, $loud ) = _call_captured( sub { $runner->start_loop($job) } );
     ok( !defined $ret, 'start spawns nothing while a live unproven worker stands in the record' );
     like( $loud, qr/\Q$worker\E/, 'the refusal names the live worker pid' );
+    _judge_naming(
+        label     => 'L7',
+        loud      => $loud,
+        seat_re   => qr/\Q$name\E/,
+        remedy_re => _remedy_re( $pidfile, $statefile ),
+    );
     unlike( $loud, qr/Not a HASH reference/, 'no raw crash text in the refusal' );
     is( _slurp($statefile), $state_before, 'the record naming the worker is retained byte-identical' );
     ok( _alive($worker), 'the live worker is left alive and untouched' );
@@ -649,6 +701,110 @@ subtest 'L13 loop control: proven own loop adopts with no duplicate' => sub {
     done_testing();
 };
 
+subtest 'L14 loop: pidfile-only record naming a live unproven pid refuses' => sub {
+    my $name = 'i733.l14';
+    my ( $home, $paths, $files, $store, $runner, $job ) = _fixture($name);
+    my ( $pidfile, $statefile, $title ) = _loop_files( $paths, $name );
+    my $holder = _sleeper();
+    _write_file( $pidfile, "$holder\n" );
+    ok( _alive($holder), 'premise: the pidfile holder is live' );
+    ok( !-f $statefile, 'premise: no state record stands (pidfile-only record, named a refusing shape by December rule 3)' );
+    is( $runner->_is_managed_loop( $holder, $name ), 0, 'premise: identity proof does not prove the holder managed' );
+    is( $runner->_state_confirms_managed_loop( $name, $holder ), 0, 'premise: no record confirms the holder' );
+    my $pidfile_before = _slurp($pidfile);
+    my ( $ret, $err, $loud ) = _call_captured( sub { $runner->start_loop($job) } );
+    _judge_refusal(
+        label         => 'L14',
+        ret           => $ret,
+        loud          => $loud,
+        seat_re       => qr/\Q$name\E/,
+        holder        => $holder,
+        pidfile       => $pidfile,
+        statefile     => $statefile,
+        pidfile_before => $pidfile_before,
+        state_before  => undef,
+    );
+    ok( !-f $statefile, 'L14: the refusal publishes no state record over the pidfile-only record' );
+    _finish_loop_cell( $runner, $name, $ret, $holder );
+    done_testing();
+};
+
+subtest 'L15 loop: state-only record naming a live unproven pid refuses' => sub {
+    my $name = 'i733.l15';
+    my ( $home, $paths, $files, $store, $runner, $job ) = _fixture($name);
+    my ( $pidfile, $statefile, $title ) = _loop_files( $paths, $name );
+    my $holder = _sleeper();
+    _write_file( $statefile,
+        encode_json( { name => $name, pid => $holder, process_name => $title, status => 'running' } ) );
+    ok( _alive($holder), 'premise: the state-named holder is live' );
+    ok( !-f $pidfile, 'premise: no pidfile stands (state-only record; the December rule 4 census includes the state record)' );
+    is( $runner->_is_managed_loop( $holder, $name ), 0, 'premise: identity proof does not prove the holder managed' );
+    is( $runner->_state_confirms_managed_loop( $name, $holder ), 0, 'premise: the record does not confirm the holder' );
+    my $state_before = _slurp($statefile);
+    my ( $ret, $err, $loud ) = _call_captured( sub { $runner->start_loop($job) } );
+    _judge_refusal(
+        label         => 'L15',
+        ret           => $ret,
+        loud          => $loud,
+        seat_re       => qr/\Q$name\E/,
+        holder        => $holder,
+        pidfile       => $pidfile,
+        statefile     => $statefile,
+        pidfile_before => undef,
+        state_before  => $state_before,
+    );
+    my $after_pid = _slurp($pidfile);
+    ok( !defined $after_pid || $after_pid =~ /^\Q$holder\E\r?\n?$/,
+        'L15: no pidfile is created naming another pid' );
+    _finish_loop_cell( $runner, $name, $ret, $holder );
+    done_testing();
+};
+
+subtest 'L16 loop control: a proven holder that is dead but unreaped (zombie) is not adopted; the dead record starts a fresh generation' => sub {
+    my $name = 'i733.l16';
+    my ( $home, $paths, $files, $store, $runner, $job ) = _fixture($name);
+    my ( $pidfile, $statefile, $title ) = _loop_files( $paths, $name );
+    my $holder = _sleeper();
+    my $htok   = $runner->_loop_start_token($holder);
+    _write_file( $pidfile, "$holder\n" );
+    _write_file( $statefile,
+        encode_json(
+            {   name         => $name,
+                pid          => $holder,
+                process_name => $title,
+                status       => 'running',
+                kind         => 'collector',
+                startticks   => $htok->{ticks},
+                runtime      => $paths->state_root,
+                home         => $home,
+            }
+        ) );
+    is( $runner->_state_confirms_managed_loop( $name, $holder ), 1, 'premise: while it lives, the record proves the holder' );
+    is( $runner->_is_managed_loop( $holder, $name ), 1, 'premise: while it lives, identity proof proves the holder' );
+    kill 'KILL', $holder;
+    my $zstate   = '?';
+    my $deadline = time() + 10;
+    while ( time() < $deadline ) {
+        my $stat = _slurp("/proc/$holder/stat");
+        $zstate = ( defined $stat && $stat =~ /\) ([A-Za-z]) / ) ? $1 : '?';
+        last if $zstate eq 'Z';
+        sleep 0.05;
+    }
+    is( $zstate, 'Z', 'premise: the holder is dead but unreaped (proc state Z); this file has not reaped its own child' );
+    ok( kill( 0, $holder ), 'premise: kill(0) still succeeds on the corpse, so signal-liveness alone would adopt it' );
+    is( $runner->_state_confirms_managed_loop( $name, $holder ), 1, 'premise: the record proof still reads proven on the corpse (the trap this cell pins)' );
+    is( $runner->_is_managed_loop( $holder, $name ), 1, 'premise: identity proof still reads proven on the corpse' );
+    my ( $ret, $err, $loud ) = _call_captured( sub { $runner->start_loop($job) } );
+    ok( defined $ret && $ret != $holder, 'the zombie is not adopted as the running loop: a fresh generation starts over the dead record (December rule 4)' );
+    is( $err, '', 'the dead-record road does not die' );
+    my $after = $runner->loop_state($name);
+    is( $after && $after->{pid}, $ret, 'the fresh generation is the recorded one' );
+    _finish_loop_cell( $runner, $name, $ret, $holder );
+    waitpid( $holder, 0 );
+    @mine = grep { $_ != $holder } @mine;
+    done_testing();
+};
+
 # ---------------- THE SUPERVISOR ROAD ----------------
 
 subtest 'S1 supervisor: direct start over a live unproven record refuses' => sub {
@@ -675,6 +831,7 @@ subtest 'S1 supervisor: direct start over a live unproven record refuses' => sub
         label         => 'S1',
         ret           => $ret,
         loud          => $loud,
+        seat_re       => qr/supervisor/i,
         holder        => $holder,
         pidfile       => $suppidfile,
         statefile     => $supstate,
@@ -710,6 +867,7 @@ subtest 'S2 supervisor: the targets caller is gated before it rewrites state' =>
         label         => 'S2 (state byte-identical proves the gate sits before the rewrite)',
         ret           => $ret,
         loud          => $loud,
+        seat_re       => qr/supervisor/i,
         holder        => $holder,
         pidfile       => $suppidfile,
         statefile     => $supstate,
@@ -752,6 +910,7 @@ subtest 'S3 supervisor: live foreign holder with an intact mismatching token ref
         label         => 'S3 (January ruling: a live foreign pid refuses; December clean-and-spawn is superseded)',
         ret           => $ret,
         loud          => $loud,
+        seat_re       => qr/supervisor/i,
         holder        => $holder,
         pidfile       => $suppidfile,
         statefile     => $supstate,
@@ -779,6 +938,7 @@ subtest 'S4 supervisor: [] state naming a live pid gives a qualified refusal, ne
         label         => 'S4',
         ret           => $ret,
         loud          => $loud,
+        seat_re       => qr/supervisor/i,
         holder        => $holder,
         pidfile       => $suppidfile,
         statefile     => $supstate,
@@ -854,6 +1014,103 @@ subtest 'S7 supervisor control: proven own supervisor returns its pid, no duplic
     done_testing();
 };
 
+subtest 'S8 supervisor: pidfile-only record naming a live unproven pid refuses' => sub {
+    my $name = 'i733.s8';
+    my ( $home, $paths, $files, $store, $runner, $job ) = _fixture($name);
+    my ( $manager, $config ) = _manager_for( $paths, $files, $store, $runner );
+    my ( $suppidfile, $supstate ) = _sup_files($paths);
+    my $holder = _sleeper();
+    _write_file( $suppidfile, "$holder\n" );
+    ok( _alive($holder), 'premise: the pidfile holder is live' );
+    ok( !-f $supstate, 'premise: no supervisor state record stands (pidfile-only record, named a refusing shape by December rule 3)' );
+    is( $manager->_is_collector_supervisor($holder), 0, 'premise: the holder is not proven a supervisor of this runtime' );
+    my $pidfile_before = _slurp($suppidfile);
+    my ( $ret, $err, $loud ) =
+      _call_captured( sub { $manager->_set_collector_supervisor_targets( [$name] ) } );
+    _judge_refusal(
+        label         => 'S8',
+        ret           => $ret,
+        loud          => $loud,
+        seat_re       => qr/supervisor/i,
+        holder        => $holder,
+        pidfile       => $suppidfile,
+        statefile     => $supstate,
+        pidfile_before => $pidfile_before,
+        state_before  => undef,
+    );
+    ok( !-f $supstate, 'S8: the refusal publishes no supervisor state over the pidfile-only record' );
+    _finish_sup_cell( $manager, $ret, $holder );
+    done_testing();
+};
+
+subtest 'S9 supervisor: state-only record naming a live unproven pid refuses' => sub {
+    my $name = 'i733.s9';
+    my ( $home, $paths, $files, $store, $runner, $job ) = _fixture($name);
+    my ( $manager, $config ) = _manager_for( $paths, $files, $store, $runner );
+    my ( $suppidfile, $supstate ) = _sup_files($paths);
+    my $holder = _sleeper();
+    _write_file( $supstate,
+        encode_json(
+            {   pid           => $holder,
+                process_name  => 'd2 collector supervisor',
+                status        => 'running',
+                watched_names => [$name],
+            }
+        ) );
+    ok( _alive($holder), 'premise: the state-named holder is live' );
+    ok( !-f $suppidfile, 'premise: no supervisor pidfile stands (state-only record)' );
+    is( $manager->_is_collector_supervisor($holder), 0, 'premise: the holder is not proven a supervisor of this runtime' );
+    my $state_before = _slurp($supstate);
+    my ( $ret, $err, $loud ) =
+      _call_captured( sub { $manager->_set_collector_supervisor_targets( [$name] ) } );
+    _judge_refusal(
+        label         => 'S9',
+        ret           => $ret,
+        loud          => $loud,
+        seat_re       => qr/supervisor/i,
+        holder        => $holder,
+        pidfile       => $suppidfile,
+        statefile     => $supstate,
+        pidfile_before => undef,
+        state_before  => $state_before,
+    );
+    my $after_pid = _slurp($suppidfile);
+    ok( !defined $after_pid || $after_pid =~ /^\Q$holder\E\r?\n?$/,
+        'S9: no supervisor pidfile is created naming another pid' );
+    _finish_sup_cell( $manager, $ret, $holder );
+    done_testing();
+};
+
+subtest 'S10 supervisor: torn state with a live pidfile holder refuses' => sub {
+    my $name = 'i733.s10';
+    my ( $home, $paths, $files, $store, $runner, $job ) = _fixture($name);
+    my ( $manager, $config ) = _manager_for( $paths, $files, $store, $runner );
+    my ( $suppidfile, $supstate ) = _sup_files($paths);
+    my $holder = _sleeper();
+    _write_file( $suppidfile, "$holder\n" );
+    _write_file( $supstate, '{"pid": torn' );
+    ok( _alive($holder), 'premise: the pidfile holder is live' );
+    ok( !eval { decode_json( _slurp($supstate) ); 1 }, 'premise: the supervisor state record is torn (not decodable)' );
+    is( $manager->_is_collector_supervisor($holder), 0, 'premise: the holder is not proven a supervisor of this runtime' );
+    my $pidfile_before = _slurp($suppidfile);
+    my $state_before   = _slurp($supstate);
+    my ( $ret, $err, $loud ) =
+      _call_captured( sub { $manager->_set_collector_supervisor_targets( [$name] ) } );
+    _judge_refusal(
+        label         => 'S10 (the supervisor mirror of L3: the torn read on this road is a different reader)',
+        ret           => $ret,
+        loud          => $loud,
+        seat_re       => qr/supervisor/i,
+        holder        => $holder,
+        pidfile       => $suppidfile,
+        statefile     => $supstate,
+        pidfile_before => $pidfile_before,
+        state_before  => $state_before,
+    );
+    _finish_sup_cell( $manager, $ret, $holder );
+    done_testing();
+};
+
 # ---------------- THE WATCHDOG CALLER ----------------
 
 subtest 'W1 watchdog: a refused start is written blocked or unknown, never running or restart_failed' => sub {
@@ -880,6 +1137,8 @@ subtest 'W1 watchdog: a refused start is written blocked or unknown, never runni
     my $status = $store->read_status($name) || {};
     like( $status->{watchdog_status} || '', qr/blocked|unknown/,
         'the collector status names a blocked or unknown watchdog state' );
+    ok( !defined $status->{running},
+        'no running verdict is stamped over the survivor (December rule 6: the refusal is written as neither running=1 nor running=0; in this fixture no prior status stands, so running stays undefined)' );
     ok( $status->{watchdog_attention_required}, 'attention is raised for the blocked collector' );
     ok( _alive($holder), 'the held process is left alive and untouched' );
     my $recorded = _slurp($pidfile);
@@ -892,3 +1151,127 @@ subtest 'W1 watchdog: a refused start is written blocked or unknown, never runni
     }
     done_testing();
 };
+
+subtest 'W2 watchdog: one undecidable record blocks only its own collector; another collector continues in the same round' => sub {
+    my $name  = 'i733.w2a';
+    my $other = 'i733.w2b';
+    my ( $home, $paths, $files, $store, $runner, $job ) = _fixture($name);
+    $store->write_job(
+        $other,
+        {   name     => $other,
+            command  => q{perl -e "print 1"},
+            cwd      => 'home',
+            interval => 300,
+        }
+    );
+    my $other_job = $store->read_job($other);
+    my ( $manager, $config ) = _manager_for( $paths, $files, $store, $runner );
+    $config->save_global( { collectors => [ $job, $other_job ] } );
+    my ( $pidfile, $statefile, $title ) = _loop_files( $paths, $name );
+    my ( $opidfile, $ostatefile, $otitle ) = _loop_files( $paths, $other );
+    my $holder = _sleeper();
+    _write_file( $pidfile, "$holder\n" );
+    _write_file( $statefile,
+        encode_json( { name => $name, pid => $holder, process_name => $title, status => 'running' } ) );
+    my %in_config = map { ( $_->{name} || '' ) => 1 }
+      grep { ref($_) eq 'HASH' } @{ $config->collectors || [] };
+    ok( $in_config{$name} && $in_config{$other}, 'premise: both watched jobs stand in the manager config' );
+    ok( _alive($holder), 'premise: the recorded holder is live' );
+    is( $runner->_is_managed_loop( $holder, $name ), 0, 'premise: identity proof does not prove the holder managed' );
+    is( $runner->_state_confirms_managed_loop( $name, $holder ), 0, 'premise: the record does not confirm the holder' );
+    ok( !-f $opidfile && !-f $ostatefile, 'premise: the other collector has no record standing' );
+    my ( $ret, $err, $loud ) =
+      _call_captured( sub { $manager->_supervise_collectors_once( names => [ $name, $other ] ) } );
+    is( _slurp($pidfile), "$holder\n", 'the blocked collector keeps its held record: no duplicate spawned over it' );
+    my $status = $store->read_status($name) || {};
+    like( $status->{watchdog_status} || '', qr/blocked|unknown/,
+        'the undecidable collector is written blocked or unknown' );
+    my $orecorded = _slurp($opidfile);
+    my ($opid) = defined $orecorded ? ( $orecorded =~ /^(\d+)/ ) : (undef);
+    ok( $opid && $opid != $holder && _alive($opid),
+        'the other collector starts in the same supervise round (a refusal that bricks the round reds here)' );
+    my $ostatus = $store->read_status($other) || {};
+    my $other_restarted = grep { ( $_->{name} || '' ) eq $other } @{ $ret->{restarted} || [] };
+    ok( ( $ostatus->{watchdog_status} || '' ) =~ /running|restarted/ || $other_restarted,
+        'the other collector is reported running or restarted in that round' );
+    ok( _alive($holder), 'the held process is left alive and untouched' );
+    _finish_loop_cell( $runner, $other, $opid, undef ) if $opid;
+    my $recorded = _slurp($pidfile);
+    if ( defined $recorded && $recorded =~ /^(\d+)/ && $1 != $holder ) {
+        my $spawned = $1 + 0;
+        push @mine, $spawned;
+        eval { $runner->stop_loop($name) };
+        kill 'TERM', $spawned if _alive($spawned);
+        @mine = grep { $_ != $spawned } @mine;
+    }
+    done_testing();
+};
+
+__END__
+
+=head1 NAME
+
+t/1313-issue733-refuse-and-report.t - collector start refuses and reports over a live unproven record, on both start roads
+
+=head1 PURPOSE
+
+This test pins the REFUSE-AND-REPORT design ruled for Issue 733: when a
+collector start finds a live loop or supervisor record in its own namespace
+that identity proof cannot prove is its own, the start refuses loudly -
+naming the record it found (pid, namespace, what proof failed) and the
+remedy - and never spawns over it, never silently discards it. It pins both
+start roads (the CollectorRunner loop road and the RuntimeManager supervisor
+road, including the targets caller and the watchdog supervise round), the
+refusal naming on all three ruled elements, the record-shape census
+(pidfile-only, state-only, torn, []), the proven-record boundary (a proven
+holder that is dead but unreaped is not adopted), and the controls (dead,
+absent and proven records start or adopt cleanly; torn-with-nobody spawns
+loud).
+
+=head1 WHY IT EXISTS
+
+Before this design, both start roads discarded a live unproven record,
+cleaned or overwrote its files, and spawned a duplicate in silence, leaving
+the real holder alive and invisible: stop and status could never see it
+again. Michael's REFUSE-AND-REPORT ruling (ticket comment 8297118328,
+2 Jan 2027) governs over Ryan's December ruling where the two differ, and
+this file is the executable statement of that reconciliation.
+
+=head1 WHEN TO USE
+
+Run this Issue 733 test when changing CollectorRunner start or adopt
+(C<start_loop>, C<_adopt_existing_loop_if_running>), RuntimeManager
+supervisor start or its callers (C<_start_collector_supervisor>,
+C<_set_collector_supervisor_targets>, C<_supervise_collectors_once>), or the
+loop and supervisor record formats.
+
+=head1 HOW TO USE
+
+Run C<prove -b -j 10 -lv t/1313-issue733-refuse-and-report.t> from the
+repository root. The test stages every record shape in throwaway fixture
+homes with its own sleeper children only, signals no unproven pid, and
+stages the roads on Linux /proc only; the Windows and macOS legs are staged
+on their own legs per the ticket ruling - a skip on another OS is never a
+pass.
+
+=head1 WHAT USES IT
+
+The Perl test harness uses this test as the focused regression check for
+Issue 733's start-refusal behaviour. C<Developer::Dashboard::CollectorRunner>
+and C<Developer::Dashboard::RuntimeManager> supply the start, adopt,
+supervisor and supervise methods under test.
+
+=head1 EXAMPLES
+
+A live unproven record on either road refuses, naming the held pid, the
+collector or supervisor namespace, the proof that failed and what to clear,
+with both record files byte-identical and the holder left alive. A torn
+record with nobody discoverable spawns loud instead of bricking the start.
+A proven own loop or supervisor is adopted or returned with no duplicate.
+A proven holder that died unreaped is not adopted: the dead record starts a
+fresh generation, and the fresh pid is the recorded one. A watchdog round
+over an undecidable record writes that collector blocked or unknown with no
+running verdict and attention raised, while another collector in the same
+round starts normally.
+
+=cut
