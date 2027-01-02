@@ -467,6 +467,41 @@ sub _sweep_scoping {
     # agreed by cancellation before this round, and the
     # last-heredoc demotion now reaches across the
     # substitution, so it agrees by judgement.
+    # Delta correction round ten, Nora FAULTS 5, in Ryan's
+    # adjudicated shapes - the classes completed whole from
+    # their own sources, not lengthened by the spellings the
+    # attack happened to try. The seat cut treats a balanced
+    # substitution span as part of the command's words: the
+    # cut falls at segment separators and at parentheses
+    # that open or close a grouping, never inside a $(...)
+    # or backquote span the command carries, so a heredoc
+    # operator standing after a substitution keeps its
+    # consumer (F1) - and X25's agreement is judgement now
+    # in fact, its second heredoc judged a script body with
+    # an empty body and its first demoted as data. The
+    # launcher class is carried whole, with its value
+    # forms, in both walks: stdbuf, ionice and setsid join
+    # nice, timeout and nohup (F2). The class is closed by
+    # what a launcher is - a word whose documented
+    # behaviour is to run the command named after it, from
+    # the standard coreutils and util-linux set; an
+    # arbitrary wrapper script is not enumerable, so the
+    # class cannot be closed beyond that set by
+    # construction, and that limit is named here rather
+    # than chased spelling by spelling. sudo's value class
+    # completes from sudo(8)'s own option set in both
+    # walks: -r and -t join the short letters with -R and
+    # -U, and --role and --type join the long list with
+    # --chroot, --other-user, --timestamp-timeout and
+    # --auth-type (F3). ssh's value-flag class completes
+    # from ssh(1)'s list whole, -B and -I included (F4).
+    # And the consumer extraction walks su as it walks
+    # sudo: its value options (-c, -s, -g, -G, -w and the
+    # long forms) consumed, the user word shifted, and the
+    # shell or -c command it names judged by the same
+    # consumer judgement; su naming neither still runs the
+    # account's shell on the heredoc, and is judged script
+    # on that basis (F5).
     my $read_command_text = sub {
         my ($text) = @_;
         my $out        = '';
@@ -538,6 +573,22 @@ sub _sweep_scoping {
             return 1 if $w eq 'nu' || $w eq 'powershell';
             return ( $w =~ /\Ar?[a-z]*sh\z/ && $w ne 'ssh' ) ? 1 : 0;
         };
+        my %hd_launch_val = (
+            nice    => 'n',
+            timeout => 'ks',
+            stdbuf  => 'oie',
+            ionice  => 'cnpPu',
+            setsid  => '',
+            nohup   => '',
+        );
+        my %hd_launch_long = (
+            nice    => 'adjustment',
+            timeout => 'kill-after|signal',
+            stdbuf  => 'output|input|error',
+            ionice  => 'class|classdata|pid|pgid|uid',
+            setsid  => '',
+            nohup   => '',
+        );
         my $hd_walk = sub {
             my @w = @_;
             while (@w) {
@@ -597,14 +648,95 @@ sub _sweep_scoping {
                     while ( @w && $w[0] =~ /\A-/ ) {
                         my $a = shift @w;
                         last if $a eq '--';
-                        if ( @w && $a =~ /\A-[A-Za-z]*[ughpCTD]\z/ ) {
+                        if ( @w && $a =~ /\A-[A-Za-z]*[CDRTUghprtu]\z/ ) {
                             shift @w;
                         }
                         if (   @w
-                            && $a =~ /\A--(?:user|group|host|prompt|chdir|close-from|command-timeout)\z/ )
+                            && $a =~ /\A--(?:user|group|host|prompt|chdir|chroot|close-from|command-timeout|role|type|other-user|timestamp-timeout|auth-type)\z/ )
                         {
                             shift @w;
                         }
+                    }
+                    next;
+                }
+                if ( $norm eq 'su' ) {
+                    shift @w;
+                    my ( $su_c, $su_shell );
+                    my $su_user = 0;
+                    while (@w) {
+                        my $a = $w[0];
+                        if ( $a eq '--' ) { shift @w; last; }
+                        if ( $a =~ /\A--/ ) {
+                            shift @w;
+                            if ( $a =~ /\A--(command|shell|group|supp-group|whitelist-environment)=(.+)\z/s )
+                            {
+                                $su_c     = $2 if $1 eq 'command';
+                                $su_shell = $2 if $1 eq 'shell';
+                            }
+                            elsif ( @w
+                                && $a =~ /\A--(?:command|shell|group|supp-group|whitelist-environment)\z/ )
+                            {
+                                my $v = shift @w;
+                                $su_c     = $v if $a eq '--command';
+                                $su_shell = $v if $a eq '--shell';
+                            }
+                            next;
+                        }
+                        if ( $a =~ /\A-/ ) {
+                            shift @w;
+                            if ( @w && $a =~ /\A-[A-Za-z]*[csGgw]\z/ ) {
+                                my $v = shift @w;
+                                $su_c     = $v if $a =~ /c\z/;
+                                $su_shell = $v if $a =~ /s\z/;
+                            }
+                            elsif ( $a =~ /\A-[A-Za-z]*([cs])(.+)\z/s ) {
+                                $su_c     = $2 if $1 eq 'c';
+                                $su_shell = $2 if $1 eq 's';
+                            }
+                            next;
+                        }
+                        last if $su_user;
+                        $su_user = 1;
+                        shift @w;
+                    }
+                    if ( defined $su_c ) {
+                        unshift @w, $hd_tokens->($su_c);
+                        next;
+                    }
+                    if ( defined $su_shell ) {
+                        $su_shell =~ s{\A.*/}{};
+                        return ( $su_shell, () );
+                    }
+                    return ( 'sh', () );
+                }
+                if ( exists $hd_launch_val{$norm} ) {
+                    my $launcher = $norm;
+                    shift @w;
+                    while ( @w && $w[0] =~ /\A-/ ) {
+                        my $a = shift @w;
+                        last if $a eq '--';
+                        if ( $a =~ /\A--/ ) {
+                            if (   @w
+                                && length $hd_launch_long{$launcher}
+                                && $a !~ /=/
+                                && $a =~ /\A--(?:$hd_launch_long{$launcher})\z/ )
+                            {
+                                shift @w;
+                            }
+                            next;
+                        }
+                        if (   @w
+                            && length $hd_launch_val{$launcher}
+                            && $a =~ /\A-[A-Za-z]*[$hd_launch_val{$launcher}]\z/ )
+                        {
+                            shift @w;
+                        }
+                    }
+                    if (   $launcher eq 'timeout'
+                        && @w
+                        && $w[0] !~ /\A-/ )
+                    {
+                        shift @w;
                     }
                     next;
                 }
@@ -669,7 +801,7 @@ sub _sweep_scoping {
                 my @r = @after;
                 while ( @r && $r[0] =~ /\A-/ ) {
                     my $a = shift @r;
-                    if ( @r && $a =~ /\A-[A-Za-z]*[bcDEeFiJlLmOopQRSWw]\z/ ) {
+                    if ( @r && $a =~ /\A-[A-Za-z]*[bBcDEeFiIJlLmOopQRSWw]\z/ ) {
                         shift @r;
                     }
                 }
@@ -816,8 +948,94 @@ sub _sweep_scoping {
                       && ( $head =~ /\A\s*(?:return|print)\b/
                           || $head =~ /\A\s*(?:my|our|state)\b[^=]*=/ )
                       && $rest =~ /\A\s*\)?\s*;?\s*\}?\s*(?:#.*)?\z/;
-                    my ($seat) = $head =~ /([^;|&()]+)\z/;
-                    $seat = "" unless defined $seat;
+                    my $seat = '';
+                    {
+                        my $seat_cut = 0;
+                        my @seat_span;
+                        my $seat_st = 'normal';
+                        my $seat_j  = 0;
+                        my $seat_n  = length $head;
+                        while ( $seat_j < $seat_n ) {
+                            my $sc = substr( $head, $seat_j, 1 );
+                            if ( $seat_st eq 'sq' ) {
+                                $seat_st = 'normal' if $sc eq q{'};
+                                $seat_j++;
+                                next;
+                            }
+                            if ( $seat_st eq 'dq' ) {
+                                if (   $sc eq "\\"
+                                    && $seat_j + 1 < $seat_n )
+                                {
+                                    $seat_j += 2;
+                                    next;
+                                }
+                                if (   $sc eq '$'
+                                    && $seat_j + 1 < $seat_n
+                                    && substr( $head, $seat_j + 1, 1 ) eq '(' )
+                                {
+                                    push @seat_span, 'sub';
+                                    $seat_j += 2;
+                                    next;
+                                }
+                                if ( $sc eq ')' && @seat_span ) {
+                                    pop @seat_span;
+                                    $seat_j++;
+                                    next;
+                                }
+                                $seat_st = 'normal' if $sc eq '"';
+                                $seat_j++;
+                                next;
+                            }
+                            if (   $sc eq "\\"
+                                && $seat_j + 1 < $seat_n )
+                            {
+                                $seat_j += 2;
+                                next;
+                            }
+                            if ( $sc eq q{'} ) {
+                                $seat_st = 'sq';
+                                $seat_j++;
+                                next;
+                            }
+                            if ( $sc eq '"' ) {
+                                $seat_st = 'dq';
+                                $seat_j++;
+                                next;
+                            }
+                            if (   $sc eq '$'
+                                && $seat_j + 1 < $seat_n
+                                && substr( $head, $seat_j + 1, 1 ) eq '(' )
+                            {
+                                push @seat_span, 'sub';
+                                $seat_j += 2;
+                                next;
+                            }
+                            if ( $sc eq '(' ) {
+                                $seat_cut = $seat_j + 1 if !@seat_span;
+                                push @seat_span, 'grp';
+                                $seat_j++;
+                                next;
+                            }
+                            if ( $sc eq ')' ) {
+                                if (@seat_span) {
+                                    my $seat_top = pop @seat_span;
+                                    if ( $seat_top eq 'grp' && !@seat_span ) {
+                                        $seat_cut = $seat_j + 1;
+                                    }
+                                }
+                                else { $seat_cut = $seat_j + 1 }
+                                $seat_j++;
+                                next;
+                            }
+                            if ( $sc =~ /[;|&]/ && !@seat_span ) {
+                                $seat_cut = $seat_j + 1;
+                                $seat_j++;
+                                next;
+                            }
+                            $seat_j++;
+                        }
+                        $seat = substr( $head, $seat_cut );
+                    }
                     my @words = $hd_tokens->($seat);
                     my ( $consumer, @after ) = $hd_walk->(@words);
                     push @after, $hd_tokens->($rest);
@@ -1103,6 +1321,23 @@ sub _sweep_scoping {
         else                        { push @global_writes, "$verb $target" }
         return;
     };
+    my %launch_val = (
+        nice    => 'n',
+        timeout => 'ks',
+        stdbuf  => 'oie',
+        ionice  => 'cnpPu',
+        setsid  => '',
+        nohup   => '',
+    );
+    my %launch_long = (
+        nice    => ['adjustment'],
+        timeout => [ 'kill-after', 'signal' ],
+        stdbuf  => [ 'output', 'input', 'error' ],
+        ionice  => [ 'class', 'classdata', 'pid', 'pgid', 'uid' ],
+        setsid  => [],
+        nohup   => [],
+    );
+    my %launch_dur = ( timeout => 1 );
     my %verb_alias = map { $_ => 1 } qw(show-options show set-option set);
     my %keyword    = map { $_ => 1 }
       qw(if then else elif do while until for in ! time command builtin exec { });
@@ -1181,11 +1416,11 @@ sub _sweep_scoping {
                 if ( $text eq '--' ) { $sudo_args = 0; next; }
                 if ( $text =~ /\A-/ ) {
                     if (   @tokens
-                        && $text =~ /\A--(?:user|group|host|prompt|chdir|close-from|command-timeout)\z/ )
+                        && $text =~ /\A--(?:user|group|host|prompt|chdir|chroot|close-from|command-timeout|role|type|other-user|timestamp-timeout|auth-type)\z/ )
                     {
                         shift @tokens;
                     }
-                    elsif ( @tokens && $text =~ /\A-[A-Za-z]*[ughpCTD]\z/ ) {
+                    elsif ( @tokens && $text =~ /\A-[A-Za-z]*[CDRTUghprtu]\z/ ) {
                         shift @tokens;
                     }
                     next;
@@ -1193,24 +1428,26 @@ sub _sweep_scoping {
                 $sudo_args = 0;
             }
             if ( defined $launch ) {
+                if ( $text eq '--' ) { next; }
                 if ( $text =~ /\A-/ ) {
                     if (@tokens) {
-                        if (   $launch eq 'nice'
-                            && ( $text =~ /\A-[A-Za-z]*n\z/
-                                || $text eq '--adjustment' ) )
-                        {
-                            shift @tokens;
+                        if ( $text =~ /\A--/ ) {
+                            if (   $text !~ /=/
+                                && grep { $text eq "--$_" }
+                                @{ $launch_long{$launch} } )
+                            {
+                                shift @tokens;
+                            }
                         }
-                        elsif ( $launch eq 'timeout'
-                            && ( $text =~ /\A-[A-Za-z]*[ks]\z/
-                                || $text =~ /\A--(?:kill-after|signal)\z/ ) )
+                        elsif ( length $launch_val{$launch}
+                            && $text =~ /\A-[A-Za-z]*[$launch_val{$launch}]\z/ )
                         {
                             shift @tokens;
                         }
                     }
                     next;
                 }
-                if ( $launch eq 'timeout' && !$launch_dur ) {
+                if ( $launch_dur{$launch} && !$launch_dur ) {
                     $launch_dur = 1;
                     next;
                 }
@@ -1228,12 +1465,11 @@ sub _sweep_scoping {
             $candidate =~ s{\A.*/}{};
             if ( $candidate eq "env" ) { $env_args = 1; next; }
             if ( $candidate eq "sudo" ) { $sudo_args = 1; next; }
-            if ( $candidate eq "nice" || $candidate eq "timeout" ) {
+            if ( exists $launch_val{$candidate} ) {
                 $launch     = $candidate;
                 $launch_dur = 0;
                 next;
             }
-            next if $candidate eq "nohup";
             next if $candidate eq "busybox";
             $command = $token;
             last;
