@@ -93,6 +93,15 @@ sub is_same_path_output {
     is( _portable_output_text($got), _portable_output_text($expected), $label );
 }
 
+sub _read_stored_api_registry {
+    my $path = File::Spec->catfile( $ENV{HOME}, '.developer-dashboard', 'config', 'api.json' );
+    open my $fh, '<:raw', $path or die "Unable to read $path: $!";
+    local $/;
+    my $text = <$fh>;
+    close $fh or die "Unable to close $path: $!";
+    return json_decode($text);
+}
+
 local $ENV{HOME} = tempdir(CLEANUP => 1);
 # Every runtime this file starts through the CLI (web, collector supervisor,
 # collector loops) is detached, and only the matching `d2 stop` further down
@@ -361,7 +370,7 @@ like( $api_add_table, qr/^Key\s+Secret\s+Route/m, 'd2 api add defaults to a tabl
 like( $api_add_table, qr/helper-bot\s+\S+\s+\/ajax\/health/, 'd2 api add table summary lists the first allowed route' );
 my $api_add_secret = json_decode( _run("$perl -I'$lib' '$dashboard' api add --key helper-bot --secret helper-secret --route /ajax/health --route /ajax/status -o json") );
 is( $api_add_secret->{file}, File::Spec->catfile( $ENV{HOME}, '.developer-dashboard', 'config', 'api.json' ), 'd2 api add writes to the home runtime when no deeper layer participates' );
-is( $api_add_secret->{api}{'helper-bot'}{secret}, sha256_hex('helper-secret'), 'd2 api add hashes raw secrets before saving them' );
+is( _read_stored_api_registry()->{'helper-bot'}{secret}, sha256_hex('helper-secret'), 'd2 api add hashes raw secrets before saving them' );
 is_deeply( $api_add_secret->{api}{'helper-bot'}{ajax}, [ '/ajax/health', '/ajax/status' ], 'd2 api add can create an API key and multiple routes in one command' );
 
 my $api_add_route = json_decode( _run("$perl -I'$lib' '$dashboard' api add --key helper-bot --route /ajax/health -o json") );
@@ -371,17 +380,16 @@ my $api_duplicate_route = json_decode( _run("$perl -I'$lib' '$dashboard' api add
 ok( !$api_duplicate_route->{changed}, 'd2 api add reports no change when a route already exists' );
 
 my $api_update_secret = json_decode( _run("$perl -I'$lib' '$dashboard' api add --key helper-bot --secret rotated-secret -o json") );
-is( $api_update_secret->{api}{'helper-bot'}{secret}, sha256_hex('rotated-secret'), 'd2 api add updates an existing key secret' );
+is( _read_stored_api_registry()->{'helper-bot'}{secret}, sha256_hex('rotated-secret'), 'd2 api add updates an existing key secret' );
 
 my $api_maybe_secret = json_decode( _run("$perl -I'$lib' '$dashboard' api add --key helper-bot --maybe-secret maybe-secret --route /ajax/extra -o json") );
-is( $api_maybe_secret->{api}{'helper-bot'}{secret}, sha256_hex('maybe-secret'), 'd2 api add updates an existing key secret through --maybe-secret' );
+is( _read_stored_api_registry()->{'helper-bot'}{secret}, sha256_hex('maybe-secret'), 'd2 api add updates an existing key secret through --maybe-secret' );
 is_deeply( $api_maybe_secret->{api}{'helper-bot'}{ajax}, [ '/ajax/health', '/ajax/status', '/ajax/extra' ], 'd2 api add can append routes while using --maybe-secret' );
 
 my $api_filtered = json_decode( _run("$perl -I'$lib' '$dashboard' api ls --key helper-bot -o json") );
 is_deeply(
     $api_filtered->{api}{'helper-bot'},
     {
-        secret => sha256_hex('maybe-secret'),
         ajax   => [ '/ajax/health', '/ajax/status', '/ajax/extra' ],
     },
     'd2 api ls --key returns the targeted API group as JSON',
