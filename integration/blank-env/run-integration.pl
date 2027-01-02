@@ -450,7 +450,7 @@ JSON
     my $collector_log = _run_shell( 'd2 collector log', $project_cd . 'd2 collector log' );
     _assert( defined $collector_log->{stdout}, 'd2 collector log returns log text' );
 
-    my $auth_add = _run_shell( 'd2 auth add-user', $project_cd . q{d2 auth add-user explicit_helper explicit-pass-123} );
+    my $auth_add = _run_shell( 'd2 auth add-user', $project_cd . q{printf '%s\n' 'explicit-pass-123' | d2 auth add-user explicit_helper --password-stdin} );
     _assert_match( $auth_add->{stdout}, qr/"username"\s*:\s*"explicit_helper"/, 'd2 auth add-user creates helper user' );
 
     my $auth_list = _run_shell( 'd2 auth list-users', $project_cd . 'd2 auth list-users' );
