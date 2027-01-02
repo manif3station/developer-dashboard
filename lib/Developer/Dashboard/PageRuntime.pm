@@ -162,6 +162,8 @@ sub new {
 
 # prepare_page(%args)
 # Executes older CODE blocks, then applies Template Toolkit rendering.
+# A true skip_code_blocks input renders without executing any CODE,
+# for safe-method answers such as HEAD.
 # Input: page document, source kind, and runtime context hash.
 # Output: updated page document object.
 sub prepare_page {
@@ -189,9 +191,12 @@ sub prepare_page {
     # or skill page does not execute at all - no output and no
     # side effects. Saved pages are the owner's own and always
     # execute; with the flag on, provider and skill CODE
-    # executes again. The flag is the switch.
+    # executes again. The flag is the switch. Issue 863: a
+    # safe-method render (a HEAD on a saved page) likewise
+    # prepares the page with no CODE executed at all.
     my $runtime =
-      ( ( $source eq 'provider' || $source eq 'skill' ) && !$self->_transient_urls_allowed )
+      ( $args{skip_code_blocks}
+        || ( ( $source eq 'provider' || $source eq 'skill' ) && !$self->_transient_urls_allowed ) )
       ? { outputs => [], errors => [] }
       : $self->run_code_blocks(
         page            => $page,
