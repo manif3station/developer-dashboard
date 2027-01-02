@@ -39,7 +39,11 @@ use Test::More;
 #      claim arriving through a typed entry aliases list counts as
 #      a claim too (Faye pin attack F1 on the 897 pins): a
 #      canonical-only claims loop must not let a cross-layer
-#      duplication through an aliases list resolve.
+#      duplication through an aliases list resolve. An alias
+#      claim counts against another alias claim as well (Faye
+#      delta re-attack R2 on 24bbe13be): the same path in the
+#      aliases lists of typed entries in two layers must die on
+#      it, not resolve silently to a winner.
 # F1 - Gitar finding 1 on PR 891, under Ryan's ruling: the runtime
 #      duplicate death is scoped to the duplicated path's own
 #      resolution - unaffected roads, built-in and custom alike,
@@ -344,6 +348,41 @@ EOF
         'D4/897: a path claimed canonically in one layer and through a typed entry aliases list in another dies instead of silently serving a winner' );
     like( $err, qr/duplicate/i, 'D4/897: the aliases-claim death names itself a duplicate' );
     like( $err, qr{dup897},     'D4/897: the aliases-claim death names the duplicated path' );
+}
+{
+    # Issue 897, Faye delta re-attack R2 on 24bbe13be: an alias
+    # claim must count against other alias claims too, not only
+    # against canonical paths. A claims loop that counts an alias
+    # only when it is some entry canonical path would let the
+    # staging below resolve silently to a winner: /both897 sits
+    # in the aliases lists of typed entries in two layers, and
+    # is no entry canonical path anywhere.
+    my $l1 = runtime_layer( 'dupalias2-layer1', <<'EOF' );
+{
+   "version" : 1,
+   "app" : {
+      "alia897" : { "path" : "/alia897", "aliases" : ["/both897"] }
+   }
+}
+EOF
+    my $l2 = runtime_layer( 'dupalias2-layer2', <<'EOF' );
+{
+   "version" : 1,
+   "app" : {
+      "alib897" : { "path" : "/alib897", "aliases" : ["/both897"] }
+   }
+}
+EOF
+    my $d = runtime_dispatcher( $l1, $l2 );
+    my $premise = eval { $d->resolve_custom_route_path('/alia897') };
+    is( $premise && $premise->{route_id}, 'alia897',
+        'premise: the first typed entry canonical path answers - its aliases claim is staged' );
+    my $spec = eval { $d->resolve_custom_route_path('/both897') };
+    my $err = $@;
+    ok( !defined $spec && $err ne '',
+        'D4/897: a path claimed through the aliases lists of typed entries in two layers dies instead of silently serving a winner' );
+    like( $err, qr/duplicate/i, 'D4/897: the alias-versus-alias death names itself a duplicate' );
+    like( $err, qr{both897},    'D4/897: the alias-versus-alias death names the duplicated path' );
 }
 {
     # Issue 897 (Ryan's ruling on Gitar's PR 893 point): the target
