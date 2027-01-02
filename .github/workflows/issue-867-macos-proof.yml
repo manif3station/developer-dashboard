@@ -13,6 +13,9 @@ name: Issue 867 macOS fallback proof
 # skip_all, or skipped everything, so a skip-only green cannot
 # stand as proof.
 on:
+  pull_request:
+    branches:
+      - master
   workflow_dispatch:
 
 permissions:
