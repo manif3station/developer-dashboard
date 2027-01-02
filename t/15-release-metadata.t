@@ -291,8 +291,8 @@ PKG_CONFIG_FIXTURE
             isnt( $required_exit, 0,
                 'Linux configure fails when the required native helper dependencies are missing' );
             like( "$required_stdout\n$required_stderr",
-                qr/Required Linux System Menu helper cannot be built.*gtk/i,
-                'required-helper failure names the missing native dependency setup' );
+                qr/Required System Menu native helper is unsupported on linux/,
+                'required-helper failure names the unsupported platform, not a dependency setup' );
         }
     }
     like( $makefile, qr/VERSION_FROM\s*=>\s*'lib\/Developer\/Dashboard\/Version\.pm'/,
