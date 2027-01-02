@@ -288,6 +288,20 @@ sub _ensure_down {
     _ensure_down();
 }
 
+
+# ---------------------------------------------------------------- C4
+# Workers road control: a valid saved port serves workers.
+{
+    my $valid_port = _free_port();
+    _seed_global_web( host => "127.0.0.1", port => $valid_port, websocket_port => _free_port(), workers => 1, ssl => 0 );
+    my ( $out, $err, $rc ) = _run_cli( $home_cwd, "serve", "workers", "3" );
+    is( $rc, 0, "C4 control: serve workers with a valid saved port exits 0" ) or diag "serve output: $out $err";
+    my $record = _wait_record( { port => $valid_port, workers => 3 }, 90 );
+    ok( $record && ( $record->{status} || "" ) eq "running", "C4 control: the workers serve reaches a running record on the saved port with 3 workers" );
+    is( _global_web()->{workers}, 3, "C4 control: the valid workers serve saves the new count" );
+    ok( _stop_and_wait_down($valid_port), "C4 cleanup: d2 stop brings the workers serve down" );
+}
+
 # ---------------------------------------------------------------- C1 + S5 + S6
 # A valid saved port serves (control); the restart road then
 # refuses a saved 0 and a named 0 without touching the live serve.
@@ -318,6 +332,12 @@ sub _ensure_down {
     like( "$nout $nerr", qr/refuses port=0/, "S6: the refusal names the named port 0" );
     my $after_named = _web_record() || {};
     is( $after_named->{pid}, $live_pid, "S6: the live serve is untouched by the refused named restart" );
+    my ( $vout, $verr, $vrc ) = _run_cli( $home_cwd, "restart", "web", "-o", "json" );
+    is( $vrc, 0, "C5 control: restart web with a valid saved port exits 0" ) or diag "restart output: $vout $verr";
+    my $restarted = _wait_record( { port => $valid_port }, 90 );
+    ok( $restarted && ( $restarted->{status} || "" ) eq "running" && ( $restarted->{pid} || 0 ) != ( $live_pid || 0 ), "C5 control: the restart brings the serve back running on the saved port under a new pid" );
+    ok( _connectable( "127.0.0.1", $valid_port ), "C5 control: the restarted serve answers on the saved port" );
+
 
     ok( _stop_and_wait_down($valid_port), "C1 cleanup: d2 stop brings the control serve down" );
 }
@@ -348,7 +368,7 @@ sub _ensure_down {
 # whole number is refused, never silently replaced by 7890.
 # Staged at the layer where the value is read (the global
 # config the serve resolves), one serve per shape.
-for my $shape ( "-5", "abc", "8080.5", " ", "" ) {
+for my $shape ( "-5", "abc", "8080.5", " ", "", " 8080", "8080 " ) {
     my $label = length $shape ? $shape : "(empty)";
     _seed_global_web( host => "127.0.0.1", port => $shape, workers => 1, ssl => 0 );
     my $started = time();
