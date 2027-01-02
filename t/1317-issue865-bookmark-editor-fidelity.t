@@ -650,6 +650,172 @@ sub battery_wide_chars {
         'item1 class family premise: every admitted codepoint was staged exactly once' );
 }
 
+{
+    # Round twelve (Faye re-attack 11, R21-R22): the family cell
+    # above still splits the admitted class at 0x100 and stages
+    # its five shapes at the staged multiplicities only, and her
+    # two mutants - one tolerating byte-range characters in the
+    # family's positions, one tolerating multiplicities past the
+    # staged counts and combinations spanning positions - each
+    # green item 1 whole while their shapes still run. The
+    # correction closes the enumeration seam itself: this cell
+    # quantifies over the whole admitted class in one judgement.
+    # The admitted list is unified - every character the id
+    # position admits, byte range and wide together
+    # (0x0..0x10FFFF), with no split at 0x100 - and each admitted
+    # character is generated into every position slot the family
+    # admits (lead, interior, trailing), singly and in
+    # multiplicity, alone and in combination across slots:
+    #   mixed pair lead       CODE<sep><next>1
+    #   triple lead           CODE<sep><sep><sep>1
+    #   lead and trail        CODE<sep>1<sep>
+    #   interior single       CODE1<sep>2
+    #   trailing pair         CODE1<sep><next>
+    #   interior pair, same   CODE1<sep><sep>2
+    #   interior pair, mixed  CODE1<sep><next>2
+    #   lead quadruple        CODE<sep><sep><sep><sep>1
+    #   trailing triple       CODE1<sep><sep><sep>
+    #   lead+interior+trail   CODE<sep>1<next>2<sep>
+    #   interior+trailing     CODE1<sep>2<next>
+    # where <next> is the next admitted character (wrapping at
+    # the end of the list), always different from <sep> itself -
+    # so mixed byte+wide and wide+byte pairs are staged at the
+    # range boundaries of the unified list as well. A staged id
+    # is CODE followed by digits only under the grammar, so any
+    # tolerance for a non-digit character - of either range, in
+    # any position slot, at any of these multiplicities, or in
+    # any combination spanning slots - runs a staged block and
+    # reds the aggregate count. The same aggregate counts are
+    # asserted: zero blocks run anywhere in the class in any
+    # generated shape, CODE1 runs in every judged chunk, and
+    # every admitted codepoint is staged exactly once.
+    # Surrogates and Nd digits are excluded on the standing
+    # principles (surrogates are not Unicode scalar values and
+    # cannot appear in the dashboard's UTF-8 text; a digit in
+    # any position is the grammar's own, judged by the order
+    # cells). Swept by eight workers in parallel where fork is
+    # available, in-process otherwise; the judgement is the
+    # aggregate over the same whole class either way.
+    my @admitted_chars;
+    for my $cp ( 0x0 .. 0x10FFFF ) {
+        next if $cp >= 0xD800 && $cp <= 0xDFFF;
+        my $ch = chr $cp;
+        next if $ch =~ /\p{Nd}/;
+        push @admitted_chars, $ch;
+    }
+    my $admitted = scalar @admitted_chars;
+    # One worker's sweep of a slice of the class, in chunks of
+    # 8192 codepoints, each staged in all eleven generated
+    # shapes beside CODE1, returning its aggregate counts
+    # (bad, one, chunks, staged).
+    my $sweep_slice = sub {
+        my ( $chars, $lo, $hi ) = @_;
+        my ( $bad, $one, $chunks, $staged ) = ( 0, 0, 0, 0 );
+        for ( my $i = $lo; $i <= $hi; $i += 8192 ) {
+            my $end = $i + 8191 < $hi ? $i + 8191 : $hi;
+            my @codes;
+            for my $j ( $i .. $end ) {
+                my $sep  = $chars->[$j];
+                my $next = $chars->[ $j + 1 ] // $chars->[0];
+                push @codes,
+                    { id => 'CODE' . $sep . $next . '1',
+                      body => 'print "BAD|";' },
+                    { id => 'CODE' . $sep . $sep . $sep . '1',
+                      body => 'print "BAD|";' },
+                    { id => 'CODE' . $sep . '1' . $sep,
+                      body => 'print "BAD|";' },
+                    { id => 'CODE1' . $sep . '2',
+                      body => 'print "BAD|";' },
+                    { id => 'CODE1' . $sep . $next,
+                      body => 'print "BAD|";' },
+                    { id => 'CODE1' . $sep . $sep . '2',
+                      body => 'print "BAD|";' },
+                    { id => 'CODE1' . $sep . $next . '2',
+                      body => 'print "BAD|";' },
+                    { id => 'CODE' . $sep . $sep . $sep . $sep . '1',
+                      body => 'print "BAD|";' },
+                    { id => 'CODE1' . $sep . $sep . $sep,
+                      body => 'print "BAD|";' },
+                    { id => 'CODE' . $sep . '1' . $next . '2' . $sep,
+                      body => 'print "BAD|";' },
+                    { id => 'CODE1' . $sep . '2' . $next,
+                      body => 'print "BAD|";' };
+            }
+            push @codes, { id => 'CODE1', body => 'print "ONE|";' };
+            my $page = Developer::Dashboard::PageDocument->from_hash( {
+                id    => 'prov865k',
+                title => 'Provider 865 unified family quantification',
+                meta  => { codes => \@codes },
+            } );
+            my $out = run_outputs($page);
+            $bad += () = $out =~ /BAD\|/g;
+            $one += () = $out =~ /ONE\|/g;
+            $chunks++;
+            $staged += $end - $i + 1;
+        }
+        return ( $bad, $one, $chunks, $staged );
+    };
+    my ( $bad, $one, $chunks, $staged ) = ( 0, 0, 0, 0 );
+    my $workers = $^O eq 'MSWin32' ? 1 : 8;
+    my @ranges;
+    {
+        my $per = int( ( $admitted + $workers - 1 ) / $workers );
+        for my $i ( 0 .. $workers - 1 ) {
+            my $lo = $i * $per;
+            my $hi = $lo + $per - 1 < $admitted - 1 ? $lo + $per - 1 : $admitted - 1;
+            push @ranges, [ $lo, $hi ] if $lo <= $hi;
+        }
+    }
+    if ( $workers == 1 ) {
+        ( $bad, $one, $chunks, $staged )
+            = $sweep_slice->( \@admitted_chars, $ranges[0][0], $ranges[0][1] );
+    }
+    else {
+        my @handles;
+        my $spawned = 1;
+        for my $range (@ranges) {
+            my ( $rd, $wr );
+            pipe( $rd, $wr ) or $spawned = 0, last;
+            my $pid = fork();
+            if ( !defined $pid ) { $spawned = 0; last; }
+            if ( $pid == 0 ) {
+                close $rd;
+                my @counts = $sweep_slice->( \@admitted_chars, @$range );
+                print {$wr} join( ',', @counts );
+                close $wr;
+                POSIX::_exit(0);
+            }
+            close $wr;
+            push @handles, [ $pid, $rd ];
+        }
+        if ($spawned) {
+            for my $h (@handles) {
+                my ( $pid, $rd ) = @$h;
+                my $line = do { local $/; <$rd> };
+                close $rd;
+                waitpid( $pid, 0 );
+                my @counts = split /,/, ( $line // '' );
+                $bad += $counts[0] // 0; $one += $counts[1] // 0;
+                $chunks += $counts[2] // 0; $staged += $counts[3] // 0;
+            }
+        }
+        else {
+            ( $bad, $one, $chunks, $staged ) = ( 0, 0, 0, 0 );
+            for my $range (@ranges) {
+                my @counts = $sweep_slice->( \@admitted_chars, @$range );
+                $bad += $counts[0]; $one += $counts[1];
+                $chunks += $counts[2]; $staged += $counts[3];
+            }
+        }
+    }
+    is( $bad, 0,
+        'item1 class quantified family: zero ids carrying a non-digit character of either range, in any position or multiplicity or spanning combination, run across the whole admitted class, judged in chunks' );
+    is( $one, $chunks,
+        'item1 class quantified family premise: CODE1 ran in every judged chunk of the class' );
+    is( $staged, $admitted,
+        'item1 class quantified family premise: every admitted codepoint was staged exactly once' );
+}
+
 # ---------------------------------------------------------------- item 2
 sub page_with_codes {
     my ($codes) = @_;
