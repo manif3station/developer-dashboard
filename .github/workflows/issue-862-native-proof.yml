@@ -83,8 +83,12 @@ jobs:
             set +e
             set -o pipefail
             prove -j 8 -b -lv "$f" 2>&1 | tee "/tmp/862-$base.tap.txt"
-            rc=${PIPESTATUS[0]}
-            tee_rc=${PIPESTATUS[1]}
+            # Snapshot PIPESTATUS in ONE assignment: any earlier read
+            # clobbers it, which left tee_rc empty and failed the
+            # capture check for passing files in run 53248449210.
+            ps=("${PIPESTATUS[@]}")
+            rc=${ps[0]}
+            tee_rc=${ps[1]}
             set -e
             echo "$f prove exit $rc, TAP capture (tee) exit $tee_rc"
             if [ "$rc" != "0" ]; then rc_all=1; fi
