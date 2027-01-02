@@ -41,6 +41,9 @@ $local_lib_root ||= '.perl5';
 # Input: the current Perl operating system name in $^O.
 # Output: a hashref of platform-supported test prerequisites for MakeMaker.
 my %test_requires = ( 'Test::Harness' => '3.48' );
+# Issue 872: t/1316 loads the cpanfile through Module::CPANfile
+# unconditionally, so a clean install must declare it.
+$test_requires{'Module::CPANfile'} = 0;
 $test_requires{'Devel::Cover'} = 0 if $^O ne 'MSWin32';
 # Issue 580: t/1184 stages held Windows handles through Win32::API.
 $test_requires{'Win32::API'} = 0 if $^O eq 'MSWin32';

@@ -62,6 +62,9 @@ on 'test' => sub {
     # requirements, not optional develop recommendations.
     requires 'DBI';
     requires 'DBD::SQLite';
+    # Issue 872: t/1316 loads the cpanfile through this module
+    # unconditionally, so a clean install must declare it.
+    requires 'Module::CPANfile';
     requires 'Test::Harness', '3.48';
     requires 'TAP::Harness::Env', '3.29';
     requires 'CPAN::Audit';

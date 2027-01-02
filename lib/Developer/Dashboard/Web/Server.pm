@@ -1764,6 +1764,16 @@ sub _ssl_certificate_directory {
 # Output: path to certificate file, or dies on error.
 sub generate_self_signed_cert {
     my (%args) = @_;
+    # Issue 872 (seat 2): every road in this sub runs openssl,
+    # so the binary is probed at the head and named in this
+    # sub's own words when it is missing or cannot be run,
+    # instead of the generic generation failure with the
+    # interpreter's exec warning leaked in.
+    my ( undef, undef, $probe_exit ) = capture {
+        system( 'openssl', 'version' );
+    };
+    die "openssl is required to generate an SSL certificate, but the openssl binary is missing or could not be run"
+      if $probe_exit != 0;
     my ( $paths, $cert_dir ) = _ssl_certificate_directory();
     my $cert_file = File::Spec->catfile($cert_dir, 'server.crt');
     my $key_file  = File::Spec->catfile($cert_dir, 'server.key');
