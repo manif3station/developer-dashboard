@@ -263,7 +263,7 @@ sub _sweep_scoping {
     my @posix_bodies = $core =~ /_dd_apply_tmux_ticket_status\(\) \{\n(.*?)\n\}/gs;
     is( scalar @posix_bodies, 3,
         'shell: premise - the core script generates the tmux status hook for bash, zsh and sh' );
-    my @ps_bodies = $core =~ /function Set-DashboardTmuxTicketStatus \{\n(.*?)\n\}/gs;
+    my @ps_bodies = $core =~ /function Set-DashboardTmuxTicketStatus\s*\{(.*?)\n\}/gs;
     ok( scalar @ps_bodies, 'shell: premise - the core script generates the tmux status hook for PowerShell' );
 
     my $dialect = 0;
@@ -289,19 +289,52 @@ sub _sweep_scoping {
     # set-option naming the default whose flag tokens carry g,
     # under any quoting or flag spelling (bundled or split),
     # anywhere in the script, is a global access.
+    #
+    # Delta correction round two, Nora FAULTS 3: the scan now
+    # reads the script the way the shell reads it, in her
+    # bounded shapes. Backslash-newline continuations are
+    # joined before scanning, so a name split over two lines
+    # still meets its verb (D1). The verb alternation carries
+    # tmux's documented short aliases as well as the long
+    # spellings (show for show-options, set for set-option),
+    # and the absence is judged on the whole script, so a
+    # PowerShell body the extraction cannot collect is still
+    # judged here (D2). And the target is judged assembled as
+    # well as literal: a g-carrying option command counts
+    # when its target token carries the @dd_ticket_status
+    # fragment (the literal name, or a name built by quote
+    # concatenation) or a variable expansion as its target
+    # (D3). The faithful fix carries no g-flagged option
+    # command for any option at all, so the wider net cannot
+    # false-positive on it.
+    my $scanned = $core;
+    $scanned =~ s/\\\r?\n//g;
     my @global_reads;
     my @global_writes;
-    while ( $core =~ /(show-options|set-option)([^;|&\n]*?)\@dd_ticket_status_default/g ) {
+    while ( $scanned =~ /\b(show-options|show|set-option|set)\b([^;|&\n]*)/g ) {
         my ( $verb, $segment ) = ( $1, $2 );
-        next unless grep { /\A-[A-Za-z]*g/ } split /\s+/, $segment;
-        if ( $verb eq 'show-options' ) { push @global_reads,  "$verb$segment" }
-        else                           { push @global_writes, "$verb$segment" }
+        my @tokens = grep { length } split /\s+/, $segment;
+        next unless grep { /\A-[A-Za-z]*g/ } @tokens;
+        my $target;
+        while (@tokens) {
+            my $token = shift @tokens;
+            if ( $token =~ /\A-[A-Za-z]+\z/ ) {
+                shift @tokens if $token =~ /t\z/;
+                next;
+            }
+            $target = $token;
+            last;
+        }
+        next unless defined $target;
+        next unless $target =~ /\@dd_ticket_status/ || $target =~ /\$/;
+        if ( $verb =~ /\Ashow/ ) { push @global_reads,  "$verb$segment" }
+        else                    { push @global_writes, "$verb$segment" }
     }
     is_deeply( \@global_reads, [],
-        'shell: no path in the core script reads the saved default globally, under any flag spelling or quoting' )
+        'shell: no path in the core script reads the saved default globally, under any verb, flag or name spelling' )
       or diag explain \@global_reads;
     is_deeply( \@global_writes, [],
-        'shell: no path in the core script writes the saved default globally, under any flag spelling or quoting' )
+        'shell: no path in the core script writes the saved default globally, under any verb, flag or name spelling' )
       or diag explain \@global_writes;
 }
 
