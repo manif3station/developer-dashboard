@@ -33,6 +33,21 @@ my $switchboard_paths;
 
 my $cmd = shift @ARGV // '';
 
+# Issue 673: a password never travels on argv. The auth add-user
+# grammar is judged here, before the main-gate hooks run, so a
+# refused password reaches no hook and no process title. The only
+# forms are the no-echo terminal prompt and --password-stdin;
+# anything beyond <username> and that one flag is refused loudly,
+# without echoing any argument value.
+if ( $cmd eq 'auth' && @ARGV && $ARGV[0] eq 'add-user' && @ARGV >= 3 ) {
+    my @rest = @ARGV[ 2 .. $#ARGV ];
+    if ( @rest != 1 || $rest[0] ne '--password-stdin' ) {
+        print STDERR "Refused: d2 auth add-user takes no password on the command line. "
+          . "Use --password-stdin for automation, or run it in a terminal and answer the no-echo password prompt.\n";
+        exit 1;
+    }
+}
+
 _load_runtime_env();
 
 # DD-835 (reverses DD-832): also set before the main gate runs, as an
@@ -776,7 +791,7 @@ d2 - thin command switchboard for Developer Dashboard
   d2 api [ls] [--key <name>] [-o json|table]
   d2 api add --key <name> [--secret <raw>|--maybe-secret <raw>] [--route /ajax/...]... [-o json|table]
   d2 api rm --key <name> [--route /ajax/...] [-o json|table]
-  d2 auth add-user <username> <password>
+  d2 auth add-user <username> [--password-stdin]
   d2 auth list-users
   d2 auth remove-user <username>
   d2 page new [id] [title]

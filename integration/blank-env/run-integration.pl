@@ -452,7 +452,7 @@ JSON
     my $collector_log = _run_shell( 'd2 collector log', $project_cd . 'd2 collector log' );
     _assert( defined $collector_log->{stdout}, 'd2 collector log returns log text' );
 
-    my $auth_add = _run_shell( 'd2 auth add-user', $project_cd . q{d2 auth add-user explicit_helper explicit-pass-123} );
+    my $auth_add = _run_shell( 'd2 auth add-user', $project_cd . q{printf '%s\n' 'explicit-pass-123' | d2 auth add-user explicit_helper --password-stdin} );
     _assert_match( $auth_add->{stdout}, qr/"username"\s*:\s*"explicit_helper"/, 'd2 auth add-user creates helper user' );
 
     my $auth_list = _run_shell( 'd2 auth list-users', $project_cd . 'd2 auth list-users' );
@@ -553,7 +553,7 @@ JSON
     _assert( $helper_disabled_dom !~ /Helper access is disabled until a helper user is added\./, 'browser outsider bootstrap response does not leak helper bootstrap guidance before any helper user exists' );
     _assert( $helper_disabled_dom !~ /action="\/login"/, 'browser outsider bootstrap response omits the login form before any helper user exists' );
 
-    _run_shell( 'd2 auth add helper-login user', $project_cd . q{d2 auth add-user helper_login helper-login-pass-123} );
+    _run_shell( 'd2 auth add helper-login user', $project_cd . q{printf '%s\n' 'helper-login-pass-123' | d2 auth add-user helper_login --password-stdin} );
     my $helper_root = _run_shell(
         'curl helper root after helper user exists',
         'curl -sS -o /tmp/helper-root-after-enable.html -w \'%{http_code}\' http://' . $container_ip . ':7890/'

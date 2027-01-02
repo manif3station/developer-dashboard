@@ -11,6 +11,7 @@ use Developer::Dashboard::PerlEnv ();
 use File::Spec;
 use Getopt::Long qw(GetOptionsFromArray);
 use Getopt::Long ();
+use POSIX ();
 
 binmode STDOUT, ':encoding(UTF-8)';
 binmode STDERR, ':encoding(UTF-8)';
@@ -76,7 +77,87 @@ Developer::Dashboard::Platform::guard_serve_entry($cmd);
 # the raw _dashboard-core serve line is already a shape
 # every matcher accepts.
 $0 = join q{ }, 'developer-dashboard', $cmd, @ARGV
-  if $cmd ne 'serve' && $cmd ne 'restart';
+  if $cmd ne 'serve' && $cmd ne 'restart' && $cmd ne 'auth';
+
+# Issue 673: the auth process title carries no arguments beyond the
+# action, so a credential handed to add-user can never stand in a
+# process listing. The add-user grammar below refuses an argv
+# password outright in any case; this keeps the title clean for the
+# safe roads too (the username and the flag are not title material).
+$0 = join q{ }, 'developer-dashboard', 'auth', ( @ARGV ? $ARGV[0] : () )
+  if $cmd eq 'auth';
+
+# Issue 673 password roads for auth add-user. --password-stdin reads
+# standard input as raw bytes: exactly one trailing CRLF or LF is
+# stripped, any other CR or LF refuses, empty refuses, and the bytes
+# must decode as UTF-8 - the Auth minimum then judges characters.
+sub _auth_password_from_stdin {
+    binmode STDIN;
+    local $/;
+    my $raw = <STDIN>;
+    $raw = '' if !defined $raw;
+    $raw =~ s/\r\n\z// or $raw =~ s/\n\z//;
+    die "Refused: the --password-stdin password must be one line; an embedded CR or LF was found.\n"
+      if $raw =~ /[\r\n]/;
+    die "Refused: the --password-stdin password is empty.\n"
+      if $raw eq '';
+    my $password = eval { Encode::decode( 'UTF-8', $raw, Encode::FB_CROAK() ) };
+    die "Refused: the --password-stdin password is not valid UTF-8.\n"
+      if $@ || !defined $password;
+    return $password;
+}
+
+# The terminal road: prompt on STDERR with echo off, confirm, and
+# restore echo on every exit path - success, refusal, EOF and
+# interrupt alike. Echo stays off across BOTH prompts: restoring it
+# between the password and its confirmation would open a window in
+# which an already-typed confirmation is echoed by the terminal.
+sub _auth_read_noecho_line {
+    my ($label) = @_;
+    print STDERR $label;
+    my $line = <STDIN>;
+    print STDERR "\n";
+    return undef if !defined $line;
+    $line =~ s/\r\n\z// or $line =~ s/\n\z// or $line =~ s/\r\z//;
+    my $password = eval { Encode::decode( 'UTF-8', $line, Encode::FB_CROAK() ) };
+    die "Refused: the password entered is not valid UTF-8.\n"
+      if $@ || !defined $password;
+    return $password;
+}
+
+sub _auth_password_from_prompt {
+    die "Refused: no password was supplied and standard input is not a terminal. "
+      . "Use --password-stdin for automation, or run d2 auth add-user in a terminal and answer the no-echo password prompt.\n"
+      if !-t STDIN;
+    my $fd = fileno(STDIN);
+    my ( $orig, $mod );
+    if ( defined $fd && $fd >= 0 ) {
+        $orig = POSIX::Termios->new;
+        $mod  = POSIX::Termios->new;
+        if ( $orig->getattr($fd) && $mod->getattr($fd) ) {
+            $mod->setlflag( $mod->getlflag & ~POSIX::ECHO() );
+        }
+        else { $orig = undef; $mod = undef; }
+    }
+    my $restore = sub { $orig->setattr($fd) if $orig; };
+    my $password;
+    my $ok = eval {
+        local $SIG{INT} = sub { $restore->(); exit 130; };
+        $mod->setattr($fd) if $mod;
+        my $first = _auth_read_noecho_line('Password: ');
+        die "Refused: the password entry was empty or ended before a password was given.\n"
+          if !defined $first || $first eq '';
+        my $second = _auth_read_noecho_line('Confirm password: ');
+        die "Refused: the two password entries do not match.\n"
+          if !defined $second || $second ne $first;
+        $password = $first;
+        1;
+    };
+    my $error = $@;
+    $restore->();
+    die $error if !$ok;
+    return $password;
+}
 
 if ( Developer::Dashboard::InternalCLI::canonical_helper_name($cmd) ne '' ) {
     require Developer::Dashboard::CLI::Help;
@@ -1013,10 +1094,20 @@ elsif ( $cmd eq 'auth' ) {
         return { username => $user->{username}, role => $user->{role} };
     };
     if ( $action eq 'add-user' ) {
-        my ( $username, $password ) = @ARGV;
-        die "Usage: d2 auth add-user <username> <password>\n" if !$username || !$password;
-        die "Usage: d2 auth add-user <username> <password> (exactly two arguments, no extra arguments)\n"
-          if @ARGV > 2;
+        my $username = shift @ARGV;
+        die "Usage: d2 auth add-user <username> [--password-stdin]\n"
+          if !defined $username || $username eq '';
+        my $password;
+        if ( @ARGV == 1 && $ARGV[0] eq '--password-stdin' ) {
+            $password = _auth_password_from_stdin();
+        }
+        elsif (@ARGV) {
+            die "Refused: d2 auth add-user takes no password on the command line. "
+              . "Use --password-stdin for automation, or run it in a terminal and answer the no-echo password prompt.\n";
+        }
+        else {
+            $password = _auth_password_from_prompt();
+        }
         my ( $user, $replaced ) = $auth->add_user(
             username => $username,
             password => $password,

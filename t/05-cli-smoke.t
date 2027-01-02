@@ -352,7 +352,7 @@ my $broken_tt_page_render = _run("$perl -I'$lib' '$dashboard' page render tt-cli
 like( $broken_tt_page_render, qr/runtime-error/, 'd2 page render surfaces Template Toolkit syntax failures as runtime errors' );
 unlike( $broken_tt_page_render, qr/\[%\s*IF\s+stash\.foo\s*%\]/, 'd2 page render does not leak raw TT syntax after a Template Toolkit parse failure' );
 
-my $auth_add = _run("$perl -I'$lib' '$dashboard' auth add-user helper helper-pass-123");
+my $auth_add = _run("printf '%s\\n' 'helper-pass-123' | $perl -I'$lib' '$dashboard' auth add-user helper --password-stdin");
 SKIP: {
     skip 'the local macOS Perl refuses to load libcrypto safely for password hashing', 2
       if $auth_add =~ /loading libcrypto in an unsafe way/;

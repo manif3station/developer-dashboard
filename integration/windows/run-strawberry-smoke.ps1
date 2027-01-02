@@ -890,7 +890,10 @@ exit( $result->{exit_code} == 124 && $result->{timed_out} ? 0 : 1 );
     }
     Write-Host "Windows collector timeout $timeoutProof marker_processes=$($timeoutDescendants.Count)"
 
-    Invoke-LoggedCommand -Label "d2 auth add-user helper smoke-pass-123" -Command @($Dashboard, "auth", "add-user", "helper", "smoke-pass-123")
+    $SmokePassword = "smoke-pass-123"
+    Write-Host "==> d2 auth add-user helper --password-stdin"
+    $SmokePassword | & $Dashboard "auth" "add-user" "helper" "--password-stdin"
+    if ($LASTEXITCODE -ne 0) { throw "d2 auth helper creation failed with exit code $LASTEXITCODE" }
 
     Write-PhaseStatus -Phase "start-dashboard-server"
     $serve = Start-Process -FilePath $Dashboard -ArgumentList @("serve", "--host", "127.0.0.1", "--port", $Port) -PassThru -NoNewWindow

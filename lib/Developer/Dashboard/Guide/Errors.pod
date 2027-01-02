@@ -622,7 +622,7 @@ Fix the command, action or arguments and run it again; C<d2 help> and the usage 
   - Usage: d2 api add --key <name> [--secret <raw>|--maybe-secret <raw>]
     [--route /ajax/... ]... [-o json|table]
   - Usage: d2 api rm --key <name> [--route /ajax/... ] [-o json|table]
-  - Usage: d2 auth add-user <username> <password>
+  - Usage: d2 auth add-user <username> [--password-stdin]
   - Usage: d2 auth remove-user <username>
   - Usage: d2 collector <value> [name] [-o json|table] [--host <host>]
     [--port <port>] [--workers <count>] [--ssl|--no-ssl]
