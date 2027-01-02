@@ -73,7 +73,7 @@ sub _run_lifecycle_command {
     my $workers = $config->web_settings->{workers};
     my $ssl     = $config->web_settings->{ssl};
 
-    GetOptionsFromArray(
+    my $options_ok = GetOptionsFromArray(
         \@argv,
         'o|output=s' => \$output,
         'host=s'     => \$host,
@@ -82,6 +82,9 @@ sub _run_lifecycle_command {
         'ssl!'       => \$ssl,
     );
 
+    # Issue 867 D2: an unrecognised option refuses with the lifecycle
+    # usage instead of warning and proceeding as if it were absent.
+    die _lifecycle_usage($command) if !$options_ok;
     die _lifecycle_usage($command) if $output ne 'json' && $output ne 'table';
     die _lifecycle_usage($command) if @argv;
     die "Collector name is required after '$command collector'\n" if $scope eq 'collector' && defined $target && $target eq '';

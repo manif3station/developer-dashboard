@@ -93,6 +93,15 @@ sub is_same_path_output {
     is( _portable_output_text($got), _portable_output_text($expected), $label );
 }
 
+sub _read_stored_api_registry {
+    my $path = File::Spec->catfile( $ENV{HOME}, '.developer-dashboard', 'config', 'api.json' );
+    open my $fh, '<:raw', $path or die "Unable to read $path: $!";
+    local $/;
+    my $text = <$fh>;
+    close $fh or die "Unable to close $path: $!";
+    return json_decode($text);
+}
+
 local $ENV{HOME} = tempdir(CLEANUP => 1);
 # Every runtime this file starts through the CLI (web, collector supervisor,
 # collector loops) is detached, and only the matching `d2 stop` further down
@@ -343,7 +352,7 @@ my $broken_tt_page_render = _run("$perl -I'$lib' '$dashboard' page render tt-cli
 like( $broken_tt_page_render, qr/runtime-error/, 'd2 page render surfaces Template Toolkit syntax failures as runtime errors' );
 unlike( $broken_tt_page_render, qr/\[%\s*IF\s+stash\.foo\s*%\]/, 'd2 page render does not leak raw TT syntax after a Template Toolkit parse failure' );
 
-my $auth_add = _run("$perl -I'$lib' '$dashboard' auth add-user helper helper-pass-123");
+my $auth_add = _run("printf '%s\\n' 'helper-pass-123' | $perl -I'$lib' '$dashboard' auth add-user helper --password-stdin");
 SKIP: {
     skip 'the local macOS Perl refuses to load libcrypto safely for password hashing', 2
       if $auth_add =~ /loading libcrypto in an unsafe way/;
@@ -361,7 +370,7 @@ like( $api_add_table, qr/^Key\s+Secret\s+Route/m, 'd2 api add defaults to a tabl
 like( $api_add_table, qr/helper-bot\s+\S+\s+\/ajax\/health/, 'd2 api add table summary lists the first allowed route' );
 my $api_add_secret = json_decode( _run("$perl -I'$lib' '$dashboard' api add --key helper-bot --secret helper-secret --route /ajax/health --route /ajax/status -o json") );
 is( $api_add_secret->{file}, File::Spec->catfile( $ENV{HOME}, '.developer-dashboard', 'config', 'api.json' ), 'd2 api add writes to the home runtime when no deeper layer participates' );
-is( $api_add_secret->{api}{'helper-bot'}{secret}, sha256_hex('helper-secret'), 'd2 api add hashes raw secrets before saving them' );
+is( _read_stored_api_registry()->{'helper-bot'}{secret}, sha256_hex('helper-secret'), 'd2 api add hashes raw secrets before saving them' );
 is_deeply( $api_add_secret->{api}{'helper-bot'}{ajax}, [ '/ajax/health', '/ajax/status' ], 'd2 api add can create an API key and multiple routes in one command' );
 
 my $api_add_route = json_decode( _run("$perl -I'$lib' '$dashboard' api add --key helper-bot --route /ajax/health -o json") );
@@ -371,17 +380,16 @@ my $api_duplicate_route = json_decode( _run("$perl -I'$lib' '$dashboard' api add
 ok( !$api_duplicate_route->{changed}, 'd2 api add reports no change when a route already exists' );
 
 my $api_update_secret = json_decode( _run("$perl -I'$lib' '$dashboard' api add --key helper-bot --secret rotated-secret -o json") );
-is( $api_update_secret->{api}{'helper-bot'}{secret}, sha256_hex('rotated-secret'), 'd2 api add updates an existing key secret' );
+is( _read_stored_api_registry()->{'helper-bot'}{secret}, sha256_hex('rotated-secret'), 'd2 api add updates an existing key secret' );
 
 my $api_maybe_secret = json_decode( _run("$perl -I'$lib' '$dashboard' api add --key helper-bot --maybe-secret maybe-secret --route /ajax/extra -o json") );
-is( $api_maybe_secret->{api}{'helper-bot'}{secret}, sha256_hex('maybe-secret'), 'd2 api add updates an existing key secret through --maybe-secret' );
+is( _read_stored_api_registry()->{'helper-bot'}{secret}, sha256_hex('maybe-secret'), 'd2 api add updates an existing key secret through --maybe-secret' );
 is_deeply( $api_maybe_secret->{api}{'helper-bot'}{ajax}, [ '/ajax/health', '/ajax/status', '/ajax/extra' ], 'd2 api add can append routes while using --maybe-secret' );
 
 my $api_filtered = json_decode( _run("$perl -I'$lib' '$dashboard' api ls --key helper-bot -o json") );
 is_deeply(
     $api_filtered->{api}{'helper-bot'},
     {
-        secret => sha256_hex('maybe-secret'),
         ajax   => [ '/ajax/health', '/ajax/status', '/ajax/extra' ],
     },
     'd2 api ls --key returns the targeted API group as JSON',
@@ -423,7 +431,7 @@ PL
 close $doctor_hook_fh;
 chmod 0700, $doctor_hook or die "Unable to chmod $doctor_hook: $!";
 
-my $doctor_report = json_decode( _run("$perl -I'$lib' '$dashboard' doctor") );
+my $doctor_report = _run_doctor("$perl -I'$lib' '$dashboard' doctor");
 
 # The doctor audits owner-only permission modes on every platform now
 # (Windows via icacls since the ACL work): the loose bookmark modes are
@@ -451,7 +459,7 @@ ok(
     'd2 doctor includes hook stdout in RESULT-backed output',
 );
 
-my $doctor_fixed = json_decode( _run("$perl -I'$lib' '$dashboard' doctor --fix") );
+my $doctor_fixed = _run_doctor("$perl -I'$lib' '$dashboard' doctor --fix");
 ok( !$doctor_fixed->{ok}, 'd2 doctor --fix still reports the findings it repaired in that run' );
 # stat() cannot see the ACL repair on Windows (the mode bits stay 0777/0666
 # after icacls), so read the DACL-derived mode there instead - the same
@@ -464,7 +472,7 @@ else {
     is( sprintf( '%04o', ( stat($legacy_bookmarks_root) )[2] & 07777 ), '0700', 'd2 doctor --fix tightens legacy bookmark directory permissions' );
     is( sprintf( '%04o', ( stat($legacy_bookmark_file) )[2] & 07777 ), '0600', 'd2 doctor --fix tightens legacy bookmark file permissions' );
 }
-my $doctor_clean = json_decode( _run("$perl -I'$lib' '$dashboard' doctor") );
+my $doctor_clean = _run_doctor("$perl -I'$lib' '$dashboard' doctor");
 ok( $doctor_clean->{ok}, 'd2 doctor reports success after repair' );
 
 # Save the staged core's bytes before clobbering them: the test process
@@ -482,7 +490,7 @@ open my $managed_core_stale_fh, '>:raw', $runtime_dashboard_core or die "Unable 
 print {$managed_core_stale_fh} $managed_core_stale;
 close $managed_core_stale_fh or die "Unable to close $runtime_dashboard_core: $!";
 
-my $doctor_helper_report = json_decode( _run("$perl -I'$lib' '$runtime_doctor'") );
+my $doctor_helper_report = _run_doctor("$perl -I'$lib' '$runtime_doctor'");
 ok( !$doctor_helper_report->{ok}, 'd2 doctor reports stale managed helper drift' );
 ok(
     grep(
@@ -495,7 +503,7 @@ ok(
     'd2 doctor reports stale _dashboard-core helper drift through the staged helper runtime',
 );
 
-my $doctor_helper_fixed = json_decode( _run("$perl -I'$lib' '$runtime_doctor' --fix") );
+my $doctor_helper_fixed = _run_doctor("$perl -I'$lib' '$runtime_doctor' --fix");
 ok( !$doctor_helper_fixed->{ok}, 'd2 doctor --fix reports the helper drift it repaired in that run' );
 # The _dashboard-core restage is no longer blanket-deferred on Windows:
 # the lock probe finds the staged helper unlocked here, so --fix repairs
@@ -510,7 +518,7 @@ ok(
     ),
     'd2 doctor --fix marks stale helper drift as repaired through the staged helper runtime',
 );
-my $doctor_helper_clean = json_decode( _run("$perl -I'$lib' '$runtime_doctor'") );
+my $doctor_helper_clean = _run_doctor("$perl -I'$lib' '$runtime_doctor'");
 ok( $doctor_helper_clean->{ok}, 'd2 doctor reports success after helper restaging repair' );
 
 my $bashrc = File::Spec->catfile( $ENV{HOME}, '.bashrc' );
@@ -524,7 +532,7 @@ $dashboard_line
 BASHRC
 close $bashrc_fh or die "Unable to close $bashrc: $!";
 
-my $doctor_shell_report = json_decode( _run("$perl -I'$lib' '$runtime_doctor'") );
+my $doctor_shell_report = _run_doctor("$perl -I'$lib' '$runtime_doctor'");
 ok( !$doctor_shell_report->{ok}, 'd2 doctor reports misplaced bash bootstrap lines through the staged helper runtime' );
 ok(
     grep(
@@ -537,7 +545,7 @@ ok(
     'd2 doctor reports the misplaced bash bootstrap issue through the staged helper runtime',
 );
 
-my $doctor_shell_fixed = json_decode( _run("$perl -I'$lib' '$runtime_doctor' --fix") );
+my $doctor_shell_fixed = _run_doctor("$perl -I'$lib' '$runtime_doctor' --fix");
 ok( !$doctor_shell_fixed->{ok}, 'd2 doctor --fix reports the bash bootstrap issue it repaired through the staged helper runtime' );
 ok(
     grep(
@@ -549,7 +557,7 @@ ok(
     ),
     'd2 doctor --fix marks the misplaced bash bootstrap issue as fixed through the staged helper runtime',
 );
-my $doctor_shell_clean = json_decode( _run("$perl -I'$lib' '$runtime_doctor'") );
+my $doctor_shell_clean = _run_doctor("$perl -I'$lib' '$runtime_doctor'");
 ok( $doctor_shell_clean->{ok}, 'd2 doctor reports success after repairing misplaced bash bootstrap lines' );
 unlink $bashrc or die "Unable to remove $bashrc after doctor shell-bootstrap smoke coverage: $!";
 
@@ -915,7 +923,8 @@ if ( !$UNDER_COVER ) {
     open my $readonly_config_fh, '<', $readonly_config_file or die "Unable to read $readonly_config_file: $!";
     my $readonly_config = do { local $/; <$readonly_config_fh> };
     close $readonly_config_fh;
-    like( $readonly_config, qr/"web"\s*:\s*\{[\s\S]*"no_editor"\s*:\s*1/s, 'd2 serve --no-endit persists no_editor in config' );
+    my $readonly_config_data = json_decode($readonly_config);
+    ok( !exists $readonly_config_data->{web}{no_editor}, 'd2 serve --no-endit does not persist no_editor in config' );
     my $readonly_restart = json_decode( _run_in_home( $readonly_home, "$perl -I'$lib' '$dashboard' restart -o json --host 127.0.0.1 --port $readonly_port" ) );
     ok( $readonly_restart->{web_pid}, 'd2 restart keeps managing the no-editor web service' );
     for ( 1 .. _startup_probe_attempts() ) {
@@ -924,7 +933,7 @@ if ( !$UNDER_COVER ) {
         sleep 0.25;
     }
     my $source_response = $readonly_ua->get("http://127.0.0.1:$readonly_port/app/readonly/source");
-    is( $source_response->code, 403, 'd2 restart preserves the saved no-editor source block' );
+    is( $source_response->code, 403, 'd2 restart preserves the session no-editor source block' );
     my $readonly_stop = json_decode( _run_in_home( $readonly_home, "$perl -I'$lib' '$dashboard' stop -o json" ) );
     ok( ref( $readonly_stop->{collectors} ) eq 'ARRAY', 'd2 stop still works after a no-editor lifecycle run' );
 }
@@ -979,7 +988,8 @@ if ( !$UNDER_COVER ) {
     open my $noind_config_fh, '<', $noind_config_file or die "Unable to read $noind_config_file: $!";
     my $noind_config = do { local $/; <$noind_config_fh> };
     close $noind_config_fh;
-    like( $noind_config, qr/"web"\s*:\s*\{[\s\S]*"no_indicators"\s*:\s*1/s, 'd2 serve --no-indicator persists no_indicators in config' );
+    my $noind_config_data = json_decode($noind_config);
+    ok( !exists $noind_config_data->{web}{no_indicators}, 'd2 serve --no-indicator does not persist no_indicators in config' );
     my $noind_restart = json_decode( _run_in_home( $noind_home, "$perl -I'$lib' '$dashboard' restart -o json --host 127.0.0.1 --port $noind_port" ) );
     ok( $noind_restart->{web_pid}, 'd2 restart keeps managing the no-indicators web service' );
     my $post_restart_render;
@@ -4648,7 +4658,10 @@ sub _gate_lines {
         0755
     );
     my ( $stdout, $stderr, $exit ) = _gate_run( $home, $home, $d2_entrypoint, 'version', '--json' );
-    is( $exit, 0, 'AC-13: version with an extra argument still exits 0 through the gate' );
+    # Issue 867 D2 re-point: version takes no options, so the --json
+    # token is refused with the version usage and a non-zero exit
+    # instead of being silently ignored while the version printed.
+    ok( $exit != 0 && $stderr =~ /^Usage: d2 version\r?$/m, 'AC-13: version --json is refused with the version usage through the gate' );
 
     # DD-835 (reverses DD-832): the hook's argv is the full command line as
     # typed - "version" is prepended, not stripped. The hook script joins
@@ -4880,7 +4893,7 @@ sub _helper_is_executable {
 # The one capture path behind _run: runs the fragment, asserts the
 # command succeeded (or reports the timeout kill), and returns the
 # decoded stdout and stderr as separate values.
-sub _run_capture {
+sub _run_capture_with_exit {
     my ($cmd) = @_;
     my $child_perl5opt = join ' ', grep { defined $_ && $_ ne '' } ( $ENV{PERL5OPT}, $ENV{HARNESS_PERL_SWITCHES} );
     my $runtime_command = (
@@ -4905,13 +4918,49 @@ sub _run_capture {
         $env{PERL5OPT} = $child_perl5opt;
     }
     my ( $stdout, $stderr, $exit_code, $timed_out ) = run_shell_command( $cmd, { env => \%env, timeout => $COMMAND_TIMEOUT_SECONDS } );
+    return ( decode( 'UTF-8', $stdout ), decode( 'UTF-8', $stderr ), $exit_code, $timed_out );
+}
+
+sub _run_capture {
+    my ($cmd) = @_;
+    my ( $stdout, $stderr, $exit_code, $timed_out ) = _run_capture_with_exit($cmd);
     if ($timed_out) {
         ok( 0, "command timed out after $COMMAND_TIMEOUT_SECONDS seconds and was killed: $cmd" );
     }
     else {
         is( $exit_code, 0, "command succeeded: $cmd" );
     }
-    return ( decode( 'UTF-8', $stdout ), decode( 'UTF-8', $stderr ) );
+    return ( $stdout, $stderr );
+}
+
+# _run_doctor($cmd)
+# Runs one doctor command and returns its decoded report. The exit
+# assertion is the issue 867 D5 residual re-point: the doctor process
+# exit follows the report's own verdict - 0 only when the report
+# says ok, 1 when it does not - where _run_capture's blanket
+# exit-0 expectation pinned the pre-867 doctor, which exited 0
+# unconditionally. One assertion per run, as _run_capture made.
+# The decode is eval-guarded (Gitar's review of the vehicle PR,
+# 2 Jan 2027): doctor output that is not a JSON report records a
+# failing assertion carrying the run's exit code and stderr
+# instead of dying inside the decode and aborting the whole file.
+sub _run_doctor {
+    my ($cmd) = @_;
+    my ( $stdout, $stderr, $exit_code, $timed_out ) = _run_capture_with_exit($cmd);
+    if ($timed_out) {
+        ok( 0, "command timed out after $COMMAND_TIMEOUT_SECONDS seconds and was killed: $cmd" );
+        return {};
+    }
+    my $report = eval { json_decode($stdout) };
+    my $decode_error = $@;
+    if ( $decode_error || ref $report ne 'HASH' ) {
+        ok( 0, "doctor output is a JSON report (exit $exit_code): $cmd" );
+        diag("doctor stderr: $stderr");
+        diag("doctor decode error: $decode_error") if $decode_error;
+        return {};
+    }
+    is( $exit_code, $report->{ok} ? 0 : 1, "doctor process exit follows its report: $cmd" );
+    return $report;
 }
 
 # _run($cmd)

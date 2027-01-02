@@ -151,7 +151,20 @@ sub bookmark {
     for my $case (@cases) {
         my ( $id, $target, $port, $label ) = @{$case};
         bookmark( $id, $target );
-        local $ENV{_PORT} = $port if defined $port;
+        # Issue 864, D5: the local-token exception keys off the
+        # configured web port, never $ENV{_PORT}; the case port
+        # is staged through the configuration, as production
+        # sets it. The no-port case removes the stored port, so
+        # the settings fall back to the built-in default, which
+        # never matches the target.
+        if ( defined $port ) {
+            $config->save_global_web_settings( port => $port );
+        }
+        else {
+            my $stored = $config->load_global;
+            delete $stored->{web}{port} if ref( $stored->{web} ) eq 'HASH';
+            $config->save_global($stored);
+        }
         my $res = $app->_legacy_app_response( id => $id );
         if ( $id eq 'bm-local-ok' ) {
             isnt( $res->[0], 302, $label );
@@ -162,7 +175,7 @@ sub bookmark {
     }
 
     bookmark( 'bm-local-emptypath', 'http://127.0.0.1:4321?token=abc' );
-    local $ENV{_PORT} = 4321;
+    $config->save_global_web_settings( port => 4321 );
     is( $app->_legacy_app_response( id => 'bm-local-emptypath' )->[0], 400, 'a local token bookmark with an empty path is rejected' );
 }
 
@@ -317,7 +330,7 @@ static root list when no page store or HOME is available.
 
 =head1 WHY IT EXISTS
 
-These paths need unusual state (an unset C<_PORT>, a stub C<ip> on PATH, a
+These paths need unusual state (a staged configured web port, a stub C<ip> on PATH, a
 page store that is not a C<PageStore>) that the other web-app tests never
 construct, so they were the remaining uncovered branches and conditions.
 

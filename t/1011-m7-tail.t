@@ -79,8 +79,10 @@ use FindBin qw($Bin);
 use IO::Select ();
 use Test::More;
 use Config ();
-plan skip_all => 'this perl is built without interpreter threads'
-  if !$Config::Config{useithreads};
+# Issue 710: no whole-file thread skip - the census of this file
+# finds exactly one plain go() cell (block 3p), which skips by
+# name on a threadless perl; every other cell judges there.
+my $THREADLESS_710 = !$Config::Config{useithreads};
 use Time::HiRes ();
 
 use lib File::Spec->catdir( $Bin, '..', 'lib' );
@@ -3104,6 +3106,9 @@ is( $M7_END_REPEATING_FAILED->status, 'failed',
     # by wait_all and the value order itself.
     Developer::Dashboard::GoRoutine::channel( slot => 't1011-3p', 1 );
     Developer::Dashboard::GoRoutine::channel( send => 't1011-3p', 'm7-first' );
+  SKIP: {
+    skip 'plain go() perl_clone ground (issue 710): block 3p buffered sender - plain go at line 3112', 2
+        if $THREADLESS_710;
     Developer::Dashboard::GoRoutine::go( sub {
         Developer::Dashboard::GoRoutine::channel( send => 't1011-3p', 'm7-second' );
     } );
@@ -3114,6 +3119,7 @@ is( $M7_END_REPEATING_FAILED->status, 'failed',
     Developer::Dashboard::GoRoutine::wait_all();
     is( $buf_second, 'm7-second',
         'buffered send: the waiting sender completes once the slot frees and its value follows' );
+  }
 }
 
 # SECTION 4 - CollectorRunner (R178).

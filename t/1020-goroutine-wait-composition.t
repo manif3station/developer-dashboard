@@ -6,8 +6,10 @@ use File::Spec;
 use File::Temp qw(tempdir);
 use Test::More;
 use Config ();
-plan skip_all => 'this perl is built without interpreter threads'
-  if !$Config::Config{useithreads};
+# Issue 710: no whole-file thread skip - only the shapes whose
+# subject is a plain go() routine skip on a threadless perl, each
+# named at its plain go line in the loop below.
+my $THREADLESS_710 = !$Config::Config{useithreads};
 
 # The wait-composition pins. Ruled a defect (Ryan, on the R646
 # finding): a main-thread blocking wait must service the services
@@ -86,10 +88,23 @@ for my $key (qw(control receive_timer_close send_timer_close waitall_timer_close
     open my $fh, '>', $script or die "write $script: $!";
     print $fh "use Time::HiRes ();\n$header$shape->{body}";
     close $fh or die "close $script: $!";
+  SKIP: {
+    # Issue 710: the control shape's closer is a plain go() routine
+    # (its foreign execution context is the subject), and the
+    # waitall shape's sender is a plain go() routine blocked in an
+    # unbuffered send - it cannot be re-staged as a triggered
+    # routine, which would run on the main thread inside wait_all's
+    # own pump and block that pump in the send. Both skip by name
+    # on a threadless perl; the two timer shapes judge there.
+    skip 'plain go() perl_clone ground (issue 710): control shape - plain go at line 45', 2
+        if $THREADLESS_710 && $key eq 'control';
+    skip 'plain go() perl_clone ground (issue 710): waitall_timer_close shape - plain go at line 76', 2
+        if $THREADLESS_710 && $key eq 'waitall_timer_close';
     my $exit = _run_script( $script, $result );
     is( $exit, 0, "$shape->{name} - the shape completes inside the bound" );
     my $marker = -f $result ? do { open my $rf, '<', $result or die $!; local $/; <$rf> } : '';
     like( $marker, qr/COMPLETED/, "$shape->{name} - the completion marker is written" );
+  }
 }
 
 done_testing();

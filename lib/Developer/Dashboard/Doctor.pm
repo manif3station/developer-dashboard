@@ -505,8 +505,46 @@ sub _ssl_certificate_issues {
     # further up the stack that reads $? afterward is never misled by this
     # sub's own openssl invocation.
     local $?;
+    # Issue 872 (seat 2): the openssl binary is a hard runtime
+    # dependency of this check, so it is probed before any
+    # certificate judgement: a binary that is missing or cannot
+    # be run is reported as the problem itself, in the check's
+    # own words, and a valid certificate is never blamed for it.
+    my ( undef, undef, $probe_exit ) = capture {
+        system( 'openssl', 'version' );
+    };
+    if ( $probe_exit == -1 ) {
+        return (
+            {
+                kind     => 'certificate',
+                severity => 'unknown',
+                path     => $cert_file,
+                detail   => "openssl is required to check the certificate at $cert_file, but the openssl binary is missing or could not be run - cannot determine expiry",
+            }
+        );
+    }
+    if ( $probe_exit & 127 ) {
+        return (
+            {
+                kind     => 'certificate',
+                severity => 'unknown',
+                path     => $cert_file,
+                detail   => "openssl is required to check the certificate at $cert_file, but the openssl binary was killed by signal " . ( $probe_exit & 127 ) . " when run - cannot determine expiry",
+            }
+        );
+    }
+    if ( $probe_exit != 0 ) {
+        return (
+            {
+                kind     => 'certificate',
+                severity => 'unknown',
+                path     => $cert_file,
+                detail   => "openssl is required to check the certificate at $cert_file, but the openssl binary failed when run (exit status " . ( $probe_exit >> 8 ) . ") - cannot determine expiry",
+            }
+        );
+    }
     my ( $stdout, $stderr, $exit ) = capture {
-        system( 'openssl', 'x509', '-in', $cert_file, '-noout', '-enddate' );
+        system( 'openssl', 'x509', '-in', $cert_file, '-noout', '-startdate', '-enddate' );
     };
     if ( $exit != 0 ) {
         return (
@@ -520,22 +558,55 @@ sub _ssl_certificate_issues {
     }
 
     my $not_after_epoch = _ssl_parse_enddate($stdout);
-    return () if !defined $not_after_epoch;
+    if ( !defined $not_after_epoch ) {
+        # Issue 872 (seat 5a): openssl answered with exit 0 but
+        # printed an enddate this parser cannot read. Silence
+        # from a checker that could not look is the defect; the
+        # report is cannot-look, like the nonzero-exit shape.
+        return (
+            {
+                kind     => 'certificate',
+                severity => 'unknown',
+                path     => $cert_file,
+                detail   => "certificate at $cert_file has an expiry openssl printed in a form that could not be read - cannot determine expiry",
+            }
+        );
+    }
 
-    my $days_remaining = int( ( $not_after_epoch - $now ) / 86_400 );
+    # Issue 872 (seat 5, F6): a certificate whose validity has
+    # not begun is its own failure, judged from the startdate,
+    # never a near-expiry warning.
+    my $not_before_epoch = _ssl_parse_startdate($stdout);
+    if ( defined $not_before_epoch && $now < $not_before_epoch ) {
+        return (
+            {
+                kind     => 'certificate',
+                severity => 'failure',
+                path     => $cert_file,
+                detail   => "certificate at $cert_file is not yet valid",
+            }
+        );
+    }
 
-    if ( $days_remaining < 0 ) {
+    # Issue 872 (seat 5b): expiry is judged on the epochs
+    # themselves - notAfter is the first invalid moment, so
+    # now >= notAfter is expired, from the first second of
+    # expiry, not only once a whole day has passed.
+    if ( $now >= $not_after_epoch ) {
         return (
             {
                 kind     => 'certificate',
                 severity => 'failure',
                 path     => $cert_file,
                 detail   => sprintf(
-                    'certificate at %s expired %d day(s) ago', $cert_file, -$days_remaining
+                    'certificate at %s expired %d day(s) ago',
+                    $cert_file, int( ( $now - $not_after_epoch ) / 86_400 )
                 ),
             }
         );
     }
+
+    my $days_remaining = int( ( $not_after_epoch - $now ) / 86_400 );
 
     return () if $days_remaining > $warn_days;
 
@@ -564,6 +635,29 @@ sub _ssl_parse_enddate {
     return undef
       if $output !~
       /notAfter=(\w+)\s+(\d+)\s+(\d+):(\d+):(\d+)\s+(\d+)\s+GMT/;
+    my ( $month_name, $day, $hour, $minute, $second, $year ) =
+      ( $1, $2, $3, $4, $5, $6 );
+    my %month_index = (
+        Jan => 0, Feb => 1, Mar => 2,  Apr => 3,  May => 4,  Jun => 5,
+        Jul => 6, Aug => 7, Sep => 8,  Oct => 9,  Nov => 10, Dec => 11,
+    );
+    my $month = $month_index{$month_name};
+    return undef if !defined $month;
+    return timegm( $second, $minute, $hour, $day, $month, $year );
+}
+
+# _ssl_parse_startdate($openssl_output)
+# Parses the epoch seconds out of the "notBefore=" line of the
+# same openssl output _ssl_parse_enddate reads, so the
+# certificate check can judge a certificate whose validity has
+# not begun (issue 872, seat 5 F6).
+# Input: the command's stdout string.
+# Output: epoch seconds, or undef if the line does not match.
+sub _ssl_parse_startdate {
+    my ($output) = @_;
+    return undef
+      if $output !~
+      /notBefore=(\w+)\s+(\d+)\s+(\d+):(\d+):(\d+)\s+(\d+)\s+GMT/;
     my ( $month_name, $day, $hour, $minute, $second, $year ) =
       ( $1, $2, $3, $4, $5, $6 );
     my %month_index = (

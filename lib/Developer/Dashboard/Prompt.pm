@@ -13,6 +13,7 @@ use POSIX qw(strftime);
 
 use Developer::Dashboard::PathsRegistryArg qw(require_paths_arg);
 use Developer::Dashboard::PathIdentity qw(current_working_directory);
+use Developer::Dashboard::Platform ();
 
 # new(%args)
 # Constructs the prompt renderer.
@@ -162,6 +163,16 @@ sub _indicator_parts {
     my $max_age = defined $args{max_age} ? $args{max_age} : 300;
     my $platform = $args{platform};
 
+    # Issue 871: the macOS move below takes a collector into the
+    # system menu, so it is judged once for the whole render,
+    # before the loop: the move stands only while a menu helper
+    # is actually standing to show the collector there. With no
+    # helper standing the collector stays on the prompt line -
+    # a macmenu collector is never silently invisible.
+    my $menu_helper_standing =
+      defined $platform && $platform eq 'macos'
+      ? Developer::Dashboard::Platform::system_menu_helper_standing()
+      : 0;
     my @indicator_parts;
     for my $indicator ( $self->{indicators}->list_indicators ) {
         next if exists $indicator->{prompt_visible} && !$indicator->{prompt_visible};
@@ -175,10 +186,13 @@ sub _indicator_parts {
         # to the menu bar and leaves the prompt line, saving terminal
         # space. Only a caller that names the macOS platform takes the
         # move; every other platform, and every caller that names none,
-        # renders the collector as today. The record's own macmenu key
-        # is read tolerantly - a prompt render never dies on it.
+        # renders the collector as today. Issue 871: the move also
+        # stands only while a menu helper stands (judged above); with
+        # no helper standing the collector renders here as on every
+        # other platform. The record's own macmenu key is read
+        # tolerantly - a prompt render never dies on it.
         next
-          if defined $platform && $platform eq 'macos'
+          if $menu_helper_standing
           && defined $indicator->{macmenu} && $indicator->{macmenu};
         my $status_icon = $self->{indicators}->prompt_status_icon($indicator);
         my $icon = defined $indicator->{icon} ? $indicator->{icon} : '';

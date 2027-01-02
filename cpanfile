@@ -46,6 +46,10 @@ requires 'XML::Parser', '2.48';
 # off MSWin32 neither is ever asked for.
 requires 'Win32::API' if $^O eq 'MSWin32';
 requires 'Win32API::File' if $^O eq 'MSWin32';
+# Issue 872: Web::Server compiles IO::Socket::SSL unconditionally,
+# and the macOS watcher backend reads Mac::FSEvents on darwin.
+requires 'IO::Socket::SSL';
+requires 'Mac::FSEvents' if $^O eq 'darwin';
 
 on 'test' => sub {
     # Windows development installs retain an optional coverage dependency.
@@ -58,6 +62,9 @@ on 'test' => sub {
     # requirements, not optional develop recommendations.
     requires 'DBI';
     requires 'DBD::SQLite';
+    # Issue 872: t/1316 loads the cpanfile through this module
+    # unconditionally, so a clean install must declare it.
+    requires 'Module::CPANfile';
     requires 'Test::Harness', '3.48';
     requires 'TAP::Harness::Env', '3.29';
     requires 'CPAN::Audit';

@@ -287,7 +287,15 @@ sub _build_runner {
         '--env',    'deployment',
     );
 
-    push @options, '--workers', $self->{workers} if !is_windows();
+    # Issue 862, narrowed contract (proof 1622 ruling): the
+    # configured count reaches the runner on every platform,
+    # Windows included - the runner build carries no platform
+    # refusal. What a count may claim on Windows is judged
+    # where explicitness exists, at the CLI serve commands: an
+    # explicit count above one is refused there by name, and a
+    # serve that proceeds from a saved or project count reports
+    # the platform's effective count (1) in its web record.
+    push @options, '--workers', $self->{workers};
 
     if ( $self->{ssl} ) {
         my ( $cert, $key ) = get_ssl_cert_paths();
@@ -1764,6 +1772,26 @@ sub _ssl_certificate_directory {
 # Output: path to certificate file, or dies on error.
 sub generate_self_signed_cert {
     my (%args) = @_;
+    # Issue 872 (seat 2): every road in this sub runs openssl,
+    # so the binary is probed at the head and named in this
+    # sub's own words when it is missing or cannot be run,
+    # instead of the generic generation failure with the
+    # interpreter's exec warning leaked in.
+    my ( undef, undef, $probe_exit ) = capture {
+        system( 'openssl', 'version' );
+    };
+    # The raw wait status separates the two failure kinds:
+    # -1 means the exec itself failed (no binary to run),
+    # any other nonzero status means the binary ran and
+    # failed. The message names the kind that happened.
+    die "openssl is required to generate an SSL certificate, but the openssl binary is missing or could not be run"
+      if $probe_exit == -1;
+    die "openssl is required to generate an SSL certificate, but the openssl binary was killed by signal "
+      . ( $probe_exit & 127 ) . " when run"
+      if $probe_exit & 127;
+    die "openssl is required to generate an SSL certificate, but the openssl binary failed when run (exit status "
+      . ( $probe_exit >> 8 ) . ")"
+      if $probe_exit != 0;
     my ( $paths, $cert_dir ) = _ssl_certificate_directory();
     my $cert_file = File::Spec->catfile($cert_dir, 'server.crt');
     my $key_file  = File::Spec->catfile($cert_dir, 'server.key');
@@ -1999,6 +2027,21 @@ sub _ssl_cert_has_expected_profile {
     my @expected_subject_alt_names = _ssl_expected_subject_alt_names(
         hosts => $args{hosts},
     );
+    # Issue 872 (seat 2): openssl is a hard runtime dependency
+    # of this check; probe the binary first and name it in this
+    # check's own words when it is missing or cannot be run,
+    # rather than letting the interpreter's exec warning speak.
+    my ( undef, undef, $probe_exit ) = capture {
+        system( 'openssl', 'version' );
+    };
+    die "openssl is required to inspect SSL certificate $cert_file, but the openssl binary is missing or could not be run"
+      if $probe_exit == -1;
+    die "openssl is required to inspect SSL certificate $cert_file, but the openssl binary was killed by signal "
+      . ( $probe_exit & 127 ) . " when run"
+      if $probe_exit & 127;
+    die "openssl is required to inspect SSL certificate $cert_file, but the openssl binary failed when run (exit status "
+      . ( $probe_exit >> 8 ) . ")"
+      if $probe_exit != 0;
     my ( $stdout, $stderr, $exit ) = capture {
         system( 'openssl', 'x509', '-in', $cert_file, '-noout', '-text' );
     };

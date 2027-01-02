@@ -33,6 +33,21 @@ my $switchboard_paths;
 
 my $cmd = shift @ARGV // '';
 
+# Issue 673: a password never travels on argv. The auth add-user
+# grammar is judged here, before the main-gate hooks run, so a
+# refused password reaches no hook and no process title. The only
+# forms are the no-echo terminal prompt and --password-stdin;
+# anything beyond <username> and that one flag is refused loudly,
+# without echoing any argument value.
+if ( $cmd eq 'auth' && @ARGV && $ARGV[0] eq 'add-user' && @ARGV >= 3 ) {
+    my @rest = @ARGV[ 2 .. $#ARGV ];
+    if ( @rest != 1 || $rest[0] ne '--password-stdin' ) {
+        print STDERR "Refused: d2 auth add-user takes no password on the command line. "
+          . "Use --password-stdin for automation, or run it in a terminal and answer the no-echo password prompt.\n";
+        exit 1;
+    }
+}
+
 _load_runtime_env();
 
 # DD-835 (reverses DD-832): also set before the main gate runs, as an
@@ -50,22 +65,42 @@ if ( $cmd eq 'help' ) {
         exit 0;
     }
     if (@ARGV) {
-        my $target = shift @ARGV;
-        my $action;
-        while (@ARGV) {
-            my $candidate = shift @ARGV;
-            my @available = Developer::Dashboard::CLI::Help::actions_for(
-                defined $action ? "$target $action" : $target,
-            );
-            die "Unknown help target '$candidate' for '$target'\n"
-              if !grep { $_ eq $candidate } @available;
-            if ( defined $action ) {
-                $target = "$target $action";
+        my $requested = eval {
+            my $target = shift @ARGV;
+            my $action;
+            while (@ARGV) {
+                my $candidate = shift @ARGV;
+                my @available = Developer::Dashboard::CLI::Help::actions_for(
+                    defined $action ? "$target $action" : $target,
+                );
+                die "Unknown help target '$candidate' for '$target'\n"
+                  if !grep { $_ eq $candidate } @available;
+                if ( defined $action ) {
+                    $target = "$target $action";
+                }
+                $action = $candidate;
             }
-            $action = $candidate;
+            Developer::Dashboard::CLI::Help::help_text( $target, $action );
+        };
+        if ( defined $requested ) {
+            print $requested;
+            exit 0;
         }
-        print Developer::Dashboard::CLI::Help::help_text( $target, $action );
-        exit 0;
+        my $error = $@;
+        if ( $error =~ /\AUnknown (?:help target|d2 command) '/ ) {
+            # Issue 867 D3: an unknown help target or command falls
+            # back to the general help, names what was asked for on
+            # stderr and exits 1, matching the softened top-level
+            # road at the bottom of this switchboard.
+            print STDERR $error;
+            require Pod::Usage;
+            Pod::Usage::pod2usage(
+                -exitval  => 1,
+                -verbose  => 99,
+                -sections => [qw(NAME SYNOPSIS)],
+            );
+        }
+        die $error;
     }
 }
 elsif ( $cmd eq '--help' || $cmd eq '-h' ) {
@@ -81,9 +116,26 @@ elsif ( $cmd eq 'version' ) {
             args    => \@ARGV,
         );
         if (@request) {
-            print Developer::Dashboard::CLI::Help::help_text(@request);
+            # Issue 867 D3, CodeRabbit round: this path used to call
+            # help_text directly, so an unknown action on the version
+            # road died at exit 255 with no help printed, bypassing
+            # the fallback the helper road below takes. Route it
+            # through help_request_text the same way: an unknown
+            # action renders the version root help, names the action
+            # on stderr and exits 1.
+            my ( $text, $error ) = Developer::Dashboard::CLI::Help::help_request_text(@request);
+            print $text;
+            if ( defined $error ) {
+                print STDERR $error;
+                exit 1;
+            }
             exit 0;
         }
+        # Issue 867 D2: version takes no options, so an option token
+        # refuses with the usage line instead of being silently
+        # ignored while the version prints. Plain extra words keep
+        # the documented ignore behaviour.
+        die "Usage: d2 version\n" if grep { defined $_ && /^-/ } @ARGV;
     }
 }
 elsif ( $cmd ne '' ) {
@@ -95,7 +147,15 @@ elsif ( $cmd ne '' ) {
             args    => \@ARGV,
         );
         if (@request) {
-            print Developer::Dashboard::CLI::Help::help_text(@request);
+            # Issue 867 D3: an unknown action renders the command's
+            # root help, names the action on stderr and exits 1
+            # instead of dying (help_request_text carries the shape).
+            my ( $text, $error ) = Developer::Dashboard::CLI::Help::help_request_text(@request);
+            print $text;
+            if ( defined $error ) {
+                print STDERR $error;
+                exit 1;
+            }
             exit 0;
         }
     }
@@ -188,12 +248,24 @@ sub _prime_command_result_env {
     require Developer::Dashboard::Platform;
     my $stream = $cmd eq 'doctor' ? 0 : 1;
 
+    # Issue 867 D4: the command's own directory runner must not also
+    # run as a hook - it executes once, as the command. The skip is by
+    # file identity (device and inode), not by name: a runner file
+    # answering to two names in its directory (run.pl with a run.sh
+    # symlink or hardlink to it) is the same file under each name, and
+    # every name is skipped here so the file runs only as the command.
+    my $runner_identity = _directory_runner_identity($cmd);
+
     for my $hook_root (@hook_roots) {
         opendir my $dh, $hook_root or next;
         for my $entry ( sort grep { $_ ne '.' && $_ ne '..' } readdir $dh ) {
             my $path = File::Spec->catfile( $hook_root, $entry );
             next if !Developer::Dashboard::Platform::is_runnable_file($path);
             next if $entry eq 'run';
+            if ( defined $runner_identity ) {
+                my $entry_identity = _file_identity($path);
+                next if defined $entry_identity && $entry_identity eq $runner_identity;
+            }
 
             my $hook_result = _run_command_hook_streaming(
                 $path,
@@ -679,6 +751,50 @@ sub _cli_runtime_roots {
     return reverse _cli_runtime_layers();
 }
 
+# _file_identity($path)
+# Returns the "device:inode" identity of one file, following symlinks,
+# or undef when the file cannot be statted. Two names for one file - a
+# symlink and its target, or two hardlinks - share one identity.
+# Input: file path string.
+# Output: identity string or undef.
+sub _file_identity {
+    my ($path) = @_;
+    return if !defined $path || $path eq '';
+    my @stat = stat $path;
+    return if !@stat;
+    return "$stat[0]:$stat[1]";
+}
+
+# _directory_runner_identity($cmd)
+# Resolves the file identity of the runner the switchboard will exec
+# for one top-level command, mirroring the dispatch order's
+# resolution: a directory command's resolved runner entrypoint, or the
+# runnable file itself for a file command. Undef when dispatch never
+# executes a custom target for the command: the switchboard answers
+# help and version inline, and a canonical built-in helper execs
+# ahead of the custom branch, so for those commands a file filed
+# under the command's cli directory is a hook only, and resolving an
+# identity here would suppress its one legitimate execution (issue
+# 867 D4, CodeRabbit round: a run.pl under cli/version/ ran zero
+# times, its hook execution skipped for a runner dispatch never
+# reaches).
+# Input: top-level command name string.
+# Output: identity string or undef.
+sub _directory_runner_identity {
+    my ($cmd) = @_;
+    return if $cmd eq 'help' || $cmd eq '--help' || $cmd eq '-h' || $cmd eq 'version';
+    require Developer::Dashboard::InternalCLI;
+    return if Developer::Dashboard::InternalCLI::canonical_helper_name($cmd) ne '';
+    my $path = _custom_command_path($cmd);
+    return if !defined $path || $path eq '';
+    if ( -d $path ) {
+        my $runner = _resolve_directory_runner($path);
+        return if !defined $runner;
+        return _file_identity($runner);
+    }
+    return _file_identity($path);
+}
+
 # _resolve_directory_runner($dir)
 # Resolves the runnable entrypoint for one directory-backed command or helper.
 # Input: command directory path.
@@ -776,7 +892,7 @@ d2 - thin command switchboard for Developer Dashboard
   d2 api [ls] [--key <name>] [-o json|table]
   d2 api add --key <name> [--secret <raw>|--maybe-secret <raw>] [--route /ajax/...]... [-o json|table]
   d2 api rm --key <name> [--route /ajax/...] [-o json|table]
-  d2 auth add-user <username> <password>
+  d2 auth add-user <username> [--password-stdin]
   d2 auth list-users
   d2 auth remove-user <username>
   d2 page new [id] [title]
@@ -910,12 +1026,14 @@ when the installer is killed by one.
 Shapes that surprise script writers, named rather than hidden. An
 unknown action after C<config>, C<indicator>, C<auth>, C<page>,
 C<collector> or C<action> is a silent no-op exiting 0. Reports exit
-0 even when they have bad news: C<d2 doctor> lists its issues in the
-JSON (a hook failure is C<ok> 0 with C<issue_count> 0 and the failure
-under C<hook_failures>), an unknown collector status, job, output or
-inspect is an empty or blank record, and an empty web log is empty
-output. An empty collector log is not empty output: C<d2 collector
-log demo>, for a known collector with no entries, prints C<No log
+0 even when they have bad news: an unknown collector status, job,
+output or inspect is an empty or blank record, and an empty web log
+is empty output. C<d2 doctor> is the exception among reports: it
+lists its issues in the JSON (a hook failure is C<ok> 0 with
+C<issue_count> 0 and the failure under C<hook_failures>) and its
+exit follows the report, non-zero when C<ok> is 0. An empty
+collector log is not empty output: C<d2 collector log demo>, for a
+known collector with no entries, prints C<No log
 entries are available yet for collector 'demo'.> and exits 0.
 C<d2 collector run> exits 0 whatever the collector itself exited
 with, because the run record is the result. Idempotent and
@@ -989,13 +1107,14 @@ runs is not rescued by permutation: C<d2 stop --host x web> dies
 with usage, and C<d2 serve --port N logs> serves, because C<logs>
 must stand first.
 
-Unknown options deserve a warning of their own. Only C<ask>,
+Unknown options deserve a warning of their own. C<ask>,
 C<of>/C<open-file>, the log parser and C<skills install> check the
-parser result and die. Everywhere else an unknown option warns to
-standard error, is removed, and the command proceeds and can exit
-0, so a misspelled C<d2 serve> option can start the server with
-saved settings. That is a known defect, not a contract: read
-standard error.
+parser result and die, and so do the lifecycle roads (C<stop>,
+C<restart> and C<collector> stop and restart), the C<serve> road
+and C<version>, which refuse with their usage and exit non-zero,
+so a misspelled C<d2 serve> option starts nothing. Everywhere
+else an unknown option warns to standard error, is removed, and
+the command proceeds and can exit 0: read standard error.
 
 The exceptions. C<d2 housekeeper> and the C<d2 docker compose>
 selectors take no abbreviations and no leading plus and pass unknown
@@ -1045,11 +1164,12 @@ arguments, alias targets included. Tokens after a global flag are
 ignored, so C<d2 --help compose> prints the index. The limit that
 decides most of it: help routing takes the leading positional words
 before the help token as an action path, and the first of them must
-be a catalogue action. C<d2 collector log --help> works, but C<d2 ask
-foo --help>, C<d2 jq f.json --help>, C<d2 cpan Foo --help>, C<d2
-workspace demo --help>, C<d2 version foo --help> and C<d2 collector
-bogus --help> all die non-zero naming an unknown action, instead of
-printing help. That is a known defect, not a contract. A recognised
+be a catalogue action. C<d2 collector log --help> works; where the
+first word is not one - C<d2 ask foo --help>, C<d2 jq f.json
+--help>, C<d2 cpan Foo --help>, C<d2 workspace demo --help>, C<d2
+version foo --help> and C<d2 collector bogus --help> - the request
+falls back instead of dying: the command's root help prints, the
+unknown word is named on standard error, and the exit is 1. A recognised
 action first still works with a later ordinary positional: C<d2
 collector run mycollector --help> prints the run help, while putting
 the flag before C<run> prints the collector root help, so use C<d2
@@ -1227,7 +1347,8 @@ C<d2 docker 0> and an empty docker word print the core usage and exit
 0; C<d2 serve> dispatches C<logs> and C<workers> only when they stand
 first, and any other word is ignored and it serves. Most actions take
 their named arguments and never check what remains, so leftovers are
-ignored by init, encode, decode, doctor, housekeeper, version, shell
+ignored by init, encode, decode, doctor, housekeeper, version
+(plain words only; an option token refuses with the usage), shell
 after the shell word, config, auth, indicator, most collector and
 page actions, action run, path resolve, add, del, rm and
 project-root, file resolve, add and del, skills list, uninstall,
@@ -1258,10 +1379,12 @@ F<cli/E<lt>cmdE<gt>.d/>, home layer first to deepest, the opposite
 order to the main gate, and when both exist in the same runtime layer
 the plain directory wins in that layer only. Skill hooks in the skill
 F<cli/E<lt>commandE<gt>.d/> are a third chain, and the stop marker is
-not checked there. Only a file named exactly F<run> is skipped, so a
-directory command whose runner is F<run.pl> executes it as a hook and
-then again as the command: name the runner F<run> until that known
-defect is ruled on. The stop marker is read from standard error only.
+not checked there. A file named exactly F<run> is skipped, and so is
+any hook entry that is the command's own directory runner by file
+identity (device and inode), whatever its name - a runner answering
+to two names in its directory, as a symlink or hardlink pair, is
+skipped under each name, so the runner file executes exactly once,
+as the command (issue 867 D4). The stop marker is read from standard error only.
 Doctor's per-command hook output is not streamed, but main-gate hooks
 always stream, so doctor JSON can still be polluted by one. Hook
 standard input is F</dev/null>; per-command hooks get the arguments

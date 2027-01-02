@@ -1845,14 +1845,14 @@ for my $ubuntu_version ( '22.04', '24.04' ) {
     );
 
     like( $route, qr/^\$JenkinsStrawberryRoot = 'C:\\Strawberry'\r?$/m, 'install.ps1 -Jenkins pins Strawberry Perl to C:\\Strawberry' );
-    like( $route, qr/^\$JenkinsPerlNumber = '5\.038002'\r?$/m, 'install.ps1 -Jenkins pins Perl to exactly 5.38.2' );
+    like( $route, qr/^\$JenkinsPerlNumber = '5\.040000'\r?$/m, 'install.ps1 -Jenkins pins Perl to exactly 5.40.0' );
     like(
         $route,
         qr/\$versionCode = 'exit\(\$\] == ' \+ \$JenkinsPerlNumber \+ ' \? 0 : 1\)'.*?throw "\$JenkinsPerlPath is not Perl \$JenkinsPerlShort; refusing to go on"/s,
         'install.ps1 -Jenkins refuses to go on unless the Perl reports exactly the pinned version',
     );
-    like( $route, qr/^\$JenkinsStrawberryBuild = '5\.38\.2\.2'\r?$/m, 'install.ps1 -Jenkins pins the Strawberry Perl build' );
-    like( $route, qr/^\$JenkinsStrawberryMsiName = 'strawberry-perl-5\.38\.2\.2-64bit\.msi'\r?$/m, 'install.ps1 -Jenkins names the one pinned Strawberry Perl installer' );
+    like( $route, qr/^\$JenkinsStrawberryBuild = '5\.40\.0\.1'\r?$/m, 'install.ps1 -Jenkins pins the Strawberry Perl build' );
+    like( $route, qr/^\$JenkinsStrawberryMsiName = 'strawberry-perl-5\.40\.0\.1-64bit\.msi'\r?$/m, 'install.ps1 -Jenkins names the one pinned Strawberry Perl installer' );
     unlike( $route, qr/Resolve-StrawberryPerlMsiUrl|Ensure-WingetPackage|winget/, 'install.ps1 -Jenkins never takes the latest Strawberry Perl and never calls winget' );
     like( $route, qr/refusing to install over it/, 'install.ps1 -Jenkins refuses to install over a folder that is already at the pinned root' );
 
@@ -2062,7 +2062,7 @@ for my $ubuntu_version ( '22.04', '24.04' ) {
         $number++;
         # The pinned Strawberry Perl build has four numbers; it is a
         # version, not an address, so it is taken out before the check.
-        ( my $checked = $line ) =~ s/(?<![\d.])5\.38\.2\.2(?![\d.])//g;
+        ( my $checked = $line ) =~ s/(?<![\d.])5\.40\.0\.1(?![\d.])//g;
         push @ps_addresses,  "line $number" if $checked =~ /(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])/;
         push @ps_user_paths, "line $number" if $line =~ m{[\\/](?:Users|home)[\\/][A-Za-z0-9_]}i;
         push @ps_user_names, "line $number" if $line =~ /WDAGUtilityAccount|\$env:USERNAME\b|\$env:COMPUTERNAME\b/i;
@@ -2934,7 +2934,7 @@ build or an unsupported platform stops with one FAILED line, that a second
 run changes nothing, and that neither the dashboard nor a shell rc file is
 touched.
 For F<install.ps1> it reads the script text: the C<-Jenkins> switch and the
-C<DD_INSTALL_JENKINS> variable exist, the Perl is pinned to exactly 5.38.2 at
+C<DD_INSTALL_JENKINS> variable exist, the Perl is pinned to exactly 5.40.0 at
 the Strawberry root, the Windows lists under F<share/jenkins> are the ones
 read, the dashboard install and the profile edits are not on that route, and
 the script holds no address and no path into one user profile. No PowerShell

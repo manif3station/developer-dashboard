@@ -1320,7 +1320,7 @@ restarts withheld by it remain explicit in the result.
 
 Create a helper login user:
 
-  d2 auth add-user <username> <password>
+  d2 auth add-user <username> [--password-stdin]
 
 Inspect helper accounts and their standing browser sessions:
 

@@ -14,7 +14,9 @@ our @EXPORT_OK = qw(grep_matching_files native_grep_usage);
 
 # grep_matching_files(%args)
 # Runs grep with the caller's argument vector and extracts unique matching
-# paths from its line-numbered output.
+# paths from its line-numbered output. A match line labelled
+# "(standard input)" is identified as standard input itself (issue 867
+# D1) and that label is returned in place of a path.
 # Input: hash containing an array reference of grep arguments (excluding argv[0]).
 # Output: ordered list of matching file path strings; no-match returns an empty list.
 sub grep_matching_files {
@@ -58,13 +60,29 @@ sub grep_matching_files {
     my %seen;
     for my $line ( split /\n/, $stdout ) {
         my $file;
+        my $label;
         while ( $line =~ /:(\d+):/g ) {
             my $candidate = substr( $line, 0, $-[0] );
+            # Issue 867 D1: grep labels standard-input matches
+            # "(standard input)", which is not a file on disk; the
+            # label itself is the identifier, returned as-is so the
+            # print road prints it and the open road hands it to the
+            # editor as the stdin token. The label is only a
+            # fallback: a real file may itself be named with the
+            # label as its first segment ("(standard input):12:file"),
+            # and its line carries the label at the first boundary
+            # and the full filename at a later one, so an existing
+            # file at any boundary wins over the label.
+            if ( $candidate eq '(standard input)' ) {
+                $label = $candidate if !defined $label;
+                next;
+            }
             if ( -f $candidate ) {
                 $file = $candidate;
                 last;
             }
         }
+        $file = $label if !defined $file;
         die "Unable to identify file in grep output: $line\n" if !defined $file;
         # System grep joins the directory and file name with '/' even on
         # Windows, but the returned paths must use the native separator

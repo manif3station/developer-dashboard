@@ -22,7 +22,7 @@ use bytes ();
 use Developer::Dashboard::PathIdentity qw(current_working_directory _same_or_descendant_path _ancestor_walk_at_bound _ancestor_walk_examinable);
 use Developer::Dashboard::PathRegistry ();
 
-use Developer::Dashboard::JSON qw(json_encode json_encode_with_options json_encode_stored);
+use Developer::Dashboard::JSON qw(json_encode json_encode_with_options json_encode_stored json_decode_stored);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
 use Developer::Dashboard::TextUtils qw(_trim);
 use Developer::Dashboard::HtmlEscape qw(_escape_html _escape_html_attr);
@@ -417,8 +417,43 @@ sub _transient_code_token_response {
 sub _editor_disabled {
     my ($self) = @_;
     return 0 if !blessed( $self->{config} ) || !$self->{config}->can('web_settings');
+    my $session = $self->_session_web_record;
+    return $session->{no_editor} ? 1 : 0 if $session && defined $session->{no_editor};
     my $settings = $self->_web_settings;
     return $settings->{no_editor} ? 1 : 0;
+}
+
+# _session_web_record()
+# Issue 862: this serve session's own web record, read from the
+# state root the serving process runs under. The record carries
+# the session's editor and indicators values, which the serve was
+# started with and which were never saved into the standing
+# config; for those two keys the record reads ahead of the
+# config. Only a serving process reads it - the web service
+# marker is set by the serve's own start paths - so an
+# application built outside a serve sees no record at all.
+# Input: none.
+# Output: web record hash reference, or undef when this process
+# is not a serve, the record is absent, or it cannot be read.
+sub _session_web_record {
+    my ($self) = @_;
+    return $self->{_session_web_record} if exists $self->{_session_web_record};
+    $self->{_session_web_record} = undef;
+    return undef if !$ENV{DEVELOPER_DASHBOARD_WEB_SERVICE};
+    my $config = $self->{config};
+    return undef if !blessed($config) || !blessed( $config->{paths} )
+      || !$config->{paths}->can('state_root');
+    my $file = File::Spec->catfile( $config->{paths}->state_root, 'web.json' );
+    return undef if !-f $file;
+    my $record = eval {
+        open my $fh, '<:raw', $file or die "Unable to read $file: $!\n";
+        local $/;
+        my $raw = <$fh>;
+        close $fh;
+        defined $raw && $raw ne '' ? json_decode_stored($raw) : undef;
+    };
+    $self->{_session_web_record} = ref($record) eq 'HASH' ? $record : undef;
+    return $self->{_session_web_record};
 }
 
 # _indicators_disabled()
@@ -428,6 +463,8 @@ sub _editor_disabled {
 sub _indicators_disabled {
     my ($self) = @_;
     return 0 if !blessed( $self->{config} ) || !$self->{config}->can('web_settings');
+    my $session = $self->_session_web_record;
+    return $session->{no_indicators} ? 1 : 0 if $session && defined $session->{no_indicators};
     my $settings = $self->_web_settings;
     return $settings->{no_indicators} ? 1 : 0;
 }
@@ -1156,6 +1193,22 @@ sub dispatch_request {
           if $invalid_id;
     }
 
+    # Issue 866 D1/D2: a runtime custom route declared for this exact
+    # path is an operator override, not a fallback. It is served before
+    # the built-in patterns, so a built-in pattern no longer shadows a
+    # declared custom path and a built-in handler's result (404
+    # included) no longer stands over one. Skill custom routes keep
+    # the fallback order at the end of this dispatch, and a custom
+    # route's own re-dispatch (which carries its kind in the target
+    # path) does not re-enter this check.
+    if ( $method eq 'GET' && $path ne '/' && !$self->{_custom_route_redispatch} ) {
+        my $early_spec = $self->_skill_dispatcher->resolve_custom_route_path($path);
+        if ( $early_spec && ( $early_spec->{skill_name} // '' ) eq '' ) {
+            my $early_route = $self->_custom_skill_route_response( %args, route_path => $path );
+            return $early_route if $early_route;
+        }
+    }
+
     return $self->root_response(%args) if $path eq '/';
     return $self->authorized_login_redirect_response(%args) if $path eq '/login';
     return $self->apps_redirect_response(%args) if $path eq '/apps';
@@ -1578,6 +1631,21 @@ sub logout_response {
     # login_response() already compensates for with this exact guard.
     my $csrf_response = $self->_csrf_rejection_response(%args);
     return $csrf_response if $csrf_response;
+    # Issue 863: HEAD is a safe method, so a HEAD /logout must
+    # never end a session. It is answered with the redirect the
+    # GET road gives, but the presented session stands and no
+    # cookie is expired: the deletion and the expired cookie
+    # below belong to the state-changing road alone. The guard
+    # stands here, in the one method both seats call, so the
+    # backend and the served Dancer route answer alike.
+    if ( uc( $args{method} || 'GET' ) eq 'HEAD' ) {
+        return [
+            302,
+            'text/plain; charset=utf-8',
+            "Redirecting\n",
+            { 'Location' => $self->_post_logout_location(%args) },
+        ];
+    }
     my $headers = $args{headers} || {};
     # Issue 573: logout ends the presented session only. The account is
     # kept, the user's other sessions stand until expiry or revoke, and no
@@ -2221,6 +2289,7 @@ sub legacy_app_response {
     my ( $params, $body_params ) = $self->_request_params(%args);
     return $self->_legacy_app_response(
         id           => $args{id},
+        method       => uc( $args{method} || 'GET' ),
         query_params => $params,
         body_params  => $body_params,
         raw_query    => $args{query},
@@ -2302,6 +2371,17 @@ sub transient_action_response {
 
     my $token = exists $params->{token} ? $params->{token} : ( $body_params->{token} // '' );
     return _transient_url_forbidden_response() if $token ne '' && !_transient_url_tokens_allowed();
+    # Issue 863: an empty or absent token names no transient
+    # page at all. Loading it died inside PageDocument on an
+    # empty instruction and surfaced as a 500; the road refuses
+    # in words instead, a clean 400 beside the standing
+    # transient answers, before any page is loaded.
+    return [
+        400,
+        'text/plain; charset=utf-8',
+        "Missing action token: POST /action needs a token naming the transient page.\n",
+      ]
+      if $token eq '';
     my $id   = exists $params->{id} ? $params->{id} : ( $body_params->{id} // '' );
     my $page = $self->{pages}->load_transient_page($token);
     $page = $self->_page_with_runtime_state(
@@ -2788,6 +2868,33 @@ sub page_edit_post_response {
             );
         }
         $page->{meta}{raw_instruction} = $instruction;
+        # Issue 864, D3: the route id is the save destination. A
+        # posted instruction whose BOOKMARK names a different id
+        # never creates or writes that other page; the content
+        # lands under the route id, as the skill branch below
+        # already forces. A route with no id keeps the posted id,
+        # as before.
+        if ( defined $args{id} && $args{id} ne '' ) {
+            # The route id arrives as PATH_INFO bytes; the
+            # document's own id is the decoded character form
+            # the store files pages under. Force the decoded
+            # route id, so a non-ASCII page created from its
+            # own served editor lands at its own address
+            # (t/1251 regression in the 864 proof report),
+            # while a genuinely different posted id still
+            # never becomes the destination. PR 879
+            # CodeRabbit round item (d) proposed the file's
+            # _utf8_text convention here; it does not fit
+            # this seat - the served road delivers the id
+            # as a flagged string of UTF-8 byte characters,
+            # which _utf8_text returns unchanged, and the
+            # save then misses the decoded id (t/1305 tests
+            # 24 and 26, probed 2 Jan 2027). The decode
+            # below is the form that handles every road.
+            my $route_id = $args{id};
+            my $decoded  = eval { decode( 'UTF-8', $route_id, FB_CROAK | LEAVE_SRC ) };
+            $page->{id} = defined $decoded ? $decoded : $route_id;
+        }
         $page->{id} = $args{id} if !defined $page->{id} || $page->{id} eq '';
         my $source_kind = 'saved';
         if ( $existing_page && ( $existing_page->{meta}{source_kind} || '' ) eq 'skill' ) {
@@ -5391,7 +5498,7 @@ function ddClosingAckStands(response, text, instruction) {
       || typeof ack.id !== 'string' || ack.id === ''
       || typeof ack.play_url !== 'string' || ack.play_url === ''
       || !ddAckDestinationStands(ack)) return false;
-  const expected = ddExpectedBookmark(instruction) || ddRouteBookmark();
+  const expected = ddRouteBookmark() || ddExpectedBookmark(instruction);
   const plain = /^[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*(?:\/[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)*$/;
   return !(expected && plain.test(expected) && ack.id !== expected);
 }
@@ -5833,7 +5940,7 @@ my @EDITOR_SECTION_ORDER = qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1);
 # The centre placeholder text for a missing addable section, in
 # the mock's words (issue 350).
 my %EDITOR_ADDABLE_PROSE = (
-    HEAD  => 'Add a HEAD block here for the browser title and meta information. Most pages can leave it empty.',
+    HEAD  => 'Add a HEAD block here for meta information and search settings. Most pages can leave it empty.',
     HTML  => 'Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page.',
     CODE1 => 'Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained under How Tab works.',
 );
@@ -6153,7 +6260,7 @@ sub _editor_intro_html {
     else {
         $text =
             '<h1>Editing this page</h1>'
-          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the section list carries the state of every section up to CODE9999, on the page or not.</p>';
+          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the section list carries the state of every section it lists, on the page or not.</p>';
     }
     return '<section class="editor-intro">' . $text . '</section>';
 }
@@ -6229,7 +6336,7 @@ sub _editor_guide_html {
     my $alert = '';
     if ( ( $states->{HEAD} || 'missing' ) eq 'missing' ) {
         $alert =
-            '<p class="editor-guide-alert"><strong>HEAD is easy to miss.</strong> The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list.</p>';
+            '<p class="editor-guide-alert"><strong>HEAD is easy to miss.</strong> The Tab key never creates a HEAD block. If your page needs meta tags or search settings, add HEAD from the section list.</p>';
     }
     # Issue 672: saving taught the way saving judges it, never by
     # block presence alone. A skill page is read only; a saved or
@@ -7291,7 +7398,16 @@ sub _legacy_app_response {
         );
         $parsed = $self->{runtime}->prepare_page(
             page            => $parsed,
-            source          => 'saved',
+            # Issue 864, PR 879 item (f): the page's own
+            # recorded source kind governs, never a hard-coded
+            # 'saved' - a provider page loaded by this route
+            # was prepared as saved, so its CODE ran ungated
+            # and its PERL blocks executed with the flag off.
+            source          => ( $parsed->{meta} || {} )->{source_kind} || 'saved',
+            # Issue 863: HEAD is a safe method, so a HEAD on a
+            # saved page renders it without executing its CODE;
+            # the side effects belong to the GET road alone.
+            skip_code_blocks => ( ( $args{method} || 'GET' ) eq 'HEAD' ? 1 : 0 ),
             # Issue 657: the request the template state already
             # merged, body over query; prepare_page strips the
             # transient keys, so saved and provider CODE sees
@@ -7320,7 +7436,12 @@ sub _legacy_app_response {
         return [ 400, 'text/plain; charset=utf-8', "Unsupported bookmark URL scheme\n" ]
           if $scheme ne 'http' && $scheme ne 'https';
 
-        my $port = defined $ENV{_PORT} ? $ENV{_PORT} : '';
+        # Issue 864, D5: the local-token exception keys off the
+        # dashboard's own configured web port, never $ENV{_PORT},
+        # which nothing in the tree produces - an exported _PORT
+        # must not silently enable the internal forward.
+        my $port = $self->_web_settings->{port};
+        $port = defined $port ? "$port" : '';
         my $is_local_token = $scheme eq 'http'
           && ( $authority_uri->host || '' ) eq '127.0.0.1'
           && $port ne ''
@@ -7522,8 +7643,10 @@ sub _resolve_skill_route_spec {
 }
 
 # _custom_skill_route_response(%args)
-# Resolves one non-smart custom skill route path after all primary routes have
-# already declined to handle the request.
+# Resolves one non-smart custom route path. Runtime custom routes are
+# served by dispatch_request before the primary routes (issue 866);
+# skill custom routes still resolve here after the primary routes have
+# declined to handle the request.
 # Input: normalized request metadata plus route_path.
 # Output: response array reference or undef when no custom skill route matches.
 sub _custom_skill_route_response {
@@ -7545,6 +7668,7 @@ sub _custom_skill_route_response {
             $dispatch_path = '/' . $kind . '/' . ( $spec->{file} // '' );
         }
         return if $dispatch_path eq '';
+        local $self->{_custom_route_redispatch} = 1;
         return $self->dispatch_request(
             %args,
             path => $dispatch_path,
@@ -8991,6 +9115,24 @@ sub _page_status_payload {
         }
         if ( $collector_config_valid && ref($inventory) eq 'ARRAY' ) {
             $self->{_last_valid_collector_inventory} = [ @{$inventory} ];
+        }
+        # Issue 871: the payload builder reads the system menu
+        # helper's standing before it moves a macmenu collector,
+        # so a helper starting or exiting changes the payload even
+        # when the collector projection and the indicator files
+        # stand unchanged. The standing value joins the freshness
+        # verdict here, where both cached readers take it - the
+        # status body and the prompt summary: a flip reads changed
+        # exactly once, and a standing that holds keeps the cached
+        # responses serving.
+        my $helper_standing = Developer::Dashboard::Platform::system_menu_helper_standing();
+        if ( !defined $self->{_status_helper_standing}
+            || $self->{_status_helper_standing} != $helper_standing )
+        {
+            $self->{_status_helper_standing} = $helper_standing;
+            $$unchanged_ref = 0 if ref($unchanged_ref) eq 'SCALAR';
+            delete $self->{_status_body_json_cache};
+            delete $self->{_prompt_summary_cache};
         }
         return undef
           if $skip_when_unchanged
