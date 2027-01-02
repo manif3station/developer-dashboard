@@ -261,6 +261,41 @@ my $stale_rec = stage( 'staleok837',
     }
 }
 
+# The icon gets the same two treatments (Sana's delta
+# attack fault 1, 2 Jan 2027): a hybrid header taking its
+# state from is_stale and its icon from its own copied age
+# rule passed 19 of 19, because the boundary and
+# definition-move cells judged state only. One definition
+# for the whole stale presentation, state and icon alike.
+{
+    my $rec  = stage( 'edgeicon837',
+        status => 'ok', managed_by_collector => 1, updated_at => $now - 400 );
+    my $item = header_item($rec);
+    ok( $store->is_stale($rec) && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $GREEN,
+        '837 boundary: the icon of a just-stale ok indicator (400 seconds) is the stale presentation, not the green circle' )
+      or diag "icon $item->{status}";
+}
+{
+    my $rec = stage( 'moveicon837',
+        status => 'ok', managed_by_collector => 1, updated_at => $now - 200 );
+    my $item;
+    {
+        local *Developer::Dashboard::IndicatorStore::is_stale = sub {
+            my ( $self, $item, %opts ) = @_;
+            return if ref($item) ne 'HASH';
+            return 1 if $item->{stale};
+            my $max_age = defined $opts{max_age} ? $opts{max_age} : 120;
+            return if !$item->{updated_at};
+            return ( time - $item->{updated_at} ) > $max_age ? 1 : 0;
+        };
+        my $verdict = $store->is_stale($rec);
+        $item = header_item($rec);
+        ok( $verdict && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $GREEN,
+            '837 definition-move: with is_stale redefined in-process, the header icon follows the redefined definition beside the state - an icon carrying its own copied rule stays green and reds' )
+          or diag "icon $item->{status}";
+    }
+}
+
 # ------------------------------------------------------------------
 # Requirement 2: rendering stale changes nothing stored.
 # ------------------------------------------------------------------
