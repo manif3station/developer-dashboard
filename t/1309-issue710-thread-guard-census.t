@@ -51,6 +51,16 @@ use Developer::Dashboard::GoRoutine qw(go wait_all);
 #     six files is run and its TAP compared with the citations,
 #     so a guard widened only in its condition (counts and
 #     citations unchanged) reds on the executed skip set.
+# Two more strengthenings, from Gitar review of the same PR,
+# each staged as a live hole before it was closed (Sana
+# premise judgement, 2 Jan 2027):
+#   - citation counts accumulate per skip reason, so two skip
+#     statements sharing one reason text sum in the comparison
+#     instead of the second overwriting the first;
+#   - the executed census judges the child termination - exit
+#     status and signal, per file - so a child that dies after
+#     printing its expected TAP reds; t/1011 expected exit is
+#     its pre-existing section 4d death, 255, not 0.
 
 my $THREADLESS_710 = !$Config::Config{useithreads};
 
@@ -75,6 +85,22 @@ my %EXPECTED_TAP_TOTALS = (
     '238-goroutine-routine-controls.t'  => 75,
     '1007-goroutine-m3.t'               => 129,
     '1011-m7-tail.t'                    => 253,
+);
+
+# Child termination the executed census requires per file: the
+# five completable files exit 0; t/1011 exits 255 at its
+# pre-existing section 4d death (state-file cleanup not
+# confirmed), the same death shape on master and at the head.
+# Judging the status is what stops a child that dies after
+# printing its expected TAP from passing the census (Gitar,
+# PR 888).
+my %EXPECTED_CHILD_EXIT = (
+    '248-dashboard-goroutine-exports.t'  => 0,
+    '1020-goroutine-wait-composition.t'  => 0,
+    '254-goroutine-sad-paths.t'          => 0,
+    '238-goroutine-routine-controls.t'   => 0,
+    '1007-goroutine-m3.t'                => 0,
+    '1011-m7-tail.t'                     => 255,
 );
 
 my $validation_exclusions = 0;
@@ -135,6 +161,8 @@ SKIP: {
             {   total   => $EXPECTED_TAP_TOTALS{$file},
                 not_ok  => 0,
                 skipped => $by_reason,
+                exit    => $EXPECTED_CHILD_EXIT{$file},
+                signal  => 0,
             },
             "$file: executed threadless skips are exactly the census citations and every other cell executes",
         );
@@ -332,7 +360,7 @@ sub _trigger_value_true {
 
 # _skip_citations($lines)
 # Returns (arrayref of cited plain go line numbers, total skipped
-# test count, hashref of full skip reason => statement count)
+# test count, hashref of full skip reason => summed skip count)
 # for one file's issue 710 narrowed skips.
 sub _skip_citations {
     my ($lines) = @_;
@@ -345,7 +373,7 @@ sub _skip_citations {
         $reason =~ /plain go at lines? ([0-9]+(?: and [0-9]+)?)/;
         push @cited, split / and /, $1;
         $total += $count;
-        $by_reason{$reason} = $count;
+        $by_reason{$reason} += $count;
     }
     return ( \@cited, $total, \%by_reason );
 }
@@ -353,7 +381,8 @@ sub _skip_citations {
 # _executed_census($file)
 # Runs one of the six files under this same (threadless) perl
 # and reads its TAP: the total of test lines, the not-ok count,
-# and the executed issue 710 skips grouped by full reason. The
+# and the executed issue 710 skips grouped by full reason, plus
+# the child exit status and signal taken from the close. The
 # child inherits a PERL5LIB that names this tree's blib and lib
 # whether or not the pin itself was started under prove -b.
 sub _executed_census {
@@ -379,7 +408,14 @@ sub _executed_census {
         $skipped{$1}++;
     }
     close $fh;
-    return { total => $total, not_ok => $not_ok, skipped => \%skipped };
+    my $status = $?;
+    return {
+        total   => $total,
+        not_ok  => $not_ok,
+        skipped => \%skipped,
+        exit    => $status >> 8,
+        signal  => $status & 127,
+    };
 }
 
 __END__
