@@ -25,6 +25,7 @@ my %COMMANDS = (
         },
     },
     ask => {
+        data_arguments => 1,
         usage => 'd2 ask [--claude|--codex|--copilot|--gemini|--nova] [options] [question ...]',
         description => 'Ask a configured coding assistant with optional file and workspace context. Question words are joined with spaces; piped standard input supplies the question, or is appended to it. Example: d2 ask --docs, which prints the onboarding summary and contacts no backend; d2 ask --claude explain this project sends the question to claude. With no backend flag the backend saved for the workspace is reused, and claude is only the fallback when none is saved, a successful flagged ask without --no-memory saves that backend for next time, so an unflagged ask after such a --codex one goes to codex. An API backend failure dies non-zero with the HTTP status line only. --no-memory also sends no history and skips the first-turn docs context, and the model saved in the transcript is never read back.',
         options => [
@@ -80,7 +81,7 @@ my %COMMANDS = (
         usage => 'd2 cpan <module> [module ...]',
         description => 'Install Perl modules into the active dashboard runtime and record them in its cpanfile; a DBD:: module also installs DBI. Example: d2 cpan Text::CSV, which installs that module with cpanm into the active runtime, records it in the runtime cpanfile and prints the result as JSON. No options are parsed and each word is validated, so dash-leading names, hyphens and version pins die invalid module name. No module, or a failed cpanm run, dies non-zero and records nothing.',
     },
-    csvq => { usage => 'd2 csvq [file] [query]', description => 'Query CSV input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. Every other word joins the query, so a second filename is query text. A plain path needs no quoting trick for punctuation: my-key, a.b where a.b is itself a key, and a key with a space all resolve; only the $d. form is restricted to letters, digits and underscores per segment, an expression must mention $d or it is read as a path, $d. alone dies as Perl syntax, and a null result prints a blank line. Example: d2 csvq app.csv, which prints the rows as a JSON array of arrays; a header row is data, not keys.' },
+    csvq => { data_arguments => 1, usage => 'd2 csvq [file] [query]', description => 'Query CSV input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. Every other word joins the query, so a second filename is query text. A plain path needs no quoting trick for punctuation: my-key, a.b where a.b is itself a key, and a key with a space all resolve; only the $d. form is restricted to letters, digits and underscores per segment, an expression must mention $d or it is read as a path, $d. alone dies as Perl syntax, and a null result prints a blank line. Example: d2 csvq app.csv, which prints the rows as a JSON array of arrays; a header row is data, not keys.' },
     decode => { usage => 'd2 decode < token.txt', description => 'Decode a dashboard payload token read from standard input. Example: d2 decode < token.txt, which prints the text d2 encode was given. Empty standard input, and a token that fails to inflate, both print nothing and exit 0, so the two cannot be told apart by exit code.' },
     docker => {
         usage => 'd2 docker <compose|list|enable|disable|development> [arguments]',
@@ -106,7 +107,7 @@ my %COMMANDS = (
         description => 'Resolve layered Compose configuration and run Docker Compose with the operation arguments. Example: d2 docker compose --dry-run, which prints the resolved configuration as JSON and runs no Compose. Addon, mode and service selectors may be repeated, and --dry-run needs no Compose arguments at all; a dry run never materialises, so the command in its JSON is resolution evidence, not the command a real run executes, which infers services, runs docker compose config, replaces the file stack with a merged file and injects --project-directory. Before the operation word the wrapper also consumes and reorders a named set, and the shapes differ per name: -f and --file take the next token and --file=PATH works, but -f=x.yml and -fx.yml are carried as global arguments, not files; --project-directory takes a separate or = value and a repeat keeps the last; -p, --project-name, --env-file, --profile, --ansi, --progress and --parallel take a separate or = value and -pNAME works; any other dash-leading word is carried with no value taken, so --log-level debug up runs operation debug; the dashboard selectors --addon, --mode, --service, --project, --dry-run and --no-dry-run permute in a normal environment (POSIXLY_CORRECT stops that) and are consumed wherever they stand before a --, after the operation word included, so up --dry-run is the dashboard dry run; put -- before the operation word (d2 docker compose -- up --dry-run) to stop selector parsing, the -- itself dropped except on a help request, where the original command returns unchanged. One rewrite applies with or without the --: in exec, an exact dashboard command word immediately after the service name becomes d2, so d2 docker compose -- exec app dashboard version runs d2 version in the container. The exec flags skipped with their values are only -e, --env, -u, --user, -w, --workdir and --index, so exec --detach-keys ctrl-p app dashboard is not rewritten, while exec -- app dashboard is; no other word, run included, is rewritten. Help splits on the spelling: a literal help word after compose never claims dashboard help itself, trailing or not and selectors or not, so d2 docker compose help and d2 docker compose --service web help both leave the word in the Compose arguments; the first exact --help or -h prints dashboard help only when everything between compose and that flag is dashboard selectors in their exact spellings (--addon, --mode, --service and --project, each covering the next token as its value or carrying it with =, plus --dry-run and --no-dry-run), tokens after a claimed flag ignored, and any token before the flag that no selector covers (the operation word, a Compose global such as -f, --, a literal help word, or an abbreviated selector) leaves the flag in the Compose arguments instead, where a dashboard dry run in effect prints its JSON and Compose does not run at all. Use d2 help docker compose, d2 docker help compose, or d2 docker compose --help / -h with selectors only before the flag for the wrapper text.',
         passthrough_arguments => 1,
     },
-    doctor => { usage => 'd2 doctor [--fix]', description => 'Check the installation and optionally repair supported drift. Example: d2 doctor, which prints a JSON report and repairs nothing without --fix. It exits 0 even when the report lists issues, so read ok and issue_count rather than the exit code; a hook failure is ok 0 with issue_count 0 and the failure under hook_failures, and a main-gate hook can print in front of the JSON.' },
+    doctor => { usage => 'd2 doctor [--fix]', description => 'Check the installation and optionally repair supported drift. Example: d2 doctor, which prints a JSON report and repairs nothing without --fix. The process exit follows the report - non-zero when ok is 0, zero when ok is 1 - so read ok and issue_count for the detail; a hook failure is ok 0 with issue_count 0 and the failure under hook_failures, and a main-gate hook can print in front of the JSON.' },
     encode => { usage => 'd2 encode < input.txt', description => 'Encode input as a dashboard payload token. Example: printf hello | d2 encode, which prints one payload token line that d2 decode turns back into the input.' },
     file => {
         usage => 'd2 file <resolve|locate|add|del|list> [arguments]',
@@ -130,9 +131,9 @@ my %COMMANDS = (
             'refresh-core' => [ 'd2 indicator refresh-core [cwd]', 'Refresh local project and Git indicators; Docker remains collector-configured.' ],
         },
     },
-    iniq => { usage => 'd2 iniq [file] [query]', description => 'Query INI input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. Every other word joins the query, so a second filename is query text. A plain path needs no quoting trick for punctuation: my-key, a.b where a.b is itself a key, and a key with a space all resolve; only the $d. form is restricted to letters, digits and underscores per segment, an expression must mention $d or it is read as a path, $d. alone dies as Perl syntax, and a null result prints a blank line. Example: d2 iniq app.ini app.name, which prints the name value from the app section.' },
+    iniq => { data_arguments => 1, usage => 'd2 iniq [file] [query]', description => 'Query INI input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. Every other word joins the query, so a second filename is query text. A plain path needs no quoting trick for punctuation: my-key, a.b where a.b is itself a key, and a key with a space all resolve; only the $d. form is restricted to letters, digits and underscores per segment, an expression must mention $d or it is read as a path, $d. alone dies as Perl syntax, and a null result prints a blank line. Example: d2 iniq app.ini app.name, which prints the name value from the app section.' },
     init => { usage => 'd2 init', description => 'Initialize the user runtime and stage managed helper assets. Example: d2 init, which creates the user runtime, stages the managed helpers and prints what it staged as JSON. Safe to run again; extra arguments are ignored.' },
-    jq => { usage => 'd2 jq [file] [query]', description => 'Query JSON input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. Every other word joins the query, so a second filename is query text. A plain path needs no quoting trick for punctuation: my-key, a.b where a.b is itself a key, and a key with a space all resolve; only the $d. form is restricted to letters, digits and underscores per segment, an expression must mention $d or it is read as a path, $d. alone dies as Perl syntax, and a null result prints a blank line. Example: d2 jq app.json name, which prints the name value plain. Malformed input dies non-zero with the parser error.' },
+    jq => { data_arguments => 1, usage => 'd2 jq [file] [query]', description => 'Query JSON input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. Every other word joins the query, so a second filename is query text. A plain path needs no quoting trick for punctuation: my-key, a.b where a.b is itself a key, and a key with a space all resolve; only the $d. form is restricted to letters, digits and underscores per segment, an expression must mention $d or it is read as a path, $d. alone dies as Perl syntax, and a null result prints a blank line. Example: d2 jq app.json name, which prints the name value plain. Malformed input dies non-zero with the parser error.' },
     log => {
         usage => 'd2 log [-t] [-f] [web|all] [--tail <lines>|--tail=<lines>] [-n <lines>]',
         description => 'Print, timestamp, follow, and tail dashboard logs. No scope, or all, combines the web and collector logs; web reads the web service only, and logs is an alias for this command. Collector logs on their own are d2 collector log [name], which is the spelling to use: plain d2 log collector dies saying it is no longer supported, although an options-first form such as d2 log -t collector [name] or d2 log -- collector [name] still reaches the scope parser and runs, -t meaning timestamps. Example: d2 log web -n 5, which prints the last five web log lines. Without -n or --tail the whole log prints, and an empty web log is empty output, while a known collector with no entries prints a no-entries line naming it, both still exit 0, so empty output does not detect an empty collector log.',
@@ -141,11 +142,12 @@ my %COMMANDS = (
         },
     },
     of => {
+        data_arguments => 1,
         usage => 'd2 of [--print] [--line <n>] [--editor <cmd>] [--online] <file-or-scope> [pattern ...] | [--print] grep <grep-args...> | [--print] rg <rg-args...>',
         description => 'Open, print, or content-search matching files. A target may be a path, a file or path alias, file:line, a Perl module or a Java class; patterns are case-insensitive regexes that must all match in a directory scope search only: a direct file, file:line, alias or named source target returns before patterns are read, a bare directory prints every file under it, --print drops the line, and file:line:column does not work. --online allows a Maven Central source download. A leading --print before grep or rg prints the matching files instead of opening them, and arguments after grep or rg belong to that search tool, except on Windows with no system grep, where the built-in grep parser described in the d2 manual runs instead; --print must be the exact first token there. Help is narrower: only the exact --help after of grep is delegated to the search tool, -h there is grep no-filename and not a working search (with a system grep it suppresses the filename the result decoder needs, so the decoder cannot identify the file from an ordinary matching line and dies unable to identify the file in the grep output; the built-in parser reports -h as unsupported), a literal help word is the pattern, and of rg --help dies unknown action, so ask rg directly for its help. Example: d2 of --print notes.txt, which prints the matching file path instead of opening an editor. No match dies non-zero saying no files were found.',
         passthrough_actions => { grep => 1 },
     },
-    'open-file' => { usage => 'd2 open-file [--print] [--line <n>] [--editor <cmd>] [--online] <file-or-scope> [pattern ...] | [--print] grep <grep-args...> | [--print] rg <rg-args...>', description => 'The same file-opening helper as d2 of, with the same targets, options and grep and rg content search forms, except that no help form delegates here: open-file grep --help, open-file grep help and open-file rg help all die unknown action. Example: d2 open-file --print notes.txt, which prints the matching file path. No match dies non-zero.' },
+    'open-file' => { data_arguments => 1, usage => 'd2 open-file [--print] [--line <n>] [--editor <cmd>] [--online] <file-or-scope> [pattern ...] | [--print] grep <grep-args...> | [--print] rg <rg-args...>', description => 'The same file-opening helper as d2 of, with the same targets, options and grep and rg content search forms, except that no help form delegates here: open-file grep --help, open-file grep help and open-file rg help all die unknown action. Example: d2 open-file --print notes.txt, which prints the matching file path. No match dies non-zero.' },
     page => {
         usage => 'd2 page <new|save|list|show|encode|decode|urls|render|source> [arguments]',
         description => 'Create, edit, inspect, encode, and render dashboard pages. Example: d2 page new demo Demo, which prints a starter page document, and d2 page list, which prints saved, provider and skill page ids as JSON; show and render read provider and skill pages too. New defaults the title to Untitled and takes one title word, so quote a multi-word title, and urls are relative token URLs. An unknown action is a silent no-op exiting 0.',
@@ -188,7 +190,7 @@ my %COMMANDS = (
     },
     serve => {
         usage => 'd2 serve [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl] [--foreground] | logs [log-options] | workers <count>',
-        description => 'Start the web service and collectors, or manage web logs and worker count; logs and workers must come first, and any other word is ignored and it serves. Every serve saves the host, port, workers and SSL it ran with, so a one-off wide bind becomes the saved setting; an unknown option warns and the server still starts. --no-editor, also spelled --no-endit, keeps the browser read-only, --no-indicators, also spelled --no-indicator, hides the indicators, and the settings are saved. Example: d2 serve --port 17890, which starts the web service and collectors in the background and prints the whole serve result as JSON, collectors included where they started; foreground prints no JSON. Defaults on a fresh runtime: host 127.0.0.1, port 7890, websocket port 7531, one worker, SSL off, background unless --foreground; saved settings then win over those defaults.',
+        description => 'Start the web service and collectors, or manage web logs and worker count; logs and workers must come first, and any other word is ignored and it serves. Every serve saves the host, port, workers and SSL it ran with, so a one-off wide bind becomes the saved setting; an unknown option refuses with the serve usage and the server does not start. --no-editor, also spelled --no-endit, keeps the browser read-only, --no-indicators, also spelled --no-indicator, hides the indicators, and the settings are saved. Example: d2 serve --port 17890, which starts the web service and collectors in the background and prints the whole serve result as JSON, collectors included where they started; foreground prints no JSON. Defaults on a fresh runtime: host 127.0.0.1, port 7890, websocket port 7531, one worker, SSL off, background unless --foreground; saved settings then win over those defaults.',
         actions => {
             logs    => [ 'd2 serve logs [-t] [-f] [--tail <lines>|--tail=<lines>] [-n <lines>]', 'Read, timestamp, follow, or tail web-service logs.' ],
             workers => [ 'd2 serve workers <count> [--host <host>] [--port <port>]', 'Set the web worker count. --host and --port act only when the service is not running, and their defaults are 0.0.0.0 and 7890, not your saved settings, so name them on a stopped service.' ],
@@ -226,16 +228,16 @@ my %COMMANDS = (
             web       => [ 'd2 stop web [-o json|table] [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl]', 'Stop the web service.' ],
         },
     },
-    tomq => { usage => 'd2 tomq [file] [query]', description => 'Query TOML input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. Every other word joins the query, so a second filename is query text. A plain path needs no quoting trick for punctuation: my-key, a.b where a.b is itself a key, and a key with a space all resolve; only the $d. form is restricted to letters, digits and underscores per segment, an expression must mention $d or it is read as a path, $d. alone dies as Perl syntax, and a null result prints a blank line. Example: d2 tomq app.toml name, which prints the name value.' },
+    tomq => { data_arguments => 1, usage => 'd2 tomq [file] [query]', description => 'Query TOML input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. Every other word joins the query, so a second filename is query text. A plain path needs no quoting trick for punctuation: my-key, a.b where a.b is itself a key, and a key with a space all resolve; only the $d. form is restricted to letters, digits and underscores per segment, an expression must mention $d or it is read as a path, $d. alone dies as Perl syntax, and a null result prints a blank line. Example: d2 tomq app.toml name, which prints the name value.' },
     upgrade => { usage => 'd2 upgrade [--dry-run]', description => 'Download and run the canonical dashboard installer. Example: d2 upgrade --dry-run, which prints the platform, the installer address and the command it would run, and downloads nothing. Without --dry-run the canonical installer is downloaded and run, and the exit code is the installer code, or 128 plus the signal when the installer is killed by one; --dry-run must be the exact sole token, and any other argument dies with the usage line.' },
-    version => { usage => 'd2 version', description => 'Print the installed Developer Dashboard version. Example: d2 version, which prints the version number alone, for example 6.59. Extra arguments are ignored, a version flag included, unless help routing claims them; d2 version foo --help dies unknown action instead of printing help.' },
+    version => { usage => 'd2 version', description => 'Print the installed Developer Dashboard version. Example: d2 version, which prints the version number alone, for example 6.59. Plain extra words are ignored, but an option token refuses with the usage line, and help routing claims the help forms: d2 version foo --help prints the version help, names foo as an unknown action and exits 1.' },
     which => { usage => 'd2 which [--edit] <cmd>|<skill>.<cmd>|<skill>.<sub-skill>.<cmd>', description => 'Resolve a built-in, layered or nested skill command and show the file behind it and its hook chain; --edit opens that file instead. Example: d2 which path, which prints COMMAND and the staged helper file behind it. An unknown command dies non-zero saying it was not found. Version, help and a bare skill name cannot be resolved here, and resolving a built-in stages its helper.' },
     workspace => {
         usage => 'd2 workspace <name> [-c|-C] [-d|--docker]',
         description => 'Create or attach to a tmux workspace session. Docker mode uses the Compose service named workspace, which must mount the alias at /workspace. A stopped service starts without building by default; uppercase -C requests a cached build with live progress. Running containers are reused. The name may instead come from WORKSPACE_REF or TICKET_REF, and the options may stand before or after it. -C is rejected without -d or --docker, and Docker is rejected without -c or -C and a registered path alias, so the valid forms are plain, -c alone, and -c or -C with Docker. Example: d2 workspace demo, where demo is a registered path alias, which creates or attaches to that tmux session and hands the terminal to tmux in local mode, so there is no printed result to capture; Docker mode hands the terminal to the Compose exec instead. Only the exact tokens -c, -C, -d and --docker are options, so -- becomes a workspace name. A missing name, with neither WORKSPACE_REF nor TICKET_REF set, dies non-zero.',
     },
-    xmlq => { usage => 'd2 xmlq [file] [query]', description => 'Query XML input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. Every other word joins the query, so a second filename is query text. A plain path needs no quoting trick for punctuation: my-key, a.b where a.b is itself a key, and a key with a space all resolve; only the $d. form is restricted to letters, digits and underscores per segment, an expression must mention $d or it is read as a path, $d. alone dies as Perl syntax, and a null result prints a blank line. Example: d2 xmlq app.xml, which prints the document as JSON with the root element as the top key.' },
-    yq => { usage => 'd2 yq [file] [query]', description => 'Query YAML input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. Every other word joins the query, so a second filename is query text. A plain path needs no quoting trick for punctuation: my-key, a.b where a.b is itself a key, and a key with a space all resolve; only the $d. form is restricted to letters, digits and underscores per segment, an expression must mention $d or it is read as a path, $d. alone dies as Perl syntax, and a null result prints a blank line. Example: d2 yq app.yaml name, which prints the name value plain.' },
+    xmlq => { data_arguments => 1, usage => 'd2 xmlq [file] [query]', description => 'Query XML input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. Every other word joins the query, so a second filename is query text. A plain path needs no quoting trick for punctuation: my-key, a.b where a.b is itself a key, and a key with a space all resolve; only the $d. form is restricted to letters, digits and underscores per segment, an expression must mention $d or it is read as a path, $d. alone dies as Perl syntax, and a null result prints a blank line. Example: d2 xmlq app.xml, which prints the document as JSON with the root element as the top key.' },
+    yq => { data_arguments => 1, usage => 'd2 yq [file] [query]', description => 'Query YAML input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. Every other word joins the query, so a second filename is query text. A plain path needs no quoting trick for punctuation: my-key, a.b where a.b is itself a key, and a key with a space all resolve; only the $d. form is restricted to letters, digits and underscores per segment, an expression must mention $d or it is read as a path, $d. alone dies as Perl syntax, and a null result prints a blank line. Example: d2 yq app.yaml name, which prints the name value plain.' },
 );
 
 my %ACTION_ORDER = (
@@ -445,7 +447,11 @@ sub help_text {
 # action for a known command renders the command's root help instead
 # of dying, and the returned error text names the unknown action so
 # the caller can report it and exit 1, matching the softened top-level
-# road. Any other help error dies as before.
+# road. Any other help error dies as before. The action half of the
+# die text is matched greedily: the action is arbitrary user input
+# and may itself carry an apostrophe (files don't help), which a
+# [^']+ parse would defeat, leaving the fallback unfired and the die
+# standing; the command half is a catalogue name and carries none.
 # Input: command name and optional second-level action name.
 # Output: list of help text and error text (undef when the request
 # rendered exactly as asked).
@@ -454,7 +460,7 @@ sub help_request_text {
     my $text = eval { help_text( $command, $action ) };
     return ( $text, undef ) if defined $text;
     my $error = $@;
-    if ( $error =~ /\AUnknown action '[^']+' for d2 command '[^']*'\n?\z/ ) {
+    if ( $error =~ /\AUnknown action '.+' for d2 command '[^']*'\n?\z/s ) {
         my $root = eval { help_text($command) };
         return ( $root, $error ) if defined $root;
     }
@@ -463,11 +469,16 @@ sub help_request_text {
 
 # _option_spelling($command, $option)
 # Resolves one option token, already stripped of any "=value", to the
-# full spelling the command's parser would accept for it: the token
-# itself when it is an exact known spelling, or the one known long
-# spelling it abbreviates - the unambiguous abbreviation the parsers
-# accept under Getopt::Long's auto_abbrev. An unknown token and an
-# ambiguous abbreviation resolve to nothing.
+# full spelling the command's parser would accept for it, mirroring
+# the spelling rules of the real parsers: Getopt::Long with its
+# default configuration, under which a long name may be written with
+# one dash or two, letter case is ignored, and an unambiguous
+# abbreviation is accepted (auto_abbrev). The token itself when it is
+# an exact known spelling; otherwise the one known long spelling it
+# names exactly under case-insensitive comparison, or the one it
+# abbreviates. An unknown token, an ambiguous abbreviation and a
+# name matching two spellings that differ only in case resolve to
+# nothing.
 # Input: command name or path, option token without any "=value".
 # Output: the resolved full spelling, or undef when none resolves.
 sub _option_spelling {
@@ -475,9 +486,14 @@ sub _option_spelling {
     return if !defined $command || !defined $option || $option !~ /\A-/;
     my @all = options_for( _canonical_command($command) );
     return $option if grep { $_ eq $option } @all;
-    return if $option !~ /\A--./;
-    my @matches = grep { /\A--/ && index( $_, $option ) == 0 } @all;
-    return @matches == 1 ? $matches[0] : undef;
+    my ($name) = $option =~ /\A--?(.+)\z/s;
+    return if !defined $name;
+    my @long = map { substr( $_, 2 ) } grep { /\A--/ } @all;
+    my @exact = grep { lc($_) eq lc($name) } @long;
+    return '--' . $exact[0] if @exact == 1;
+    return if @exact;
+    my @matches = grep { index( lc($_), lc($name) ) == 0 } @long;
+    return @matches == 1 ? '--' . $matches[0] : undef;
 }
 
 # _option_takes_value($command, $option)
@@ -494,6 +510,25 @@ sub _option_takes_value {
     return 0 if !defined $spelling;
     my @values = @{ $VALUE_OPTIONS{ _canonical_command($command) } || [] };
     return ( grep { $_ eq $spelling } @values ) ? 1 : 0;
+}
+
+# _command_takes_data_arguments($command)
+# Judges whether a command's first positional is data rather than an
+# action: ask's question words, of's file target, and the query
+# commands' file and query words, marked data_arguments in the
+# catalogue. The distinction is the catalogue's own: an action-table
+# command reads its first positional as an action and dies on an
+# unknown one, while a data command consumes the word itself, so a
+# help recovery that treats the word as an unknown action steals an
+# invocation the command was written to serve. No other catalogue
+# mechanism separates the two shapes.
+# Input: command name.
+# Output: true when the command's first positional is data.
+sub _command_takes_data_arguments {
+    my ($command) = @_;
+    return 0 if !defined $command || $command eq '';
+    my $spec = $COMMANDS{ _canonical_command($command) } || return 0;
+    return $spec->{data_arguments} ? 1 : 0;
 }
 
 # help_request(%args)
@@ -545,6 +580,15 @@ sub help_request {
         my @path = _leading_action_path(\@after_help);
         return _help_path( _canonical_command($command), \@path );
     }
+    # Issue 867 D3, CodeRabbit round: a command whose first positional
+    # is data (ask, of, the query commands) is never claimed by the
+    # middle or trailing help recovery below - the words before a
+    # help token are that command's own input, and the invocation
+    # belongs to the command's road, not to the fallback. The explicit
+    # forms above (the --help flag and a leading help word) still
+    # render help for these commands; only the recovery claims, which
+    # presume an action table, are withheld.
+    return () if _command_takes_data_arguments($command);
     # Issue 867 D3: a literal help token in the middle of the argument
     # list, with further tokens after it, is a help request for the
     # single unknown action named before it (d2 files zzz867 help

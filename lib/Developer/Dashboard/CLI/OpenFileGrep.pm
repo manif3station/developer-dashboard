@@ -60,18 +60,29 @@ sub grep_matching_files {
     my %seen;
     for my $line ( split /\n/, $stdout ) {
         my $file;
+        my $label;
         while ( $line =~ /:(\d+):/g ) {
             my $candidate = substr( $line, 0, $-[0] );
             # Issue 867 D1: grep labels standard-input matches
             # "(standard input)", which is not a file on disk; the
             # label itself is the identifier, returned as-is so the
             # print road prints it and the open road hands it to the
-            # editor as the stdin token.
-            if ( $candidate eq '(standard input)' || -f $candidate ) {
+            # editor as the stdin token. The label is only a
+            # fallback: a real file may itself be named with the
+            # label as its first segment ("(standard input):12:file"),
+            # and its line carries the label at the first boundary
+            # and the full filename at a later one, so an existing
+            # file at any boundary wins over the label.
+            if ( $candidate eq '(standard input)' ) {
+                $label = $candidate if !defined $label;
+                next;
+            }
+            if ( -f $candidate ) {
                 $file = $candidate;
                 last;
             }
         }
+        $file = $label if !defined $file;
         die "Unable to identify file in grep output: $line\n" if !defined $file;
         # System grep joins the directory and file name with '/' even on
         # Windows, but the returned paths must use the native separator
