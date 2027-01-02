@@ -502,6 +502,52 @@ sub _sweep_scoping {
     # consumer judgement; su naming neither still runs the
     # account's shell on the heredoc, and is judged script
     # on that basis (F5).
+    # Delta correction round eleven, Nora FAULTS 7, in
+    # Ryan's adjudicated shapes - the classes completed
+    # from their own construction, not from the spellings
+    # tried. The launcher class is completed from what a
+    # launcher is: chroot (its first word after its options
+    # is a value, the new root), setpriv (its long value
+    # options consumed) and runuser (walked as su is, its
+    # user and value options consumed) join it in both
+    # walks, and xargs joins it too, ruled in by name
+    # because its documented behaviour is the class's own
+    # definition - run the command named after it with
+    # items from stdin appended (F1). The shell grammar's
+    # own dispatchers enter both walks: eval's argument is
+    # tokenised and walked as the command it names, a
+    # family shell's -c string standing as a plain line is
+    # tokenised and walked with the same judgement the
+    # heredoc seat's -c string already gets, and coproc
+    # joins the keyword set in both walks (F2). The
+    # extraction's keyword skip set is the segment walk's
+    # keyword set whole - if, then, else, elif, do, while,
+    # until, for, in and the brace words join time, command,
+    # builtin, exec and ! - so a heredoc standing in a
+    # control construct is attributed to the command inside
+    # it, not to the keyword (F3). The seat's tokeniser
+    # carries the same span stack the seat cut carries: a
+    # balanced substitution or backquote span inside a word
+    # is part of that word, spaces and all (F4). The seat
+    # cut tracks backquote spans on the same stack, so a
+    # separator inside backquotes cuts nothing (F5). su's
+    # walk carries --session-command, the second name of
+    # its own -c, attached and separate, judged by the same
+    # consumer judgement (F6). And a heredoc operator
+    # standing inside a substitution span in the seat
+    # belongs to the command inside the span: the
+    # extraction descends into the balanced span that holds
+    # the operator and walks that command's words (F7).
+    # The boundary after this round is named exactly: the
+    # standard enumerable mechanisms - the completed
+    # launcher class, the grammar's dispatchers and
+    # keywords, the completed sudo, ssh and su classes -
+    # are all inside the scan; what stands outside is the
+    # arbitrary wrapper script, a name no source enumerates,
+    # which cannot be closed by construction, and
+    # PowerShell's -EncodedCommand string, whose content
+    # is not plain text. Those two, and nothing else tried,
+    # are the scan's named limits.
     my $read_command_text = sub {
         my ($text) = @_;
         my $out        = '';
@@ -522,8 +568,9 @@ sub _sweep_scoping {
             my $buf     = '';
             my $started = 0;
             my $st      = 'normal';
-            my $i       = 0;
-            my $n       = length $s;
+            my @span;
+            my $i = 0;
+            my $n = length $s;
             while ( $i < $n ) {
                 my $c = substr( $s, $i, 1 );
                 if ( $st eq 'sq' ) {
@@ -547,8 +594,33 @@ sub _sweep_scoping {
                     $i++;
                     next;
                 }
-                if ( $c =~ /\s/ ) {
+                if ( $c =~ /\s/ && !@span ) {
                     if ($started) { push @out, $buf; $buf = ''; $started = 0; }
+                    $i++;
+                    next;
+                }
+                if (   $c eq '$'
+                    && $i + 1 < $n
+                    && substr( $s, $i + 1, 1 ) eq '(' )
+                {
+                    push @span, 'sub';
+                    $buf .= '$(';
+                    $started = 1;
+                    $i += 2;
+                    next;
+                }
+                if ( $c eq '`' ) {
+                    if ( @span && $span[-1] eq 'bq' ) { pop @span }
+                    else                              { push @span, 'bq' }
+                    $buf .= $c;
+                    $started = 1;
+                    $i++;
+                    next;
+                }
+                if ( $c eq ')' && @span && $span[-1] eq 'sub' ) {
+                    pop @span;
+                    $buf .= $c;
+                    $started = 1;
                     $i++;
                     next;
                 }
@@ -580,6 +652,9 @@ sub _sweep_scoping {
             ionice  => 'cnpPu',
             setsid  => '',
             nohup   => '',
+            chroot  => '',
+            setpriv => '',
+            xargs   => 'adeEILlnPs',
         );
         my %hd_launch_long = (
             nice    => 'adjustment',
@@ -588,6 +663,11 @@ sub _sweep_scoping {
             ionice  => 'class|classdata|pid|pgid|uid',
             setsid  => '',
             nohup   => '',
+            chroot  => 'userspec|groups',
+            setpriv =>
+              'reuid|regid|groups|securebits|ambient-caps|bounding-set|cap',
+            xargs =>
+              'arg-file|delimiter|eof|replace|max-lines|max-args|max-procs|max-chars',
         );
         my $hd_walk = sub {
             my @w = @_;
@@ -668,16 +748,16 @@ sub _sweep_scoping {
                         if ( $a eq '--' ) { shift @w; last; }
                         if ( $a =~ /\A--/ ) {
                             shift @w;
-                            if ( $a =~ /\A--(command|shell|group|supp-group|whitelist-environment)=(.+)\z/s )
+                            if ( $a =~ /\A--(command|session-command|shell|group|supp-group|whitelist-environment)=(.+)\z/s )
                             {
-                                $su_c     = $2 if $1 eq 'command';
+                                $su_c     = $2 if $1 eq 'command' || $1 eq 'session-command';
                                 $su_shell = $2 if $1 eq 'shell';
                             }
                             elsif ( @w
-                                && $a =~ /\A--(?:command|shell|group|supp-group|whitelist-environment)\z/ )
+                                && $a =~ /\A--(?:command|session-command|shell|group|supp-group|whitelist-environment)\z/ )
                             {
                                 my $v = shift @w;
-                                $su_c     = $v if $a eq '--command';
+                                $su_c     = $v if $a eq '--command' || $a eq '--session-command';
                                 $su_shell = $v if $a eq '--shell';
                             }
                             next;
@@ -738,13 +818,73 @@ sub _sweep_scoping {
                     {
                         shift @w;
                     }
+                    if ( $launcher eq 'chroot' && @w ) {
+
+                        # chroot's first word is a value: the new root
+                        shift @w;
+                    }
+                    next;
+                }
+                if ( $norm eq 'runuser' ) {
+                    shift @w;
+                    my ( $ru_c, $ru_shell );
+                    while (@w) {
+                        my $a = $w[0];
+                        if ( $a eq '--' ) { shift @w; last; }
+                        if ( $a =~ /\A--/ ) {
+                            shift @w;
+                            if ( $a =~ /\A--(command|shell|group|supp-group|whitelist-environment|user)=(.+)\z/s )
+                            {
+                                $ru_c     = $2 if $1 eq 'command';
+                                $ru_shell = $2 if $1 eq 'shell';
+                            }
+                            elsif ( @w
+                                && $a =~ /\A--(?:command|shell|group|supp-group|whitelist-environment|user)\z/ )
+                            {
+                                my $v = shift @w;
+                                $ru_c     = $v if $a eq '--command';
+                                $ru_shell = $v if $a eq '--shell';
+                            }
+                            next;
+                        }
+                        if ( $a =~ /\A-/ ) {
+                            shift @w;
+                            if ( @w && $a =~ /\A-[A-Za-z]*[ugGscw]\z/ ) {
+                                my $v = shift @w;
+                                $ru_c     = $v if $a =~ /c\z/;
+                                $ru_shell = $v if $a =~ /s\z/;
+                            }
+                            elsif ( $a =~ /\A-[A-Za-z]*([cs])(.+)\z/s ) {
+                                $ru_c     = $2 if $1 eq 'c';
+                                $ru_shell = $2 if $1 eq 's';
+                            }
+                            next;
+                        }
+                        last;
+                    }
+                    if ( defined $ru_c ) {
+                        unshift @w, $hd_tokens->($ru_c);
+                        next;
+                    }
+                    if ( defined $ru_shell ) {
+                        $ru_shell =~ s{\A.*/}{};
+                        return ( $ru_shell, () );
+                    }
+                    next;
+                }
+                if ( $norm eq 'eval' ) {
+                    shift @w;
+                    if ( @w && $w[0] =~ /\s/ ) {
+                        my @rest = $hd_tokens->( join ' ', @w );
+                        @w = @rest;
+                    }
                     next;
                 }
                 if ( $norm eq 'busybox' ) {
                     shift @w;
                     next;
                 }
-                if ( $norm =~ /\A(?:time|command|builtin|exec|!)\z/ ) {
+                if ( $norm =~ /\A(?:if|then|else|elif|do|while|until|for|in|coproc|\{|\}|time|command|builtin|exec|!)\z/ ) {
                     my $kw = $norm;
                     shift @w;
                     if ( $kw eq 'time' || $kw eq 'command' || $kw eq 'exec' ) {
@@ -992,6 +1132,16 @@ sub _sweep_scoping {
                                 $seat_j += 2;
                                 next;
                             }
+                            if ( @seat_span && $seat_span[-1] eq 'bq' ) {
+                                if ( $sc eq '`' ) { pop @seat_span }
+                                $seat_j++;
+                                next;
+                            }
+                            if ( $sc eq '`' ) {
+                                push @seat_span, 'bq';
+                                $seat_j++;
+                                next;
+                            }
                             if ( $sc eq q{'} ) {
                                 $seat_st = 'sq';
                                 $seat_j++;
@@ -1036,8 +1186,86 @@ sub _sweep_scoping {
                         }
                         $seat = substr( $head, $seat_cut );
                     }
-                    my @words = $hd_tokens->($seat);
-                    my ( $consumer, @after ) = $hd_walk->(@words);
+                    my ( $consumer, @after );
+                    my @span_at;
+                    {
+                        my @st_stack;
+                        my $s_st = 'normal';
+                        my $s_j  = 0;
+                        my $s_n  = length $head;
+                        while ( $s_j < $s_n ) {
+                            my $sc = substr( $head, $s_j, 1 );
+                            if ( $s_st eq 'sq' ) {
+                                $s_st = 'normal' if $sc eq q{'}; $s_j++; next;
+                            }
+                            if ( $s_st eq 'dq' ) {
+                                if ( $sc eq "\\" && $s_j + 1 < $s_n ) { $s_j += 2; next; }
+                                if (   $sc eq '$'
+                                    && $s_j + 1 < $s_n
+                                    && substr( $head, $s_j + 1, 1 ) eq '(' )
+                                {
+                                    push @st_stack, [ 'sub', $s_j ];
+                                    $s_j += 2;
+                                    next;
+                                }
+                                if ( $sc eq '`' ) {
+                                    if ( @st_stack && $st_stack[-1][0] eq 'bq' ) { pop @st_stack }
+                                    else { push @st_stack, [ 'bq', $s_j ] }
+                                    $s_j++;
+                                    next;
+                                }
+                                if (   $sc eq ')'
+                                    && @st_stack
+                                    && $st_stack[-1][0] eq 'sub' )
+                                {
+                                    pop @st_stack; $s_j++; next;
+                                }
+                                $s_st = 'normal' if $sc eq '"';
+                                $s_j++;
+                                next;
+                            }
+                            if ( $sc eq "\\" && $s_j + 1 < $s_n ) { $s_j += 2; next; }
+                            if ( @st_stack && $st_stack[-1][0] eq 'bq' ) {
+                                if ( $sc eq '`' ) { pop @st_stack }
+                                $s_j++;
+                                next;
+                            }
+                            if ( $sc eq '`' ) { push @st_stack, [ 'bq', $s_j ]; $s_j++; next; }
+                            if ( $sc eq q{'} ) { $s_st = 'sq'; $s_j++; next; }
+                            if ( $sc eq '"' ) { $s_st = 'dq'; $s_j++; next; }
+                            if (   $sc eq '$'
+                                && $s_j + 1 < $s_n
+                                && substr( $head, $s_j + 1, 1 ) eq '(' )
+                            {
+                                push @st_stack, [ 'sub', $s_j ];
+                                $s_j += 2;
+                                next;
+                            }
+                            if (   $sc eq ')'
+                                && @st_stack
+                                && $st_stack[-1][0] eq 'sub' )
+                            {
+                                pop @st_stack; $s_j++; next;
+                            }
+                            $s_j++;
+                        }
+                        @span_at = @st_stack;
+                    }
+                    if (@span_at) {
+
+                        # The operator stands inside a span in the
+                        # seat: it feeds the command inside the
+                        # span, not the seat's outer command.
+                        my ( $sptype, $sppos ) = @{ $span_at[-1] };
+                        my $inner = substr( $head,
+                            $sppos + ( $sptype eq 'sub' ? 2 : 1 ) );
+                        ( $consumer, @after )
+                          = $hd_walk->( $hd_tokens->($inner) );
+                    }
+                    else {
+                        my @words = $hd_tokens->($seat);
+                        ( $consumer, @after ) = $hd_walk->(@words);
+                    }
                     push @after, $hd_tokens->($rest);
                     my $script = $generator
                       || $hd_script_for->( $consumer, @after );
@@ -1328,6 +1556,9 @@ sub _sweep_scoping {
         ionice  => 'cnpPu',
         setsid  => '',
         nohup   => '',
+        chroot  => '',
+        setpriv => '',
+        xargs   => 'adeEILlnPs',
     );
     my %launch_long = (
         nice    => ['adjustment'],
@@ -1336,18 +1567,30 @@ sub _sweep_scoping {
         ionice  => [ 'class', 'classdata', 'pid', 'pgid', 'uid' ],
         setsid  => [],
         nohup   => [],
+        chroot  => [ 'userspec', 'groups' ],
+        setpriv => [
+            'reuid', 'regid', 'groups', 'securebits',
+            'ambient-caps', 'bounding-set', 'cap'
+        ],
+        xargs => [
+            'arg-file', 'delimiter', 'eof',     'replace',
+            'max-lines', 'max-args', 'max-procs', 'max-chars'
+        ],
     );
-    my %launch_dur = ( timeout => 1 );
+    my %launch_dur  = ( timeout => 1 );
+    my %launch_skip = ( chroot => 1 );
     my %verb_alias = map { $_ => 1 } qw(show-options show set-option set);
     my %keyword    = map { $_ => 1 }
-      qw(if then else elif do while until for in ! time command builtin exec { });
+      qw(if then else elif do while until for in ! time command builtin exec coproc { });
     for my $segment ( $split_segments->( $read_command_text->($core) ) ) {
         my @tokens = $tokenise->($segment);
         my $command;
-        my $env_args  = 0;
-        my $sudo_args = 0;
+        my $env_args     = 0;
+        my $sudo_args    = 0;
+        my $runuser_args = 0;
         my $launch;
-        my $launch_dur = 0;
+        my $launch_dur  = 0;
+        my $launch_skip = 0;
         my $kw_skip;
         while (@tokens) {
             my $token = shift @tokens;
@@ -1451,7 +1694,27 @@ sub _sweep_scoping {
                     $launch_dur = 1;
                     next;
                 }
+                if ( $launch_skip{$launch} && !$launch_skip ) {
+                    $launch_skip = 1;
+                    next;
+                }
                 $launch = undef;
+            }
+            if ($runuser_args) {
+                next if $text =~ /\A[A-Za-z_][A-Za-z0-9_]*=/;
+                if ( $text eq '--' ) { $runuser_args = 0; next; }
+                if ( $text =~ /\A-/ ) {
+                    if (   @tokens
+                        && $text =~ /\A--(?:user|group|supp-group|shell|command|whitelist-environment)\z/ )
+                    {
+                        shift @tokens;
+                    }
+                    elsif ( @tokens && $text =~ /\A-[A-Za-z]*[ugGscw]\z/ ) {
+                        shift @tokens;
+                    }
+                    next;
+                }
+                $runuser_args = 0;
             }
             next if $text =~ /\A[A-Za-z_][A-Za-z0-9_]*=/;
             if ( $keyword{$text} ) {
@@ -1465,12 +1728,47 @@ sub _sweep_scoping {
             $candidate =~ s{\A.*/}{};
             if ( $candidate eq "env" ) { $env_args = 1; next; }
             if ( $candidate eq "sudo" ) { $sudo_args = 1; next; }
+            if ( $candidate eq "runuser" ) { $runuser_args = 1; next; }
+            if ( $candidate eq "eval" ) {
+                my @rest = map { $_->{text} } @tokens;
+                @tokens = $tokenise->( join ' ', @rest );
+                next;
+            }
             if ( exists $launch_val{$candidate} ) {
-                $launch     = $candidate;
-                $launch_dur = 0;
+                $launch      = $candidate;
+                $launch_dur  = 0;
+                $launch_skip = 0;
                 next;
             }
             next if $candidate eq "busybox";
+            if (   (   $candidate eq 'nu'
+                    || $candidate eq 'powershell'
+                    || $candidate eq 'pwsh'
+                    || ( $candidate =~ /\Ar?[a-z]*sh\z/ && $candidate ne 'ssh' ) )
+                && @tokens )
+            {
+                my $is_ps = $candidate eq 'pwsh' || $candidate eq 'powershell';
+                my @rest  = @tokens;
+                my $cstr;
+                while (@rest) {
+                    my $rt = shift @rest;
+                    next if $rt->{redir};
+                    my $rtx = $rt->{text};
+                    if (   $rtx =~ /\A-[A-Za-z]*c\z/
+                        || ( $is_ps
+                            && $rtx =~ /\A-(?:com|comm|comma|comman|command)\z/i ) )
+                    {
+                        my $nx = @rest ? shift @rest : undef;
+                        $cstr = $nx->{text} if $nx && !$nx->{redir};
+                        last;
+                    }
+                    last if $rtx !~ /\A-/;
+                }
+                if ( defined $cstr ) {
+                    @tokens = $tokenise->($cstr);
+                    next;
+                }
+            }
             $command = $token;
             last;
         }
