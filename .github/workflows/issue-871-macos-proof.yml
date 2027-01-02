@@ -1,0 +1,108 @@
+name: Issue 871 macOS fallback proof
+
+# Fallback Mac leg for issue 871 (PR 906): the Tailscale-side Jenkins
+# macos node does not answer, so under the proof rule (Michael,
+# 1 Jan 2027) the same leg runs on the hosted-runner pattern instead -
+# Peter's issue-864 workflow is the standing build. The code and tests
+# checked out are exactly PR 906 head 487a96cf4 plus this workflow file,
+# which lives only on this scratch proof branch. The deciding files are
+# t/1293 (whole) and t/15 (whole, judged by exact counts and names on
+# this leg); the composed set beside them is t/1104 (whole - its native
+# macOS cells judge the Ps1Engine standing rule on this leg) and t/668
+# (whole, the Major 2 freshness pin file); the skip counts are reported with the
+# verdict and a skip-only green is not proof. On macOS the t/1293
+# Linux-build subtest skips its 7 cells by design (named skip on a
+# non-Linux leg); every other cell must run real.
+on:
+  pull_request:
+    branches:
+      - revolution
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-871-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-fallback-proof:
+    name: macOS 15 fallback (t/1293, t/15, t/1104, t/668)
+    if: github.event_name != 'pull_request' || github.head_ref == 'machinery/issue871-actions-proof'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Check out proof branch head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up threaded Perl 5.40
+        uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
+        with:
+          perl-version: '5.40'
+          multi-thread: true
+          enable-modules-cache: false
+
+      - name: Install declared dependencies
+        run: cpanm --installdeps --notest .
+
+      - name: Report native Perl platform
+        run: perl -V
+
+      - name: Build XS and native helper
+        run: |
+          perl Makefile.PL
+          make -j 10
+
+      - name: Run Issue 871 deciding file t/1293
+        shell: bash
+        run: |
+          set -o pipefail
+          prove -j 10 -b -lv t/1293-issue871-menu-shipping.t 2>&1 | tee /tmp/issue871-t1293-tap.txt
+
+      - name: Run Issue 871 affected file t/15
+        if: always()
+        shell: bash
+        run: |
+          set -o pipefail
+          prove -j 10 -b -lv t/15-release-metadata.t 2>&1 | tee /tmp/issue871-t15-tap.txt
+
+      - name: Run Issue 871 composed file t/1104
+        if: always()
+        shell: bash
+        run: |
+          set -o pipefail
+          prove -j 10 -b -lv t/1104-ps1-macmenu-platform.t 2>&1 | tee /tmp/issue871-t1104-tap.txt
+
+      - name: Run Issue 871 composed file t/668
+        if: always()
+        shell: bash
+        run: |
+          set -o pipefail
+          prove -j 10 -b -lv t/668-problem48-status-response-cache.t 2>&1 | tee /tmp/issue871-t668-tap.txt
+
+      - name: Report test and skip counts
+        if: always()
+        shell: bash
+        run: |
+          count_file() {
+            label="$1"; tap="$2"
+            if [ ! -f "$tap" ]; then
+              echo "## Issue 871 $label on macOS 15: TAP FILE ABSENT - the run step produced no TAP output. Missing TAP is a failed run on its face, never a quiet run: total=0, failed=0, skipped=0, all by default, not by measurement." >> "$GITHUB_STEP_SUMMARY"
+              return
+            fi
+            top_total=$(grep -cE '^(ok|not ok) ' "$tap" || true); top_total=${top_total:-0}
+            top_fail=$(grep -cE '^not ok ' "$tap" || true); top_fail=${top_fail:-0}
+            top_skip=$(grep -cE '^ok .*# [Ss]kip' "$tap" || true); top_skip=${top_skip:-0}
+            in_total=$(grep -cE '^[[:space:]]+(ok|not ok) ' "$tap" || true); in_total=${in_total:-0}
+            in_fail=$(grep -cE '^[[:space:]]+not ok ' "$tap" || true); in_fail=${in_fail:-0}
+            in_skip=$(grep -cE '^[[:space:]]+ok .*# [Ss]kip' "$tap" || true); in_skip=${in_skip:-0}
+            echo "## Issue 871 $label on macOS 15: top-level $top_total results, $top_fail failed, $top_skip skipped; inner $in_total assertions, $in_fail failed, $in_skip skipped" >> "$GITHUB_STEP_SUMMARY"
+          }
+          count_file "t/1293" /tmp/issue871-t1293-tap.txt
+          count_file "t/15" /tmp/issue871-t15-tap.txt
+          count_file "t/1104" /tmp/issue871-t1104-tap.txt
+          count_file "t/668" /tmp/issue871-t668-tap.txt
+          echo "A skip-only green is not proof: if skips equal the total, this row proved nothing." >> "$GITHUB_STEP_SUMMARY"
