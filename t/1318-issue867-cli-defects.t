@@ -100,6 +100,30 @@ use lib "$Bin/../lib";
 # localises VISUAL beside EDITOR in the D1 editor staging:
 # _default_editor prefers VISUAL, so an inherited VISUAL would have
 # silently replaced the fake editor on another seat.
+# HeyDeer round (PR 917, 13:16 GMT): ten findings judged in Maya's
+# record 867-heydeer-judgements.md. Six restate the CodeRabbit round
+# above and are covered by its pins (the middle-help claim on ask/of,
+# the built-in hook suppression, the version fallback, the
+# apostrophe action, the --OUTPUT/-output spellings, the label-named
+# file) and three are the same stale prose (the doctor exit text,
+# the permissive-options manual section, the help-routing manual
+# section), a fault for the fix round, not pinned. The middle-help
+# finding names shapes the CodeRabbit pins did not stage - free-form
+# data with help as a middle word (ask please help me, of src help
+# text, of rg help src) and data ending in the word help (ask how
+# do I help, of src help, of rg help), the second through the
+# trailing-help road - and those are pinned at the end of this file
+# in the same negative shape (HD-D3). The same round hardens three
+# of this file's own fixtures with capability skips, so a seat that
+# cannot stage them skips their cells with the reason named instead
+# of aborting the file or judging a mangled staging: the /bin/sh
+# fake editor (probed once, below), the D4 symlink pair (a seat
+# that cannot create a symlink), and the D1 label-named file (a
+# filesystem that cannot hold a colon in a directory entry). The
+# runner and hook script fixtures are not Unix-bound in that way:
+# the dispatch executes directory runners through
+# Platform::command_argv_for_path, which carries its own Windows
+# road. Windows/Mac unrun, never passes.
 # Every run is a real bin/d2 subprocess in a throwaway HOME, following the
 # t/1279 staging shape. Controls stand first in each family: a defect cell
 # only judges once its premise control is green in the same run.
@@ -116,7 +140,7 @@ delete $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
 delete $ENV{RESULT};
 chdir $home or die "Unable to chdir to $home: $!";
 
-plan tests => 183;
+plan tests => 195;
 
 # run_d2(%args)
 # Runs bin/d2 once with the given argv and optional stdin text, capturing
@@ -203,6 +227,23 @@ my $fake_editor = write_file(
     0755,
 );
 
+# The fake editor is a /bin/sh script. A seat whose command runner
+# cannot execute a shell script (native Windows) cannot stage the
+# D1 open-road cells; probe the fixture itself once, and let those
+# cells skip there with the reason named (HeyDeer round).
+my $editor_runnable = 0;
+{
+    my $probe_status = system( $fake_editor, 'probe867' );
+    if ( $probe_status == 0 && -e $editor_log ) {
+        open my $probe_fh, '<', $editor_log
+          or die "Unable to read $editor_log: $!";
+        my $probe_line = <$probe_fh> // '';
+        close $probe_fh;
+        $editor_runnable = $probe_line =~ /^probe867/ ? 1 : 0;
+    }
+    unlink $editor_log;
+}
+
 # ---------------------------------------------------------------------------
 # D1 - grep over stdin: the parser must identify the stdin-labelled output
 # as stdin and return it, exit 0, in the piped and the dash forms. The file
@@ -222,28 +263,32 @@ my $fake_editor = write_file(
     is( $dash->{exit}, 0, 'D1: dash-form stdin grep exits 0' );
     like( $dash->{stdout}, qr/standard input|stdin/i, 'D1: dash-form stdin grep identifies stdin in the returned matches' );
 
-    my $opened;
-    {
-        local $ENV{EDITOR} = $fake_editor;
-        local $ENV{VISUAL} = $fake_editor;
-        $opened = run_d2( args => [ 'of', 'grep', 'needle' ], stdin => $stdin_text );
-    }
-    is( $opened->{exit}, 0, 'D1: piped stdin grep on the open road exits 0' );
-    my $editor_args = '';
-    if ( -e $editor_log ) {
-        open my $log_fh, '<', $editor_log or die "Unable to read $editor_log: $!";
-        $editor_args = do { local $/; <$log_fh> } // '';
-        close $log_fh;
-    }
+  SKIP: {
+        skip 'the fake-editor fixture is a shell script this seat cannot execute', 2
+          if !$editor_runnable;
+        my $opened;
+        {
+            local $ENV{EDITOR} = $fake_editor;
+            local $ENV{VISUAL} = $fake_editor;
+            $opened = run_d2( args => [ 'of', 'grep', 'needle' ], stdin => $stdin_text );
+        }
+        is( $opened->{exit}, 0, 'D1: piped stdin grep on the open road exits 0' );
+        my $editor_args = '';
+        if ( -e $editor_log ) {
+            open my $log_fh, '<', $editor_log or die "Unable to read $editor_log: $!";
+            $editor_args = do { local $/; <$log_fh> } // '';
+            close $log_fh;
+        }
     # The identifier is judged on the editor's whole logged line, never on
     # whitespace-split tokens: the ruled "(standard input)" label is one
     # argv element containing a space, and tokenising the line would make
     # that form unsatisfiable (Iris attack F5).
-    my $editor_names_stdin =
-      $editor_args =~ /\(standard input\)|\bstdin\b/i
-      || ( grep { $_ eq '-' } split /\s+/, $editor_args );
-    ok( $editor_names_stdin,
-        'D1: the open road hands a stdin identifier to the editor' );
+        my $editor_names_stdin =
+          $editor_args =~ /\(standard input\)|\bstdin\b/i
+          || ( grep { $_ eq '-' } split /\s+/, $editor_args );
+        ok( $editor_names_stdin,
+            'D1: the open road hands a stdin identifier to the editor' );
+    }
 }
 
 # ---------------------------------------------------------------------------
@@ -593,12 +638,16 @@ my $fake_editor = write_file(
         "#!$^X\nuse strict;\nuse warnings;\nopen my \$f, '>>', '$pair_counter' or die;\nprint \$f \"ran\\n\";\nclose \$f;\nprint \"PAIRMARK867\\n\";\n",
         0755,
     );
-    symlink( $pair_runner, File::Spec->catfile( $cli_root, 'probe867pair', 'run.sh' ) )
-      or die "Unable to symlink the runner pair: $!";
-    my $pair = run_d2( args => [ 'probe867pair', 'hello' ] );
-    is( $pair->{exit}, 0, 'D4: the symlink-pair directory command exits 0' );
-    is( count_lines($pair_counter), 1, 'D4: run.pl with a run.sh symlink to it executes exactly once' );
-    is( count_occurrences( $pair->{stdout}, 'PAIRMARK867' ), 1, 'D4: the symlink pair output prints exactly once' );
+    my $pair_linked = eval {
+        symlink( $pair_runner, File::Spec->catfile( $cli_root, 'probe867pair', 'run.sh' ) );
+    } ? 1 : 0;
+  SKIP: {
+        skip 'this seat cannot create a symlink fixture', 3 if !$pair_linked;
+        my $pair = run_d2( args => [ 'probe867pair', 'hello' ] );
+        is( $pair->{exit}, 0, 'D4: the symlink-pair directory command exits 0' );
+        is( count_lines($pair_counter), 1, 'D4: run.pl with a run.sh symlink to it executes exactly once' );
+        is( count_occurrences( $pair->{stdout}, 'PAIRMARK867' ), 1, 'D4: the symlink pair output prints exactly once' );
+    }
 
     my $hard_counter = File::Spec->catfile( $home, 'd4-hard.count' );
     my $hard_runner  = File::Spec->catfile( $cli_root, 'probe867hard', 'run.pl' );
@@ -739,15 +788,61 @@ my $fake_editor = write_file(
     # the stdin label segment parses to the full filename, not the
     # label. Staged from inside the fixture directory so grep's output
     # line begins with the label segment itself.
-    my $label_dir = File::Spec->catdir( $home, 'cr-label' );
+    my $label_dir  = File::Spec->catdir( $home, 'cr-label' );
+    my $label_name = '(standard input):12:file';
     make_path($label_dir);
-    write_file( File::Spec->catfile( $label_dir, '(standard input):12:file' ), "needle here\n" );
-    chdir $label_dir or die "Unable to chdir to $label_dir: $!";
-    my $labelled = run_d2( args => [ 'of', '--print', 'grep', 'needle', '(standard input):12:file' ] );
-    chdir $home or die "Unable to chdir back to $home: $!";
-    is( $labelled->{exit}, 0, 'CR-D1: grep on the label-named file by its relative name exits 0' );
-    is( $labelled->{stdout}, "(standard input):12:file\n", 'CR-D1: the returned match is the full filename, not the stdin label' );
-    unlike( $labelled->{stdout}, qr/\A\(standard input\)\n?\z/, 'CR-D1: the stdin label alone is not returned for a real file' );
+    my $label_staged = eval {
+        write_file( File::Spec->catfile( $label_dir, $label_name ), "needle here\n" );
+        1;
+    } // 0;
+    if ($label_staged) {
+        opendir my $label_dh, $label_dir
+          or die "Unable to read $label_dir: $!";
+        my @label_entries = readdir $label_dh;
+        closedir $label_dh;
+        $label_staged = ( grep { $_ eq $label_name } @label_entries ) ? 1 : 0;
+    }
+  SKIP: {
+        skip 'this filesystem cannot hold a colon in a filename', 3 if !$label_staged;
+        chdir $label_dir or die "Unable to chdir to $label_dir: $!";
+        my $labelled = run_d2( args => [ 'of', '--print', 'grep', 'needle', $label_name ] );
+        chdir $home or die "Unable to chdir back to $home: $!";
+        is( $labelled->{exit}, 0, 'CR-D1: grep on the label-named file by its relative name exits 0' );
+        is( $labelled->{stdout}, "(standard input):12:file\n", 'CR-D1: the returned match is the full filename, not the stdin label' );
+        unlike( $labelled->{stdout}, qr/\A\(standard input\)\n?\z/, 'CR-D1: the stdin label alone is not returned for a real file' );
+    }
+
+    # D3, data commands, HeyDeer shapes: the claim also fires on
+    # free-form data carrying the word help - as a middle word with
+    # data after it (ask please help me, of src help text, of rg
+    # help src), through the middle-help branch, and as the final
+    # word of a multi-word question or search (ask how do I help,
+    # of src help, of rg help), through the trailing-help road.
+    # Same negative shape as the CodeRabbit cells above: the
+    # fallback's sentence and rendered root help stay out of the run.
+    my $ask_words = run_d2( args => [ 'ask', 'please', 'help', 'me' ] );
+    unlike( $ask_words->{stderr}, qr/Unknown action 'please' for d2 command 'ask'/, 'HD-D3: d2 ask please help me is not claimed by the help fallback' );
+    ok( !( $ask_words->{exit} == 1 && $ask_words->{stdout} =~ /^Usage: d2 ask /m ), 'HD-D3: d2 ask please help me does not render the ask root help as a fallback' );
+
+    my $of_words = run_d2( args => [ 'of', 'src', 'help', 'text' ] );
+    unlike( $of_words->{stderr}, qr/Unknown action 'src' for d2 command 'of'/, 'HD-D3: d2 of src help text is not claimed by the help fallback' );
+    ok( !( $of_words->{exit} == 1 && $of_words->{stdout} =~ /^Usage: d2 of /m ), 'HD-D3: d2 of src help text does not render the of root help as a fallback' );
+
+    my $of_rg_words = run_d2( args => [ 'of', 'rg', 'help', 'src' ] );
+    unlike( $of_rg_words->{stderr}, qr/Unknown action 'rg' for d2 command 'of'/, 'HD-D3: d2 of rg help src is not claimed by the help fallback' );
+    ok( !( $of_rg_words->{exit} == 1 && $of_rg_words->{stdout} =~ /^Usage: d2 of /m ), 'HD-D3: d2 of rg help src does not render the of root help as a fallback' );
+
+    my $ask_tail = run_d2( args => [ 'ask', 'how', 'do', 'I', 'help' ] );
+    unlike( $ask_tail->{stderr}, qr/Unknown action 'how' for d2 command 'ask'/, 'HD-D3: d2 ask how do I help is not claimed by the help fallback' );
+    ok( !( $ask_tail->{exit} == 1 && $ask_tail->{stdout} =~ /^Usage: d2 ask /m ), 'HD-D3: d2 ask how do I help does not render the ask root help as a fallback' );
+
+    my $of_tail = run_d2( args => [ 'of', 'src', 'help' ] );
+    unlike( $of_tail->{stderr}, qr/Unknown action 'src' for d2 command 'of'/, 'HD-D3: d2 of src help is not claimed by the help fallback' );
+    ok( !( $of_tail->{exit} == 1 && $of_tail->{stdout} =~ /^Usage: d2 of /m ), 'HD-D3: d2 of src help does not render the of root help as a fallback' );
+
+    my $of_rg_tail = run_d2( args => [ 'of', 'rg', 'help' ] );
+    unlike( $of_rg_tail->{stderr}, qr/Unknown action 'rg' for d2 command 'of'/, 'HD-D3: d2 of rg help is not claimed by the help fallback' );
+    ok( !( $of_rg_tail->{exit} == 1 && $of_rg_tail->{stdout} =~ /^Usage: d2 of /m ), 'HD-D3: d2 of rg help does not render the of root help as a fallback' );
 }
 
 __END__
