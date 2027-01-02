@@ -1972,49 +1972,59 @@ SKIP: {
     _write_raw( File::Spec->catfile( $hk, 'loop.json' ),
         { pid => $loop_stranger, status => 'running', name => 'housekeeper' } );
     my $port = _free_port();
+    # Re-pointed (Nora, 2 Jan 2027, Ryan's adjudication on
+    # issue 733): the four cells on this serve staged the
+    # December/617 clean-and-spawn road - the serve replacing
+    # both planted records and standing its own generation.
+    # Michael's 2 Jan 2027 REFUSE-AND-REPORT ruling supersedes
+    # that road for a live foreign holder, and 617 is
+    # externally closed and counted only, with no team seat to
+    # re-pin these cells, so they are re-pointed here by the
+    # 733 pins author: the same staged records (a state-only
+    # tokenless supervisor record and a state-only tokenless
+    # housekeeper loop record, each naming a live stranger, no
+    # pidfiles - the t/1313 L15 and S9/S11 shapes) must now be
+    # REFUSED, in the open: the refusal fires and names the
+    # record it found, nothing is spawned over either record,
+    # both record files stand byte-identical, and both
+    # strangers stand. Never silenced, never skipped away.
+    my $sup_planted  = _slurp617( $m->_collector_supervisor_statefile );
+    my $loop_planted = _slurp617( File::Spec->catfile( $hk, 'loop.json' ) );
     my ( $serve, $served ) = _real_foreground_serve( $h, $port, 'real-records' );
-    my ( $sup, $loop, $loop_name );
-    my $deadline = time() + 60;
+    # Bounded poll for the refusal outcome, never a single
+    # racing probe: the housekeeper start refusal in the
+    # serve's own output is the last start outcome to land.
+    my $seq_start = '';
+    my $deadline  = time() + 60;
     while ( time() < $deadline ) {
-        $sup = eval { $m->_collector_supervisor_state };
-        my $base = File::Spec->catdir( $pp->state_root, 'collectors' );
-        if ( opendir my $dh, $base ) {
-            for my $name ( grep { !/\A\./ } readdir $dh ) {
-                my $state = eval { $rr->loop_state($name) };
-                if ( $name eq 'housekeeper' && $state && $state->{pid} && $state->{pid} != $loop_stranger && kill( 0, $state->{pid} ) ) {
-                    ( $loop, $loop_name ) = ( $state, $name );
-                }
-            }
-            closedir $dh;
-        }
-        last if $sup && $sup->{pid} && $sup->{pid} != $sup_stranger && kill( 0, $sup->{pid} ) && $loop;
+        $seq_start = _slurp617( "$h/out-real-records", "$h/err-real-records" );
+        last if $seq_start =~ /refusing to start collector 'housekeeper': live record pid \Q$loop_stranger\E /;
         sleep 0.25;
     }
-    ok( $served && $sup && $sup->{pid} && kill( 0, $sup->{pid} ) && $loop,
-        '617 real: a real serve over planted legacy stands its OWN live supervisor and housekeeper loop, never the strangers' )
-      or diag "supervisor=" . ( $sup ? $sup->{pid} // 'none' : 'none' )
-      . " loop=" . ( $loop_name // 'none' );
-    my %sup_token = $sup && $sup->{pid}
-      ? $m->_record_identity_fields( $sup->{pid}, 'collector-supervisor' ) : ();
-    ok( $sup && _token_generation_same617( $sup, \%sup_token )
-          && ( $sup->{kind} // '' ) eq 'collector-supervisor'
-          && ( $sup->{runtime} // '' ) eq $pp->state_root
-          && ( $sup->{home} // '' ) eq $pp->home,
-        '617 real: the supervisor record a real serve mints is token-exact, kind and own scope' )
-      or diag 'supervisor record: ' . json_encode( $sup || {} );
-    my %loop_token = $loop ? $rr->_loop_identity_fields( $loop->{pid} ) : ();
-    ok( $loop && _token_generation_same617( $loop, \%loop_token )
-          && ( $loop->{kind} // '' ) eq 'collector'
-          && ( $loop->{runtime} // '' ) eq $pp->state_root
-          && ( $loop->{home} // '' ) eq $pp->home,
-        '617 real: the collector loop record a real serve mints is token-exact, kind and own scope' )
-      or diag 'loop record: ' . json_encode( $loop || {} );
-    my $gate_sup = $sup && $sup->{pid}
-      ? _gate617( $m, [ $sup->{pid} ], kind => 'collector-supervisor' ) : {};
-    my $gate_loop = $loop
-      ? _gate617( $m, [ $loop->{pid} ], kind => 'collector' ) : {};
-    ok( $sup && $loop && $gate_sup->{ $sup->{pid} } && $gate_loop->{ $loop->{pid} },
-        '617 real: both real records prove their processes to the own gate' );
+    my $sup_now  = _read617( sub { $m->_collector_supervisor_state } );
+    my $loop_now = _read617( sub { $rr->loop_state('housekeeper') } );
+    ok( $served
+          && ( $sup_now->{pid}  // 0 ) == $sup_stranger
+          && ( $loop_now->{pid} // 0 ) == $loop_stranger
+          && !-e $m->_collector_supervisor_pidfile
+          && !-e File::Spec->catfile( $pp->collectors_root, 'housekeeper.pid' ),
+        '617 real: a real serve over planted legacy refuses both starts and stands neither its own supervisor nor its own housekeeper loop over the strangers' )
+      or diag "supervisor=" . ( $sup_now->{pid} // 'none' )
+      . " loop=" . ( $loop_now->{pid} // 'none' )
+      . " serve output: $seq_start";
+    like( $seq_start,
+        qr/refusing to start collector 'housekeeper': live record pid \Q$loop_stranger\E stands in this collector's record \(pidfile .+, state record .+\) and no proof proves it is this runtime's own loop/,
+        '617 real: the housekeeper start refusal names the planted record, its seat and the failed proof (733 refuse-and-report)' )
+      or diag "serve output: $seq_start";
+    like( $seq_start,
+        qr/To clear it, stop pid \Q$loop_stranger\E and remove the record files/,
+        '617 real: the housekeeper start refusal names the remedy tied to the planted record' )
+      or diag "serve output: $seq_start";
+    ok( $seq_start =~ /tokenless legacy unproven collector-supervisor record naming pid \Q$sup_stranger\E is left standing, never signalled and never adopted/
+          && _slurp617( $m->_collector_supervisor_statefile ) eq $sup_planted
+          && _slurp617( File::Spec->catfile( $hk, 'loop.json' ) ) eq $loop_planted,
+        '617 real: the supervisor start is refused over the planted state-only legacy - named unproven and left standing in the serve output, and both planted records stand byte-identical, nothing spawned over either' )
+      or diag "serve output: $seq_start";
     my ( $exited, $stop_out ) = _real_d2_stop($h);
     ok( $exited && _listener_gone_within($port), '617 real: that serve stops and is gone' );
     my $seq = _slurp617( "$h/out-real-records", "$h/err-real-records" ) . $stop_out;
