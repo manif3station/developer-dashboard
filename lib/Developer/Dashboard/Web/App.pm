@@ -5940,7 +5940,7 @@ my @EDITOR_SECTION_ORDER = qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1);
 # The centre placeholder text for a missing addable section, in
 # the mock's words (issue 350).
 my %EDITOR_ADDABLE_PROSE = (
-    HEAD  => 'Add a HEAD block here for the browser title and meta information. Most pages can leave it empty.',
+    HEAD  => 'Add a HEAD block here for meta information and search settings. Most pages can leave it empty.',
     HTML  => 'Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page.',
     CODE1 => 'Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained under How Tab works.',
 );
@@ -6336,7 +6336,7 @@ sub _editor_guide_html {
     my $alert = '';
     if ( ( $states->{HEAD} || 'missing' ) eq 'missing' ) {
         $alert =
-            '<p class="editor-guide-alert"><strong>HEAD is easy to miss.</strong> The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list.</p>';
+            '<p class="editor-guide-alert"><strong>HEAD is easy to miss.</strong> The Tab key never creates a HEAD block. If your page needs meta tags or search settings, add HEAD from the section list.</p>';
     }
     # Issue 672: saving taught the way saving judges it, never by
     # block presence alone. A skill page is read only; a saved or

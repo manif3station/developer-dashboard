@@ -502,7 +502,7 @@ my %STATE = (
     CODE1 => 'Missing - optional, then CODE2 upward',
 );
 my %PROSE = (
-    HEAD  => 'Add a HEAD block here for the browser title and meta information. Most pages can leave it empty.',
+    HEAD  => 'Add a HEAD block here for meta information and search settings. Most pages can leave it empty.',
     HTML  => 'Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page.',
     CODE1 => 'Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained under How Tab works.',
 );
