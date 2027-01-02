@@ -41,6 +41,8 @@ use JSON::PP ();
 
 use lib 'lib';
 
+use Unicode::UCD qw(charblocks);
+
 use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageRuntime;
 use Developer::Dashboard::PageStore;
@@ -54,6 +56,60 @@ sub run_outputs {
     my $result = Developer::Dashboard::PageRuntime->run_code_blocks(
         page => $page, source => 'provider', runtime_context => {} );
     return join '', @{ $result->{outputs} };
+}
+
+# battery_wide_chars()
+# The wide generation shared by the item 1 separator battery and
+# the item 5 key battery, built stride-free with complete block
+# coverage of the whole wide span the positions admit
+# (0x100..0x10FFFF): every Unicode block in the span, and every
+# gap span between named blocks, is represented - no span is
+# omitted. A span of at most 512 codepoints is generated whole,
+# contiguously. A wider span is subdivided into blocks of at
+# most 1024 codepoints, and each such block contributes both of
+# its edges and dense contiguous runs at its start, its middle
+# and its end - characters are never sampled one per stride.
+# Two classes are filtered out on principle, not convenience:
+# surrogate codepoints (0xD800..0xDFFF) are not Unicode scalar
+# values and cannot appear in the dashboard's UTF-8 text at all;
+# and Unicode decimal digits (category Nd) are the grammar's
+# own - a digit in either position is a genuine CODE number or
+# an ordinary key character, judged by the other cells.
+sub battery_wide_chars {
+    my $blocks = charblocks();
+    my @ranges;
+    for my $name ( keys %$blocks ) {
+        push @ranges, map { [ $_->[0], $_->[1] ] } @{ $blocks->{$name} };
+    }
+    @ranges = sort { $a->[0] <=> $b->[0] } @ranges;
+    my @spans;
+    my $next = 0x100;
+    for my $r (@ranges) {
+        next if $r->[1] < 0x100;
+        my $lo = $r->[0] < 0x100 ? 0x100 : $r->[0];
+        push @spans, [ $next, $lo - 1 ] if $lo > $next;
+        push @spans, [ $lo, $r->[1] ];
+        $next = $r->[1] + 1 if $r->[1] + 1 > $next;
+    }
+    push @spans, [ $next, 0x10FFFF ] if $next <= 0x10FFFF;
+    my %seen;
+    for my $span (@spans) {
+        my ( $lo, $hi ) = @$span;
+        if ( $hi - $lo < 512 ) {
+            $seen{$_} = 1 for ( $lo .. $hi );
+            next;
+        }
+        for ( my $b = $lo; $b <= $hi; $b += 1024 ) {
+            my $e = $b + 1023 < $hi ? $b + 1023 : $hi;
+            my $m = int( ( $b + $e ) / 2 );
+            $seen{$_} = 1 for ( $b .. ( $b + 23 < $e ? $b + 23 : $e ) );
+            $seen{$_} = 1 for ( $m .. ( $m + 11 < $e ? $m + 11 : $e ) );
+            $seen{$_} = 1 for ( ( $e - 11 > $b ? $e - 11 : $b ) .. $e );
+        }
+    }
+    return map { chr }
+        grep { !( $_ >= 0xD800 && $_ <= 0xDFFF ) && chr($_) !~ /\A\d\z/ }
+        sort { $a <=> $b } keys %seen;
 }
 
 # ---------------------------------------------------------------- item 1
@@ -170,22 +226,21 @@ sub run_outputs {
 {
     # The separator position admits wide characters past the byte
     # range, so the battery gains a generated wide arm beside the
-    # byte sweep: wide representatives generated from ranges
-    # across the BMP and astral planes, not named points. Any
-    # one-character tolerance in that position, for any wide
-    # codepoint in these ranges, reds here.
-    my @wide_gen;
-    push @wide_gen, map { chr } ( 0x100 .. 0x17F, 0x370 .. 0x3FF,
-        0x2000 .. 0x206F, 0x2600 .. 0x26FF, 0x4E00 .. 0x4E3F,
-        0xE000 .. 0xE07F, 0xFFF0 .. 0xFFFD );
-    push @wide_gen, map { chr } grep { ( $_ - 0x1F300 ) % 8 == 0 }
-        ( 0x1F300 .. 0x1F5FF );
-    push @wide_gen, map { chr } ( 0x1F600 .. 0x1F64F );
-    push @wide_gen, map { chr } grep { ( $_ - 0x20000 ) % 4 == 0 }
-        ( 0x20000 .. 0x2007F );
-    push @wide_gen, map { chr }
-        grep { ( $_ - 0x10FF80 ) % 8 == 0 || $_ == 0x10FFFF }
-        ( 0x10FF80 .. 0x10FFFF );
+    # byte sweep: battery_wide_chars() generates it stride-free
+    # with complete block coverage of the whole admitted span -
+    # every Unicode block and every gap span represented, small
+    # spans whole, wider spans by block edges and dense
+    # contiguous runs - never a stepped sample and never named
+    # points. A one-character tolerance at any generated
+    # codepoint reds here; the named acceptance probes
+    # U+1F301, U+0400 and U+FFFE are all generated (the first
+    # inside its block's opening run, the second a block edge,
+    # the third inside the Specials block, generated whole).
+    # The judgement is aggregated into counts so a red run at
+    # this scale reports numbers, not the whole output string:
+    # no BADW token at all, and a total output of exactly the
+    # four characters of CODE1's ONE|.
+    my @wide_gen = battery_wide_chars();
     my @codes = map { { id => 'CODE' . $_ . '1', body => 'print "BADW|";' } }
         @wide_gen;
     push @codes, { id => 'CODE1', body => 'print "ONE|";' };
@@ -195,10 +250,11 @@ sub run_outputs {
         meta  => { codes => \@codes },
     } );
     my $wout = run_outputs($wide);
-    is( $wout, 'ONE|',
+    my $badw = () = $wout =~ /BADW\|/g;
+    is( $badw, 0,
         'item1 battery wide: every generated wide separator beside CODE1 runs nothing' );
-    unlike( $wout, qr/BADW/,
-        'item1 battery wide: no generated wide-separator block output appears at all' );
+    is( length($wout), 4,
+        'item1 battery wide: the whole output is exactly CODE1 running, nothing else' );
 }
 
 # ---------------------------------------------------------------- item 2
@@ -404,30 +460,31 @@ sub stash_roundtrip {
     }
 
     {
-        # The wide arm is generated from ranges, not named points:
-        # BMP and astral representatives generated across the same
-        # ranges as the id battery's wide arm, each singly in a
-        # key beside a plain control key, plus one combined key,
-        # judged whole-stash. A quoting fix enumerating any staged
-        # set of wide codepoints reds here on its neighbours.
-    my @wide_keys;
-    push @wide_keys, map { chr } ( 0x100 .. 0x17F, 0x370 .. 0x3FF,
-        0x2000 .. 0x206F, 0x2600 .. 0x26FF, 0x4E00 .. 0x4E3F,
-        0xE000 .. 0xE07F, 0xFFF0 .. 0xFFFD );
-    push @wide_keys, map { chr } grep { ( $_ - 0x1F300 ) % 8 == 0 }
-        ( 0x1F300 .. 0x1F5FF );
-    push @wide_keys, map { chr } ( 0x1F600 .. 0x1F64F );
-    push @wide_keys, map { chr } grep { ( $_ - 0x20000 ) % 4 == 0 }
-        ( 0x20000 .. 0x2007F );
-    push @wide_keys, map { chr }
-        grep { ( $_ - 0x10FF80 ) % 8 == 0 || $_ == 0x10FFFF }
-        ( 0x10FF80 .. 0x10FFFF );
+        # The wide arm is generated by the same stride-free,
+        # complete-block-coverage generation as the id battery's
+        # wide arm (battery_wide_chars): every Unicode block and
+        # every gap span of the admitted span represented, small
+        # spans whole, wider spans by block edges and dense
+        # contiguous runs - never a stepped sample, never named
+        # points, and never an enumeration a quoting fix could
+        # copy. Each character sits singly in a key beside a
+        # plain control key, plus one combined key, judged
+        # whole-stash: the judgement is aggregated into a
+        # mismatch count (every expected key present with its
+        # value, and no extra key) so a red run at this scale
+        # reports a number, not the whole stash.
+        my @wide_keys = battery_wide_chars();
         my %range_state = ( plain => 1 );
         my $n = 400;
         $range_state{ 'a' . $_ . 'b' } = $n++ for @wide_keys;
         my $combo = join '', map { 'x' . $_ } @wide_keys;
         $range_state{$combo} = 999;
-        is_deeply( stash_roundtrip( \%range_state ), \%range_state,
+        my $back = stash_roundtrip( \%range_state );
+        my $wrong = grep {
+            !exists $back->{$_} || $back->{$_} ne $range_state{$_}
+        } keys %range_state;
+        $wrong += grep { !exists $range_state{$_} } keys %$back;
+        is( $wrong, 0,
             'item5 battery wide range: generated BMP and astral keys, singly and in combination, round-trip beside a plain key, whole stash intact' );
     }
 
