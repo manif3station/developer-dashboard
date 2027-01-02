@@ -74,6 +74,18 @@
 # be. Cells 4-5 cover the Perl-level blocks (sleep, and a busy
 # loop in the probes).
 #
+# Reviewer-premise addition (Ruth, 2 Jan 2027, PR 887): a third
+# hostile cell, D1 failstart. The drain registration is made
+# before _eng_go runs, and go()'s own designed failure exit
+# (rc != 0) leaves it behind, so a caller who catches the death
+# and exits normally is held the full 30 seconds by a channel
+# close that can never come - probed at 05f3c51a: the main body
+# completes and exit lands at 30.03 seconds. The cell stages
+# that failure road (the override supplies the code's own
+# failure value; the judged behaviour, a prompt exit, is the
+# product's) and stands red until the fix registers only a
+# routine that actually started.
+#
 # HOW TO USE: prove -Iblib/lib -Iblib/arch t/1307-issue868-runtime-defects.t
 
 use strict;
@@ -141,6 +153,16 @@ elsif ( $shape eq 'plain-nested' ) {
         go { select undef, undef, undef, 2; mark('inner'); };
         mark('outer');
     };
+}
+elsif ( $shape eq 'plain-failstart' ) {
+    # Stage the code's own designed failure road: the engine
+    # reports it could not start a thread (the rc != 0 case
+    # go() dies on). The death is caught, as any caller may
+    # catch it, and the program then exits at once.
+    no warnings 'redefine';
+    local *Developer::Dashboard::GoRoutine::_eng_go = sub { 1 };
+    my $err = do { local $@; eval { go { mark('never') }; 1 } ? '' : $@ };
+    mark( 'death', $err );
 }
 elsif ( $shape eq 'drain-block' ) {
     go { select undef, undef, undef, 40; } { after => 0.05 };
@@ -242,6 +264,16 @@ sub marker {
     is( marker( $r->{dir}, 'inner' ), '1',
         'D1 nested: plain routine started by a plain routine finished before exit' );
     cmp_ok( $r->{elapsed}, '<', 10, 'D1 nested: child exits promptly' );
+}
+
+{
+    my $r = run_child( 'plain-failstart', 40 );
+    ok( $r->{exited} && $r->{status} == 0, 'D1 failstart: child exits clean after a failed start' );
+    like( marker( $r->{dir}, 'death' ) // '', qr/could not start an engine thread/,
+        'D1 failstart: the failed start dies with the designed message' );
+    ok( !defined marker( $r->{dir}, 'never' ), 'D1 failstart: the unstarted routine never ran' );
+    cmp_ok( $r->{elapsed}, '<', 10,
+        'D1 failstart: exit is prompt, not held to the drain deadline by the leaked registration' );
 }
 
 # ------------------------------------------------------------------
@@ -470,5 +502,9 @@ clean-stdout and JSON controls. Of the two hostile-read cells
 added 2 Jan 2027, the sysblock cell stands green at the first
 implemented head 2d357c5c, and the nested cell stands red there
 - the drain does not yet wait for a plain routine started by a
-plain routine - and green only once it does: 47 tests in all,
-all green only once the four fixes land at full strength.
+plain routine - and green once it does, at head 05f3c51a. A
+third hostile cell, D1 failstart, was added on the PR 887
+reviewer premise: a failed engine start leaks its drain
+registration and holds exit to the full deadline, and it
+stands red until the fix registers only a routine that
+actually started: 51 tests in all.
