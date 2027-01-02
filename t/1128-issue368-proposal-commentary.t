@@ -411,13 +411,27 @@ sub _class_membership {
 my $_fold_patterns;
 
 sub _fold_patterns {
-    # The fold pattern for each class target, built
-    # once from the membership: the character form as
-    # a character class, the byte form as the exact
-    # UTF-8 bytes of every member - generated from
-    # the codepoints, so the byte form can carry no
+    # The fold patterns for each class target, built
+    # once from the membership, in two kept-apart
+    # forms (Gitar correction, 2 Jan 2027): the
+    # character form as a character class, for
+    # decoded character text only (the JSON path),
+    # and the byte form as the exact UTF-8 byte
+    # sequence of every member - generated from the
+    # codepoints, so the byte form can carry no
     # wrong-bytes fault of the kind round five
-    # corrected by hand.
+    # corrected by hand - for byte text only (the
+    # MD path). The forms are never combined in one
+    # pattern: applied to byte text, the character
+    # class matches lone UTF-8 continuation bytes -
+    # the members at U+00A0, U+00AD and U+00B4 are
+    # continuation-range bytes - and mangles
+    # unrelated multibyte characters (a Cyrillic
+    # letter, a dagger), leaving stray lead bytes
+    # and spurious separators in the judged text.
+    # The byte form matches whole sequences only:
+    # a member's bytes fold, and every other
+    # character stands untouched.
     return $_fold_patterns if $_fold_patterns;
     my $member = _class_membership();
     my %points;
@@ -430,15 +444,16 @@ sub _fold_patterns {
             my $raw = _entity_bytes($_);
             join '', map { sprintf '\\x%02x', ord } split //, $raw;
         } @sorted;
-        $pattern{$target} = qr/(?:[$chars]|$bytes)/;
+        $pattern{char}{$target} = qr/[$chars]/;
+        $pattern{byte}{$target} = qr/(?:$bytes)/;
     }
     return $_fold_patterns = \%pattern;
 }
 
 sub _normalised {
-    my ($text) = @_;
+    my ( $text, $byte_form ) = @_;
     $text = defined $text ? $text : '';
-    my $pattern = _fold_patterns();
+    my $pattern = _fold_patterns()->{ $byte_form ? 'byte' : 'char' };
     my ( $apos, $dash, $slash, $sep )
         = @{$pattern}{ "'", '-', '/', ' ' };
     $text =~ s/$apos/'/g;
@@ -450,8 +465,8 @@ sub _normalised {
 }
 
 sub _carries_claim {
-    my ($text) = @_;
-    $text = _normalised($text);
+    my ( $text, $byte_form ) = @_;
+    $text = _normalised( $text, $byte_form );
     for my $sentence ( split /(?<=[.!?]) /, $text ) {
         return 1 if $sentence =~ /browser(?:'s)? (?:tab )?title/i;
     }
@@ -792,7 +807,17 @@ HTML5_NAMED_ENTITIES
 sub _md_entities {
     my ($text) = @_;
     my %named = _class_named_entities();
-    $text =~ s/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z][a-zA-Z0-9]*));/
+    # The hex marker takes both cases, as the HTML
+    # tokenizer does (Gitar correction, 2 Jan 2027):
+    # &#X..; resolves in a reader exactly as &#x..;
+    # does, so a claim spelled with the capital
+    # letter resolves here too. The hex digits
+    # already take both cases, the decimal form has
+    # no letter to case, and the named lookup stays
+    # exact-case, as the reference names themselves
+    # are: a reader resolves no other spelling of a
+    # name, so no claim hides behind one.
+    $text =~ s/&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z][a-zA-Z0-9]*));/
         do { my ( $dec, $hex, $name ) = ( $1, $2, $3 );
              my $hit = defined $name ? $named{$name} : undef;
              defined $dec ? _entity_bytes($dec)
@@ -810,7 +835,10 @@ sub _md_carries_claim {
     # sections stay apart, so scattered fragments are
     # never combined into the claim.
     for my $paragraph ( split /\n[ \t]*\n/, $text ) {
-        return 1 if _carries_claim($paragraph);
+        # The MD is judged in its byte form, so the
+        # byte fold patterns judge it (see
+        # _fold_patterns).
+        return 1 if _carries_claim( $paragraph, 1 );
     }
     return 0;
 }
