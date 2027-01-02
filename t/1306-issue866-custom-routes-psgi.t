@@ -33,6 +33,14 @@ use Test::More;
 #      in two layers, and the same runtime target declared in two
 #      layers, are accepted silently; skill paths and single-flat-file
 #      targets die on the same shapes.
+# F1 - Gitar finding 1 on PR 891, under Ryan's ruling: the runtime
+#      duplicate death is scoped to the duplicated path's own
+#      resolution - unaffected roads, built-in and custom alike,
+#      answer while a duplicate stands elsewhere, and the death
+#      fires only for the duplicated path itself. Staged below the
+#      D4 sections, through a full dispatch on two real config
+#      layers; red at the implementation head ea8c678e for exactly
+#      the unaffected-roads cells.
 # D5 - app.psgi builds Web::App without the config service or the
 #      indicator store and Web::Server without paths, workers, SSL or
 #      subject alternative names, on a path registry whose roots are
@@ -336,6 +344,131 @@ EOF
     my $spec2 = $d->resolve_custom_route_path('/other866');
     is( $spec2 && $spec2->{route_id}, 'otherok',
         'guard: the second distinct runtime path still resolves' );
+}
+
+# --------------------------------------------------------------------
+# Finding 1 (Gitar on PR 891; Ryan's ruling): the runtime duplicate
+# death is scoped to the duplicated path's own resolution. A request
+# whose path is not the duplicate must never die for it - resolution
+# proceeds for every unaffected road, built-in and custom alike -
+# and the death fires only when the requested path's own resolution
+# reaches the duplicate. Staged exactly as the Gitar probe staged
+# it: two real config layers (configs + overlay) read through the
+# env, the overlay re-declaring a path the configs layer declares,
+# judged through a full Web::App dispatch. At the implementation
+# head ea8c678e the loader death fires for every road, so the
+# unaffected-roads cells below are red there by design; the
+# duplicated path's own death cells are green there, because that
+# behaviour stands.
+# --------------------------------------------------------------------
+{
+    my $f1cfg = File::Spec->catdir( $base, 'f1-configs' );
+    my $f1ovl = File::Spec->catdir( $base, 'f1-overlay' );
+    make_path( $f1cfg, $f1ovl );
+    write_file( File::Spec->catfile( $f1cfg, 'routes.json' ), <<'EOF' );
+{
+   "/dup866f1"   : "/app/duptargetf1",
+   "/plain866f1" : "/app/welcomef1"
+}
+EOF
+    write_file( File::Spec->catfile( $f1cfg, 'api.json' ),
+        JSON::XS->new->encode( { 'probe-client' => { secret => 'probe-secret', ajax => ['/ajax/status'] } } ) . "\n" );
+    write_file( File::Spec->catfile( $f1cfg, 'config.json' ),
+        JSON::XS->new->encode( { web => { no_editor => 0, no_indicators => 0 } } ) . "\n" );
+    write_file( File::Spec->catfile( $f1ovl, 'routes.json' ), <<'EOF' );
+{
+   "/dup866f1" : "/app/otherdupf1"
+}
+EOF
+
+    local $ENV{DEVELOPER_DASHBOARD_CONFIGS}        = $f1cfg;
+    local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} = $f1ovl;
+
+    my $f1paths = Developer::Dashboard::PathRegistry->new(
+        workspace_roots => [], project_roots => [] );
+    my $f1files = Developer::Dashboard::FileRegistry->new( paths => $f1paths );
+    my $f1config = Developer::Dashboard::Config->new(
+        files => $f1files, paths => $f1paths );
+    my $f1pages = Developer::Dashboard::PageStore->new( paths => $f1paths );
+    my $f1indicators =
+      Developer::Dashboard::IndicatorStore->new( paths => $f1paths );
+    my $f1runtime = Developer::Dashboard::PageRuntime->new(
+        files => $f1files, paths => $f1paths,
+        aliases => $f1config->path_aliases );
+    my $f1auth = Developer::Dashboard::Auth->new(
+        files => $f1files, paths => $f1paths );
+    my $f1actions = Developer::Dashboard::ActionRunner->new(
+        files => $f1files, paths => $f1paths );
+    my $f1resolver = Developer::Dashboard::PageResolver->new(
+        actions => $f1actions, config => $f1config,
+        pages => $f1pages, paths => $f1paths );
+    my $f1prompt = Developer::Dashboard::Prompt->new(
+        paths => $f1paths, indicators => $f1indicators );
+    my $f1sessions =
+      Developer::Dashboard::SessionStore->new( paths => $f1paths );
+    my $f1app = Developer::Dashboard::Web::App->new(
+        actions => $f1actions, auth => $f1auth, config => $f1config,
+        pages => $f1pages, prompt => $f1prompt, resolver => $f1resolver,
+        runtime => $f1runtime, sessions => $f1sessions );
+
+    my $f1_dispatch_get = sub {
+        my ($path) = @_;
+        my $res = eval {
+            $f1app->dispatch_request(
+                path        => $path,
+                method      => 'GET',
+                query       => '',
+                body        => '',
+                headers     => { host => '127.0.0.1' },
+                remote_addr => '127.0.0.1',
+            );
+        };
+        return ( 'DIED', '', $@ ) if $@;
+        return @{ $res || [] };
+    };
+
+    my @f1layers = $f1paths->config_layers;
+    is_deeply( \@f1layers, [ $f1cfg, $f1ovl ],
+        'premise: the app under judgement reads exactly the two staged config layers' );
+    my $f1layer1 = do {
+        open my $fh, '<', File::Spec->catfile( $f1cfg, 'routes.json' )
+          or die "read f1 layer1: $!";
+        local $/;
+        <$fh>;
+    };
+    ok( index( $f1layer1, '/dup866f1' ) >= 0
+          && index( $f1layer1, '/plain866f1' ) >= 0,
+        'premise: the configs layer declares the duplicated path and the unaffected custom path' );
+    my $f1layer2 = do {
+        open my $fh, '<', File::Spec->catfile( $f1ovl, 'routes.json' )
+          or die "read f1 layer2: $!";
+        local $/;
+        <$fh>;
+    };
+    ok( index( $f1layer2, '/dup866f1' ) >= 0,
+        'premise: the overlay layer re-declares the duplicated path, so the duplicate stands' );
+
+    {
+        my ( $code, $type, $err ) = $f1_dispatch_get->('/dup866f1');
+        is( $code, 'DIED',
+            'F1: a request for the duplicated path itself dies - the death fires on its own resolution' );
+        like( $err, qr/duplicate/i,
+            'F1: the duplicated-path death names itself a duplicate' );
+        like( $err, qr{dup866f1},
+            'F1: the duplicated-path death names the duplicated path' );
+    }
+    {
+        my ( $code, $type, $body ) = $f1_dispatch_get->('/system/status');
+        is( $code, 200,
+            'F1: a built-in road unaffected by the duplicate answers while the duplicate stands' );
+    }
+    {
+        my ( $code, $type, $body ) = $f1_dispatch_get->('/plain866f1');
+        is( $code, 200,
+            'F1: a different custom road unaffected by the duplicate answers while the duplicate stands' );
+        like( $body, qr/welcomef1/,
+            'F1: the unaffected custom road serves its declared custom target' );
+    }
 }
 
 # --------------------------------------------------------------------
