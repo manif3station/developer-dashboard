@@ -802,6 +802,7 @@ sub _realtime_roundtrip {
     my ( $head, $rest ) = split /\r\n\r\n/, $raw, 2;
     my ($status_line) = split /\r\n/, ( $head // '' );
     my $result = { handshake => $status_line // '', delta => 0 };
+    close $sock;
     return $result if ( $result->{handshake} ) !~ /^HTTP\/1\.1 101\b/;
 
     my $send_text = sub {
