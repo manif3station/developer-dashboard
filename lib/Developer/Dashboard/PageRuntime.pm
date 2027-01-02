@@ -360,7 +360,11 @@ sub _tt_directive_segments {
         my $begin = $-[0];
         push @segments, [ 'text', substr( $template, $pos, $begin - $pos ) ]
           if $begin > $pos;
-        my ($word) = $inner =~ /\A\s*([A-Za-z]+)/;
+        # The directive word is the whole first token
+        # (HeyDeer round 2): a variable that merely shares
+        # a directive prefix, perl_version beside PERL, is
+        # not the directive.
+        my ($word) = $inner =~ /\A\s*([A-Za-z_][A-Za-z0-9_]*)/;
         push @segments, [ 'dir', $whole, uc( $word || '' ), $inner ];
         $pos = $begin + length($whole);
     }
@@ -404,7 +408,7 @@ sub _strip_perl_blocks_no_eval {
     return $template if !defined $template;
 
     my %block_openers = map { $_ => 1 }
-      qw(IF UNLESS FOREACH WHILE BLOCK FILTER WRAPPER MACRO SWITCH);
+      qw(IF UNLESS FOREACH FOR WHILE BLOCK FILTER WRAPPER MACRO SWITCH TRY);
     my @pair  = ( '[%', '%]' );
     my @stack;
     my $out  = '';

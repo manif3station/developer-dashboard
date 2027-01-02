@@ -1819,6 +1819,26 @@ target for every routine.
   my $written = $store->sync_collectors($jobs);
   my $result  = $store->sync_collectors( $jobs, return_indicators => 1 );
 
+=head2 collector_indicator_name
+
+Takes one collector job hash and returns the indicator record name that
+job's writes and reads land on: the one identity resolution every
+collector path shares. A configured indicator name is the identity where
+one is configured - the split record and the configured heal stand on
+it - and the job's own name is the identity where none is. A configured
+name of C<0> is unusable, because the directory layer reads it as a
+missing name, and falls back to the job name like an absent
+configuration. Where the configured name already names an unmanaged
+record, one the collector machinery never wrote, the resolution falls
+back to the job name as well: a staged name on another record never
+redirects the write onto it. A job that is not a hash, or has no usable
+name, returns undef. The resolution is state-dependent, so a collector
+run resolves it once and reuses the result at every write; the
+candidate construction accepts that resolved name as its
+C<indicator_name> option.
+
+  my $name = $store->collector_indicator_name($job);
+
 =head2 collector_indicator_candidate
 
 Takes one collector job hash and optional named options, and returns the
