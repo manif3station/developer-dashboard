@@ -40,7 +40,10 @@
 # product uses (the t/82 pattern). The TTY cells drive util-linux
 # script(1) as a staged pty dialogue: input is only sent after the
 # prompt has been seen, so a canary standing in the session output
-# can only have got there by being echoed.
+# can only have got there by being echoed. The I4-I6 cells also read
+# back the pty's own stty -a report from inside the same session
+# after d2 exits, which is where echo restoration (ruling point 3,
+# every exit path including interrupt) is judged.
 
 use strict;
 use warnings;
@@ -511,6 +514,24 @@ subtest 'E10 an extra argument beside --password-stdin is refused' => sub {
     ok( !-e user_file( $home, 'extraflag' ), 'no user file was created' );
 };
 
+subtest 'E11 a doubled terminator is refused (exactly one is stripped)' => sub {
+    my ( $home, $cap, $env ) = new_home();
+    my $r = run_d2(
+        home  => $home,
+        args  => [ 'auth', 'add-user', 'dblf', '--password-stdin' ],
+        stdin => "canary-673-Dbl-16\n\n",
+    );
+    isnt( $r->{exit}, 0, 'a doubled LF terminator exits non-zero' );
+    ok( !-e user_file( $home, 'dblf' ), 'no user file for a doubled LF' );
+    my $r2 = run_d2(
+        home  => $home,
+        args  => [ 'auth', 'add-user', 'dbcrlf', '--password-stdin' ],
+        stdin => "canary-673-DbCRLF-9\r\n\r\n",
+    );
+    isnt( $r2->{exit}, 0, 'a doubled CRLF terminator exits non-zero' );
+    ok( !-e user_file( $home, 'dbcrlf' ), 'no user file for a doubled CRLF' );
+};
+
 # -------------------------------------------------------------------
 # F. No flag and no TTY: loud refusal, never a hang.
 # -------------------------------------------------------------------
@@ -595,6 +616,18 @@ subtest 'H help and documentation carry no argv password form' => sub {
         unlike( $text, qr/auth add-user <username> <password>/,
             "$rel no longer documents the argv password form" );
     }
+    my $ps1_rel = 'integration/windows/run-strawberry-smoke.ps1';
+    my $ps1 = slurp_raw( File::Spec->catfile( $repo, split( m{/}, $ps1_rel ) ) );
+    ok( defined $ps1, "premise: $ps1_rel is readable" );
+    my @adduser_lines = grep { /add-user/ } split( /\n/, $ps1 // '' );
+    ok( scalar @adduser_lines >= 1,
+        'premise: the Windows smoke script really carries an add-user invocation to judge' );
+    for my $line (@adduser_lines) {
+        like( $line, qr/--password-stdin/,
+            'the Windows smoke add-user line uses --password-stdin, not an argv password' );
+        unlike( $line, qr/smoke-pass-123/,
+            'the Windows smoke add-user line carries no password in its logged label or its command' );
+    }
     my ( $home, $cap, $env ) = new_home();
     my $r = run_d2( home => $home, args => [ 'help', 'auth', 'add-user' ] );
     like( $r->{stdout} . $r->{stderr}, qr/--password-stdin/,
@@ -625,10 +658,13 @@ if ( $script_bin && $^O ne 'MSWin32' ) {
 # run_tty_dialogue(%args) - drive d2 under script(1). Each step waits
 # until $step->{wait_for} has appeared in the session output, then
 # sends $step->{send}. With close_after_prompt, the input is closed
-# as soon as the first prompt appears (the EOF cell).
+# as soon as the first prompt appears (the EOF cell). A caller may
+# pass command_line to run a wrapped command in the pty instead of
+# the bare d2 invocation (the echo cells do, see below).
 sub run_tty_dialogue {
     my (%args) = @_;
-    my $cmdline = join ' ', map { "'$_'" } ( $perl, "-I$lib", $d2, @{ $args{args} } );
+    my $cmdline = $args{command_line}
+      // join ' ', map { "'$_'" } ( $perl, "-I$lib", $d2, @{ $args{args} } );
     my ( $in, $out, $err );
     $err = gensym;
     my $pid;
@@ -693,8 +729,37 @@ sub run_tty_dialogue {
     };
 }
 
+# run_tty_echo_dialogue(%args) - like run_tty_dialogue, but d2 runs
+# inside a shell wrapper in the same pty session: the wrapper traps
+# INT (so an interrupt that kills d2 does not take the wrapper down
+# with it; the trap is reset in the child, so d2 still sees the
+# signal with its own disposition), and when d2 exits it writes
+# d2's exit code and the pty's own stty -a report to a capture file
+# in the scratch HOME. stty reads the terminal settings from its
+# stdin, which is still that pty, so the capture reads back the
+# echo state the dialogue left behind in the very terminal the
+# user typed into - the only place echo restoration can be judged.
+# Returns run_tty_dialogue's result plus d2_exit (d2's own exit
+# code from the capture, not the wrapper's) and echo_on (1, 0, or
+# undef when the capture holds no readable stty report).
+sub run_tty_echo_dialogue {
+    my (%args) = @_;
+    my $echo_file = File::Spec->catfile( $args{home}, 'echo-state-673.txt' );
+    my $d2cmd = join ' ', map { "'$_'" } ( $perl, "-I$lib", $d2, @{ $args{args} } );
+    my $wrapper = "trap ':' INT; $d2cmd; rc=\$?; { echo \"d2exit=\$rc\"; stty -a; } > '$echo_file' 2>&1";
+    my $r = run_tty_dialogue( %args, command_line => $wrapper );
+    my $capture = slurp_raw($echo_file);
+    my ( $d2_exit, $echo_on );
+    if ( defined $capture && $capture =~ /^d2exit=(\d+)$/m ) {
+        $d2_exit = $1 + 0;
+        if    ( $capture =~ /(?:^|[\s;])-echo(?:[\s;]|$)/ ) { $echo_on = 0; }
+        elsif ( $capture =~ /(?:^|[\s;])echo(?:[\s;]|$)/ )  { $echo_on = 1; }
+    }
+    return { %$r, d2_exit => $d2_exit, echo_on => $echo_on };
+}
+
 SKIP: {
-    skip 'no working util-linux script(1) pty staging on this seat - TTY cells named, not judged, and this skip is not a pass', 3
+    skip 'no working util-linux script(1) pty staging on this seat - TTY cells named, not judged, and this skip is not a pass', 6
       if !$pty_ok;
 
     subtest 'I1 TTY prompt with confirmation creates the user, no echo' => sub {
@@ -754,6 +819,77 @@ SKIP: {
         is( $r->{timed_out}, 0, 'EOF at the prompt does not hang' );
         isnt( $r->{exit}, 0, 'EOF at the prompt exits non-zero' );
         ok( !-e user_file( $home, 'ttythree' ), 'no user file was created' );
+    };
+
+    subtest 'I4 TTY success restores terminal echo afterwards' => sub {
+        my ( $home, $cap, $env ) = new_home();
+        my $canary = 'tty-pass-673-I4echo';
+        my $r = run_tty_echo_dialogue(
+            home => $home,
+            args => [ 'auth', 'add-user', 'ttyfour' ],
+            steps => [
+                { wait_for => qr/password\s*:/i, send => "$canary\n" },
+                { wait_for => qr/password\s*:/i, send => "$canary\n" },
+            ],
+            close_when_idle => 1,
+        );
+        is( $r->{steps_left}, 0,
+            'premise: both prompt steps were consumed by real prompts (without a prompt this cell judges nothing)' );
+        ok( defined $r->{d2_exit} && defined $r->{echo_on},
+            'premise: the wrapper read back the exit code and the pty echo state in the same session' );
+        is( $r->{timed_out}, 0, 'the success dialogue does not hang' );
+        is( $r->{d2_exit}, 0, 'TTY add-user exits 0' );
+        ok( -f user_file( $home, 'ttyfour' ), 'the user was created' );
+        ok( verify_ok( $home, 'ttyfour', $canary ),
+            'the prompted password verifies' );
+        unlike( $r->{output}, qr/\Q$canary\E/,
+            'the typed password is never echoed to the terminal' );
+        is( $r->{echo_on}, 1,
+            'echo is back on in the pty after the success dialogue (ruling point 3: restored on every exit path)' );
+    };
+
+    subtest 'I5 TTY mismatch restores terminal echo afterwards' => sub {
+        my ( $home, $cap, $env ) = new_home();
+        my $r = run_tty_echo_dialogue(
+            home => $home,
+            args => [ 'auth', 'add-user', 'ttyfive' ],
+            steps => [
+                { wait_for => qr/password\s*:/i, send => "tty-pass-673-I5one\n" },
+                { wait_for => qr/password\s*:/i, send => "tty-pass-673-I5two\n" },
+            ],
+            close_when_idle => 1,
+        );
+        is( $r->{steps_left}, 0,
+            'premise: both prompt steps were consumed by real prompts (without a prompt this cell judges nothing)' );
+        ok( defined $r->{d2_exit} && defined $r->{echo_on},
+            'premise: the wrapper read back the exit code and the pty echo state in the same session' );
+        is( $r->{timed_out}, 0, 'the mismatch dialogue does not hang' );
+        ok( defined $r->{d2_exit} && $r->{d2_exit} != 0,
+            'a mismatched confirmation exits non-zero' );
+        ok( !-e user_file( $home, 'ttyfive' ), 'no user file was created' );
+        is( $r->{echo_on}, 1,
+            'echo is back on in the pty after the mismatch dialogue (ruling point 3: restored on every exit path)' );
+    };
+
+    subtest 'I6 SIGINT at the prompt restores terminal echo' => sub {
+        my ( $home, $cap, $env ) = new_home();
+        my $r = run_tty_echo_dialogue(
+            home => $home,
+            args => [ 'auth', 'add-user', 'ttysix' ],
+            steps => [
+                { wait_for => qr/password\s*:/i, send => "\x03" },
+            ],
+        );
+        is( $r->{steps_left}, 0,
+            'premise: the prompt step was consumed by a real prompt (without a prompt this cell judges nothing)' );
+        ok( defined $r->{d2_exit} && defined $r->{echo_on},
+            'premise: the wrapper read back the exit code and the pty echo state in the same session' );
+        is( $r->{timed_out}, 0, 'the interrupt dialogue does not hang' );
+        ok( defined $r->{d2_exit} && $r->{d2_exit} != 0,
+            'an interrupted add-user exits non-zero' );
+        ok( !-e user_file( $home, 'ttysix' ), 'no user file was created' );
+        is( $r->{echo_on}, 1,
+            'echo is back on in the pty after SIGINT at the prompt (ruling point 3: restored on every exit path, interrupt included)' );
     };
 }
 
