@@ -1,0 +1,393 @@
+#!/usr/bin/env perl
+
+use strict;
+use warnings;
+
+use Cwd qw(abs_path);
+use Encode qw(decode);
+use File::Path qw(make_path);
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use JSON::XS qw(decode_json);
+use Test::More;
+
+use lib "$Bin/../lib";
+
+# Issue 867 pins: five CLI defect families mapped against master in
+# 867-map.md and ruled on by Ryan, 2 Jan 2027. D1 grep stdin, D2 unknown
+# options on the lifecycle roads and version, D3 help fallback, D4 directory
+# runner executing once, D5 doctor process exit following its report.
+# Every run is a real bin/d2 subprocess in a throwaway HOME, following the
+# t/1279 staging shape. Controls stand first in each family: a defect cell
+# only judges once its premise control is green in the same run.
+
+my $repo_root = abs_path( File::Spec->catdir( $Bin, '..' ) );
+my $bin       = File::Spec->catfile( $repo_root, 'bin', 'd2' );
+my $lib       = File::Spec->catdir( $repo_root, 'lib' );
+
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+delete $ENV{DEVELOPER_DASHBOARD_MAIN_GATE};
+delete $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+delete $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
+delete $ENV{RESULT};
+chdir $home or die "Unable to chdir to $home: $!";
+
+plan tests => 55;
+
+# run_d2(%args)
+# Runs bin/d2 once with the given argv and optional stdin text, capturing
+# stdout, stderr and the process exit code separately. Uses IPC::Open3
+# exactly as t/05's interactive runner does: Capture::Tiny's stdin
+# redirection leaves a child that actually reads its stdin (the grep
+# road) blocked, which the 867 pin run proved on this seat.
+# Input: args array reference, optional stdin string, optional home override.
+# Output: hash reference with stdout, stderr and exit (exit code, not raw $?).
+sub run_d2 {
+    my (%args) = @_;
+    my $input = defined $args{stdin} ? $args{stdin} : '';
+    require IPC::Open3;
+    require Symbol;
+    my $stderr_fh = Symbol::gensym();
+    my ( $stdout, $stderr, $status );
+    {
+        local $ENV{HOME} = $args{home} if defined $args{home};
+        my $pid = IPC::Open3::open3( my $child_stdin, my $child_stdout, $stderr_fh,
+            $^X, '-I', $lib, $bin, @{ $args{args} } );
+        print {$child_stdin} $input;
+        close $child_stdin;
+        $stdout = do { local $/; <$child_stdout> };
+        $stderr = do { local $/; <$stderr_fh> };
+        waitpid( $pid, 0 );
+        $status = $?;
+    }
+    return {
+        stdout => decode( 'UTF-8', $stdout // '' ),
+        stderr => decode( 'UTF-8', $stderr // '' ),
+        exit   => $status >> 8,
+    };
+}
+
+# write_file($path, $body, $mode)
+# Writes one fixture file, making parent directories, with an optional mode.
+# Input: absolute path, body text, optional octal mode.
+# Output: the path written.
+sub write_file {
+    my ( $path, $body, $mode ) = @_;
+    my ( undef, $directory ) = File::Spec->splitpath($path);
+    make_path($directory) if !-d $directory;
+    open my $fh, '>', $path or die "Unable to write $path: $!";
+    print {$fh} $body or die "Unable to write $path: $!";
+    close $fh or die "Unable to close $path: $!";
+    chmod $mode, $path or die "Unable to chmod $path: $!" if defined $mode;
+    return $path;
+}
+
+# count_lines($path)
+# Counts lines in a counter fixture, treating a missing file as zero.
+# Input: absolute path. Output: line count.
+sub count_lines {
+    my ($path) = @_;
+    return 0 if !-e $path;
+    open my $fh, '<', $path or die "Unable to read $path: $!";
+    my $count = 0;
+    $count++ while <$fh>;
+    close $fh;
+    return $count;
+}
+
+# count_occurrences($text, $marker)
+# Counts non-overlapping occurrences of a literal marker in captured output.
+# Input: text and marker string. Output: occurrence count.
+sub count_occurrences {
+    my ( $text, $marker ) = @_;
+    my $count = () = $text =~ /\Q$marker\E/g;
+    return $count;
+}
+
+my $fixtures = File::Spec->catdir( $home, 'fixtures867' );
+make_path($fixtures);
+my $hay = write_file(
+    File::Spec->catfile( $fixtures, 'hay.txt' ),
+    "alpha needle one\nbeta line\nneedle two\n",
+);
+my $stdin_text = "alpha needle one\nbeta line\nneedle two\n";
+
+my $editor_log = File::Spec->catfile( $home, 'fake-editor.log' );
+my $fake_editor = write_file(
+    File::Spec->catfile( $home, 'fake-editor-bin', 'fake-editor' ),
+    "#!/bin/sh\nprintf '%s\\n' \"\$*\" > '$editor_log'\n",
+    0755,
+);
+
+# ---------------------------------------------------------------------------
+# D1 - grep over stdin: the parser must identify the stdin-labelled output
+# as stdin and return it, exit 0, in the piped and the dash forms. The file
+# control stands first (premise: the grep road itself works on master).
+# ---------------------------------------------------------------------------
+{
+    my $control = run_d2( args => [ 'of', '--print', 'grep', 'needle', $hay ] );
+    is( $control->{exit}, 0, 'D1 control: of --print grep on a real file exits 0' );
+    is( $control->{stdout}, "$hay\n", 'D1 control: of --print grep prints the matching file' );
+
+    my $piped = run_d2( args => [ 'of', '--print', 'grep', 'needle' ], stdin => $stdin_text );
+    is( $piped->{exit}, 0, 'D1: piped stdin grep exits 0' );
+    like( $piped->{stdout}, qr/standard input|stdin/i, 'D1: piped stdin grep identifies stdin in the returned matches' );
+    unlike( $piped->{stderr}, qr/Unable to identify file in grep output/, 'D1: piped stdin grep does not die in the result parser' );
+
+    my $dash = run_d2( args => [ 'of', '--print', 'grep', 'needle', '-' ], stdin => $stdin_text );
+    is( $dash->{exit}, 0, 'D1: dash-form stdin grep exits 0' );
+    like( $dash->{stdout}, qr/standard input|stdin/i, 'D1: dash-form stdin grep identifies stdin in the returned matches' );
+
+    my $opened;
+    {
+        local $ENV{EDITOR} = $fake_editor;
+        $opened = run_d2( args => [ 'of', 'grep', 'needle' ], stdin => $stdin_text );
+    }
+    is( $opened->{exit}, 0, 'D1: piped stdin grep on the open road exits 0' );
+    my $editor_args = '';
+    if ( -e $editor_log ) {
+        open my $log_fh, '<', $editor_log or die "Unable to read $editor_log: $!";
+        $editor_args = do { local $/; <$log_fh> } // '';
+        close $log_fh;
+    }
+    my @editor_tokens = split /\s+/, $editor_args;
+    ok( ( grep { $_ eq '-' || /standard input|stdin/i } @editor_tokens ),
+        'D1: the open road hands a stdin identifier to the editor' );
+}
+
+# ---------------------------------------------------------------------------
+# D2 - unknown options on the lifecycle roads refuse with usage instead of
+# proceeding: RuntimeControl (stop), the core collector parser (collector
+# stop), and the version form (an option to a command that takes none).
+# Clean controls stand first for each road.
+# ---------------------------------------------------------------------------
+{
+    my $stop_clean = run_d2( args => ['stop'] );
+    is( $stop_clean->{exit}, 0, 'D2 control: d2 stop with no options exits 0' );
+    like( $stop_clean->{stdout}, qr/Component/, 'D2 control: d2 stop prints its status table' );
+
+    my $collector_clean = run_d2( args => [ 'collector', 'stop' ] );
+    is( $collector_clean->{exit}, 0, 'D2 control: d2 collector stop with no options exits 0' );
+
+    my $version_clean = run_d2( args => ['version'] );
+    is( $version_clean->{exit}, 0, 'D2 control: d2 version exits 0' );
+    like( $version_clean->{stdout}, qr/^\d+\.\d+/m, 'D2 control: d2 version prints the version' );
+
+    my $stop_bogus = run_d2( args => [ 'stop', '--bogus867' ] );
+    ok( $stop_bogus->{exit} != 0, 'D2: d2 stop --bogus867 refuses with a non-zero exit' );
+    like( $stop_bogus->{stdout} . $stop_bogus->{stderr}, qr/Usage: d2 stop /, 'D2: d2 stop --bogus867 prints the stop usage' );
+    unlike( $stop_bogus->{stdout}, qr/Component/, 'D2: d2 stop --bogus867 does not proceed to the status table' );
+
+    my $collector_bogus = run_d2( args => [ 'collector', 'stop', '--bogus867' ] );
+    ok( $collector_bogus->{exit} != 0, 'D2: d2 collector stop --bogus867 refuses with a non-zero exit' );
+    like( $collector_bogus->{stdout} . $collector_bogus->{stderr}, qr/Usage: d2 collector stop /, 'D2: d2 collector stop --bogus867 prints the collector stop usage' );
+
+    my $version_bogus = run_d2( args => [ 'version', '--bogus867' ] );
+    ok( $version_bogus->{exit} != 0, 'D2: d2 version --bogus867 refuses with a non-zero exit' );
+    like( $version_bogus->{stdout} . $version_bogus->{stderr}, qr/usage/i, 'D2: d2 version --bogus867 prints usage' );
+    unlike( $version_bogus->{stdout}, qr/^\d+\.\d+\s*$/m, 'D2: d2 version --bogus867 does not print the version as if the option were ignored' );
+}
+
+# ---------------------------------------------------------------------------
+# D3 - the help road falls back instead of dying: an unknown action before
+# or after help prints the command's root help, names the unknown action,
+# and exits 1, matching the top-level road's softened behaviour (control).
+# ---------------------------------------------------------------------------
+{
+    my $files_help = run_d2( args => [ 'files', 'help' ] );
+    is( $files_help->{exit}, 0, 'D3 control: d2 files help exits 0' );
+    like( $files_help->{stdout}, qr/^Usage: d2 files /m, 'D3 control: d2 files help prints the files root help' );
+
+    my $top = run_d2( args => [ 'zzz867', 'help' ] );
+    is( $top->{exit}, 1, 'D3 control: d2 zzz867 help exits 1 on the softened top-level road' );
+    like( $top->{stdout} . $top->{stderr}, qr/zzz867/, 'D3 control: d2 zzz867 help names the unknown command' );
+    like( $top->{stdout}, qr/d2 help \[command/, 'D3 control: d2 zzz867 help prints the general help' );
+
+    my $before = run_d2( args => [ 'files', 'zzz867', 'help' ] );
+    is( $before->{exit}, 1, 'D3: d2 files zzz867 help exits 1 instead of dying' );
+    like( $before->{stdout}, qr/^Usage: d2 files /m, 'D3: d2 files zzz867 help prints the files root help' );
+    like( $before->{stdout} . $before->{stderr}, qr/zzz867/, 'D3: d2 files zzz867 help names the unknown action' );
+
+    my $after = run_d2( args => [ 'files', 'help', 'zzz867' ] );
+    is( $after->{exit}, 1, 'D3: d2 files help zzz867 exits 1 instead of dying' );
+    like( $after->{stdout}, qr/^Usage: d2 files /m, 'D3: d2 files help zzz867 prints the files root help' );
+    like( $after->{stdout} . $after->{stderr}, qr/zzz867/, 'D3: d2 files help zzz867 names the unknown action' );
+
+    my $top_help = run_d2( args => [ 'help', 'zzz867' ] );
+    is( $top_help->{exit}, 1, 'D3: d2 help zzz867 exits 1 instead of dying' );
+    like( $top_help->{stdout}, qr/d2 help \[command/, 'D3: d2 help zzz867 prints the general help' );
+    like( $top_help->{stdout} . $top_help->{stderr}, qr/zzz867/, 'D3: d2 help zzz867 names the unknown command' );
+}
+
+# ---------------------------------------------------------------------------
+# D4 - a directory command's own runner executes once, as the command: the
+# hook chain skips the runner file whatever its name (run.pl and run.sh
+# pinned), the plain run name is the standing control, and a separate hook
+# in the same directory still runs exactly once.
+# ---------------------------------------------------------------------------
+{
+    my $cli_root = File::Spec->catdir( $home, '.developer-dashboard', 'cli' );
+
+    my $pl_counter = File::Spec->catfile( $home, 'd4-pl.count' );
+    write_file(
+        File::Spec->catfile( $cli_root, 'probe867pl', 'run.pl' ),
+        "#!$^X\nuse strict;\nuse warnings;\nopen my \$f, '>>', '$pl_counter' or die;\nprint \$f \"ran\\n\";\nclose \$f;\nprint \"PLMARK867\\n\";\n",
+        0755,
+    );
+    my $pl = run_d2( args => [ 'probe867pl', 'hello' ] );
+    is( $pl->{exit}, 0, 'D4: the run.pl directory command exits 0' );
+    is( count_lines($pl_counter), 1, 'D4: run.pl executes exactly once' );
+    is( count_occurrences( $pl->{stdout}, 'PLMARK867' ), 1, 'D4: run.pl output prints exactly once' );
+
+    my $sh_counter = File::Spec->catfile( $home, 'd4-sh.count' );
+    write_file(
+        File::Spec->catfile( $cli_root, 'probe867sh', 'run.sh' ),
+        "#!/bin/sh\necho ran >> '$sh_counter'\necho SHMARK867\n",
+        0755,
+    );
+    my $sh = run_d2( args => [ 'probe867sh', 'hello' ] );
+    is( count_lines($sh_counter), 1, 'D4: run.sh executes exactly once' );
+    is( count_occurrences( $sh->{stdout}, 'SHMARK867' ), 1, 'D4: run.sh output prints exactly once' );
+
+    my $run_counter = File::Spec->catfile( $home, 'd4-run.count' );
+    write_file(
+        File::Spec->catfile( $cli_root, 'probe867run', 'run' ),
+        "#!$^X\nuse strict;\nuse warnings;\nopen my \$f, '>>', '$run_counter' or die;\nprint \$f \"ran\\n\";\nclose \$f;\nprint \"RUNMARK867\\n\";\n",
+        0755,
+    );
+    my $run = run_d2( args => [ 'probe867run', 'hello' ] );
+    is( count_lines($run_counter), 1, 'D4 control: the runner named run executes exactly once' );
+
+    my $hook_runner_counter = File::Spec->catfile( $home, 'd4-hookrun.count' );
+    my $hook_counter        = File::Spec->catfile( $home, 'd4-hook.count' );
+    write_file(
+        File::Spec->catfile( $cli_root, 'probe867hook', 'run.pl' ),
+        "#!$^X\nuse strict;\nuse warnings;\nopen my \$f, '>>', '$hook_runner_counter' or die;\nprint \$f \"ran\\n\";\nclose \$f;\nprint \"HKMARK867\\n\";\n",
+        0755,
+    );
+    write_file(
+        File::Spec->catfile( $cli_root, 'probe867hook', 'zz-hook.pl' ),
+        "#!$^X\nuse strict;\nuse warnings;\nopen my \$f, '>>', '$hook_counter' or die;\nprint \$f \"ran\\n\";\nclose \$f;\nprint \"ZZMARK867\\n\";\n",
+        0755,
+    );
+    my $hooked = run_d2( args => [ 'probe867hook', 'hello' ] );
+    is( $hooked->{exit}, 0, 'D4: the directory command with a separate hook exits 0' );
+    is( count_lines($hook_counter), 1, 'D4: a separate hook in the command directory still runs exactly once' );
+    is( count_lines($hook_runner_counter), 1, 'D4: run.pl beside a separate hook executes exactly once, as the command' );
+}
+
+# ---------------------------------------------------------------------------
+# D5 residual - the doctor branch's process exit follows its report:
+# non-zero when the report's ok is 0, zero when ok is 1. The report content
+# itself is pinned by t/07 and t/78 and is used here only as the premise
+# each exit cell judges against. A fresh home reports ok 0 (helpers
+# unstaged); after a --fix run the same home reports ok 1.
+# ---------------------------------------------------------------------------
+{
+    my $home2 = tempdir( CLEANUP => 1 );
+    chdir $home2 or die "Unable to chdir to $home2: $!";
+
+    my $fresh = run_d2( home => $home2, args => ['doctor'] );
+    my $fresh_report = eval { decode_json( $fresh->{stdout} ) };
+    ok( $fresh_report && defined $fresh_report->{ok}, 'D5 premise: the fresh-home doctor run prints a JSON report with an ok flag' );
+    is( $fresh_report ? $fresh_report->{ok} : undef, 0, 'D5 premise: the fresh-home doctor report is ok 0 while helpers are unstaged' );
+    ok( $fresh->{exit} != 0, 'D5: the doctor process exit is non-zero when the report is ok 0' );
+
+    my $fix = run_d2( home => $home2, args => [ 'doctor', '--fix' ] );
+    my $fix_report = eval { decode_json( $fix->{stdout} ) };
+    is( $fix_report ? $fix_report->{ok} : undef, 0, 'D5 premise: the --fix run still reports the ok 0 findings it repaired' );
+    ok( $fix->{exit} != 0, 'D5: the --fix doctor process exit is non-zero when its report is ok 0' );
+
+    my $clean = run_d2( home => $home2, args => ['doctor'] );
+    my $clean_report = eval { decode_json( $clean->{stdout} ) };
+    is( $clean_report ? $clean_report->{ok} : undef, 1, 'D5 premise: after the --fix run the doctor report is ok 1' );
+    is( $clean->{exit}, 0, 'D5: the doctor process exit is zero when the report is ok 1' );
+
+    my $hook_root = File::Spec->catdir( $home2, '.developer-dashboard', 'cli', 'doctor.d' );
+    make_path($hook_root);
+    chmod 0700, $hook_root;
+    write_file(
+        File::Spec->catfile( $hook_root, '00-fail867.pl' ),
+        "#!$^X\nuse strict;\nuse warnings;\nexit 3;\n",
+        0700,
+    );
+    my $hooked = run_d2( home => $home2, args => ['doctor'] );
+    my $hooked_report = eval { decode_json( $hooked->{stdout} ) };
+    ok( $hooked_report && ( $hooked_report->{hook_failures} || 0 ) >= 1, 'D5 premise: the failing doctor hook is counted in the report hook_failures' );
+    is( $hooked_report ? $hooked_report->{ok} : undef, 0, 'D5 premise: the failing doctor hook makes the report ok 0' );
+    ok( $hooked->{exit} != 0, 'D5: the doctor process exit is non-zero when a hook failure makes the report ok 0' );
+
+    chdir $home or die "Unable to chdir back to $home: $!";
+}
+
+__END__
+
+=head1 NAME
+
+t/1318-issue867-cli-defects.t - Issue 867 CLI defect pins: grep stdin, strict lifecycle options, help fallback, directory runner once, doctor exit
+
+=head1 PURPOSE
+
+This test pins the five CLI defect families of Issue 867 as ruled by Ryan
+on 2 Jan 2027, each judged by behaviour at the real bin/d2 boundary in a
+throwaway HOME. D1: grep output labelled as standard input is identified
+as stdin and returned with exit 0, in the piped and dash forms, file
+controls unchanged. D2: an unrecognised option on the lifecycle roads
+(RuntimeControl stop, the core collector parser) refuses with usage
+instead of proceeding, and an option handed to version, which takes none,
+is not silently ignored. D3: an unknown action before or after help
+prints the command's root help, names the unknown action and exits 1,
+matching the top-level road. D4: a directory command's own runner
+executes once, as the command, whatever its name. D5 residual: the
+doctor process exit follows its report, non-zero when ok is 0.
+
+=head1 WHY IT EXISTS
+
+Each family was proven standing on master ddab0eaee by the 867
+investigation (867-map.md): grep died in its result parser on stdin
+output, unknown lifecycle options warned and proceeded with exit 0, help
+after a bad positional died at exit 255, a run.pl directory runner
+executed twice (once as a hook, once as the command), and the doctor
+process exited 0 even when its own report said ok 0. Without pins, a fix
+for any of these could regress silently, and a partial fix could leave
+the warned-and-proceeded or died roads standing behind a green suite.
+
+=head1 WHEN TO USE
+
+Run this test when changing the open-file grep adapter, lifecycle or
+collector option parsing, the version command's argument handling, the
+help request road, the bin/d2 hook chain or directory runner resolution,
+or the doctor branch's exit handling.
+
+=head1 HOW TO USE
+
+Run C<prove -Ilib t/1318-issue867-cli-defects.t> from the repository
+root. The test builds no state outside its throwaway HOMEs: directory
+commands, hooks, a fake editor and doctor fixtures are all staged under
+File::Temp directories and removed on cleanup. On master ddab0eaee the
+designed shape is 29 red cells (the defect cells) against 26 green
+controls and premises; after the ruled fixes every cell is green.
+
+=head1 WHAT USES IT
+
+The Perl test harness uses this test as the Issue 867 regression check.
+It drives bin/d2 as a subprocess with IPC::Open3, staging fixtures
+through Developer::Dashboard::PathRegistry's home-based roots
+(C<~/.developer-dashboard/cli>) exactly as a user's own commands and
+hooks are staged.
+
+=head1 EXAMPLES
+
+The piped form C<printf 'needle\n' | d2 of --print grep needle> must
+return the stdin match with exit 0 instead of dying with "Unable to
+identify file in grep output". C<d2 stop --bogus867> must refuse with
+the stop usage and no status table. C<d2 files zzz867 help> must print
+the files root help, name zzz867 and exit 1. A directory command whose
+runner is run.pl must append exactly one line to its counter per
+invocation. A doctor run whose JSON report carries ok 0 must exit
+non-zero, and the same home after C<d2 doctor --fix> must report ok 1
+and exit 0.
+
+=cut
