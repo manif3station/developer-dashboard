@@ -162,6 +162,8 @@ sub new {
 
 # prepare_page(%args)
 # Executes older CODE blocks, then applies Template Toolkit rendering.
+# A true skip_code_blocks input renders without executing any CODE,
+# for safe-method answers such as HEAD.
 # Input: page document, source kind, and runtime context hash.
 # Output: updated page document object.
 sub prepare_page {
@@ -185,11 +187,16 @@ sub prepare_page {
         $runtime_context = { %{$runtime_context}, params => \%params };
     }
 
-    my $runtime = $self->run_code_blocks(
+    # Issue 863: a safe-method render (a HEAD on a saved page)
+    # prepares the page with no CODE executed at all: no
+    # outputs, no errors, and no side effect from any block.
+    my $runtime = $args{skip_code_blocks}
+      ? { outputs => [], errors => [] }
+      : $self->run_code_blocks(
         page            => $page,
         source          => $source,
         runtime_context => $runtime_context,
-    );
+      );
 
     $page->{meta}{runtime_outputs} = $runtime->{outputs};
     $page->{meta}{runtime_errors}  = $runtime->{errors};

@@ -1578,6 +1578,21 @@ sub logout_response {
     # login_response() already compensates for with this exact guard.
     my $csrf_response = $self->_csrf_rejection_response(%args);
     return $csrf_response if $csrf_response;
+    # Issue 863: HEAD is a safe method, so a HEAD /logout must
+    # never end a session. It is answered with the redirect the
+    # GET road gives, but the presented session stands and no
+    # cookie is expired: the deletion and the expired cookie
+    # below belong to the state-changing road alone. The guard
+    # stands here, in the one method both seats call, so the
+    # backend and the served Dancer route answer alike.
+    if ( uc( $args{method} || 'GET' ) eq 'HEAD' ) {
+        return [
+            302,
+            'text/plain; charset=utf-8',
+            "Redirecting\n",
+            { 'Location' => $self->_post_logout_location(%args) },
+        ];
+    }
     my $headers = $args{headers} || {};
     # Issue 573: logout ends the presented session only. The account is
     # kept, the user's other sessions stand until expiry or revoke, and no
@@ -2221,6 +2236,7 @@ sub legacy_app_response {
     my ( $params, $body_params ) = $self->_request_params(%args);
     return $self->_legacy_app_response(
         id           => $args{id},
+        method       => uc( $args{method} || 'GET' ),
         query_params => $params,
         body_params  => $body_params,
         raw_query    => $args{query},
@@ -2302,6 +2318,17 @@ sub transient_action_response {
 
     my $token = exists $params->{token} ? $params->{token} : ( $body_params->{token} // '' );
     return _transient_url_forbidden_response() if $token ne '' && !_transient_url_tokens_allowed();
+    # Issue 863: an empty or absent token names no transient
+    # page at all. Loading it died inside PageDocument on an
+    # empty instruction and surfaced as a 500; the road refuses
+    # in words instead, a clean 400 beside the standing
+    # transient answers, before any page is loaded.
+    return [
+        400,
+        'text/plain; charset=utf-8',
+        "Missing action token: POST /action needs a token naming the transient page.\n",
+      ]
+      if $token eq '';
     my $id   = exists $params->{id} ? $params->{id} : ( $body_params->{id} // '' );
     my $page = $self->{pages}->load_transient_page($token);
     $page = $self->_page_with_runtime_state(
@@ -6153,7 +6180,7 @@ sub _editor_intro_html {
     else {
         $text =
             '<h1>Editing this page</h1>'
-          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the section list carries the state of every section up to CODE9999, on the page or not.</p>';
+          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the section list carries the state of every section it lists, on the page or not.</p>';
     }
     return '<section class="editor-intro">' . $text . '</section>';
 }
@@ -7292,6 +7319,10 @@ sub _legacy_app_response {
         $parsed = $self->{runtime}->prepare_page(
             page            => $parsed,
             source          => 'saved',
+            # Issue 863: HEAD is a safe method, so a HEAD on a
+            # saved page renders it without executing its CODE;
+            # the side effects belong to the GET road alone.
+            skip_code_blocks => ( ( $args{method} || 'GET' ) eq 'HEAD' ? 1 : 0 ),
             # Issue 657: the request the template state already
             # merged, body over query; prepare_page strips the
             # transient keys, so saved and provider CODE sees
