@@ -123,6 +123,18 @@ use warnings;
 # running verdict itself; F7 W2 judges that other collectors
 # continue in the same supervise round; F8 the seven-section
 # POD stands after __END__ below.
+#
+# Round two (2 Jan 2027, after Iris's delta re-attack, FAULTS 3,
+# all bounded residuals of the corrected families): D1 the
+# remedy verb alternative in _remedy_re no longer takes the bare
+# path-component nouns (loop, state, supervisor) - a verb must
+# govern record, pidfile, state file, or this record's own
+# pidfile name, so an instruction naming a different record no
+# longer greens the remedy element; D2 the state-only supervisor
+# shape is staged through the direct start as its own road
+# (S11); D3 the supervisor mirror of L16 (S12): a proven
+# supervisor holder dead but unreaped is not adopted on the
+# direct-start road.
 
 use File::Path qw(make_path);
 use File::Spec;
@@ -147,8 +159,8 @@ plan skip_all =>
   'issue 733 start roads are staged on Linux /proc in this file; Windows and macOS legs are staged on their own legs per the ticket ruling - a skip is never a pass'
   if $^O ne 'linux';
 
-# 16 loop cells + 10 supervisor cells + 2 watchdog cells = 28.
-plan tests => 28;
+# 16 loop cells + 12 supervisor cells + 2 watchdog cells = 30.
+plan tests => 30;
 
 my $scratch_home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $scratch_home;
@@ -289,10 +301,17 @@ sub _sup_files {
 }
 
 # The remedy element of a ruled refusal: the record file paths
-# themselves, or a clear/remove instruction naming the record.
+# themselves, or a clear/remove instruction naming THIS record.
+# The verb alternative's object is tied to the found record
+# (delta fault D1): record, pidfile, state file, or this record's
+# own pidfile name. The bare path-component nouns (loop, state,
+# supervisor) are not objects - they appear inside any record's
+# own paths, so "remove <another record's loop.json>" greened
+# the remedy element for the wrong record.
 sub _remedy_re {
     my ( $pidfile, $statefile ) = @_;
-    return qr/\Q$pidfile\E|\Q$statefile\E|(?:remove|delete|clear)\b.{0,120}?(?:record|pidfile|state|loop|supervisor)/is;
+    my $pidbase = ( File::Spec->splitpath($pidfile) )[2];
+    return qr/\Q$pidfile\E|\Q$statefile\E|(?:remove|delete|clear)\b.{0,120}?(?:record|pidfile|state\s+file|\Q$pidbase\E)/is;
 }
 
 # The ruled naming (attack fault F1): a refusal names the record
@@ -1108,6 +1127,88 @@ subtest 'S10 supervisor: torn state with a live pidfile holder refuses' => sub {
         state_before  => $state_before,
     );
     _finish_sup_cell( $manager, $ret, $holder );
+    done_testing();
+};
+
+subtest 'S11 supervisor: state-only record naming a live unproven pid refuses through the direct start' => sub {
+    my $name = 'i733.s11';
+    my ( $home, $paths, $files, $store, $runner, $job ) = _fixture($name);
+    my ( $manager, $config ) = _manager_for( $paths, $files, $store, $runner );
+    my ( $suppidfile, $supstate ) = _sup_files($paths);
+    my $holder = _sleeper();
+    _write_file( $supstate,
+        encode_json(
+            {   pid           => $holder,
+                process_name  => 'd2 collector supervisor',
+                status        => 'running',
+                watched_names => [$name],
+            }
+        ) );
+    ok( _alive($holder), 'premise: the state-named holder is live' );
+    ok( !-f $suppidfile, 'premise: no supervisor pidfile stands (state-only record)' );
+    is( $manager->_is_collector_supervisor($holder), 0, 'premise: the holder is not proven a supervisor of this runtime' );
+    my $state_before = _slurp($supstate);
+    my ( $ret, $err, $loud ) =
+      _call_captured( sub { $manager->_start_collector_supervisor } );
+    _judge_refusal(
+        label         => 'S11 (the direct-start road of S9: the state-only shape through _start_collector_supervisor itself, the caller S1 pins for the full-record shape)',
+        ret           => $ret,
+        loud          => $loud,
+        seat_re       => qr/supervisor/i,
+        holder        => $holder,
+        pidfile       => $suppidfile,
+        statefile     => $supstate,
+        pidfile_before => undef,
+        state_before  => $state_before,
+    );
+    my $after_pid = _slurp($suppidfile);
+    ok( !defined $after_pid || $after_pid =~ /^\Q$holder\E\r?\n?$/,
+        'S11: no supervisor pidfile is created naming another pid' );
+    _finish_sup_cell( $manager, $ret, $holder );
+    done_testing();
+};
+
+subtest 'S12 supervisor control: a proven supervisor that is dead but unreaped (zombie) is not adopted; the dead record starts a fresh generation' => sub {
+    my $name = 'i733.s12';
+    my ( $home, $paths, $files, $store, $runner, $job ) = _fixture($name);
+    my ( $manager, $config ) = _manager_for( $paths, $files, $store, $runner );
+    my ( $suppidfile, $supstate ) = _sup_files($paths);
+    my $holder = _sleeper();
+    my $htok   = $manager->_identity_token($holder);
+    _write_file( $suppidfile, "$holder\n" );
+    _write_file( $supstate,
+        encode_json(
+            {   pid           => $holder,
+                process_name  => 'd2 collector supervisor',
+                status        => 'running',
+                kind          => 'collector-supervisor',
+                startticks    => $htok->{ticks},
+                runtime       => $paths->state_root,
+                home          => $home,
+                watched_names => [$name],
+            }
+        ) );
+    is( $manager->_is_collector_supervisor($holder), 1, 'premise: while it lives, the record proves the holder' );
+    kill 'KILL', $holder;
+    my $zstate   = '?';
+    my $deadline = time() + 10;
+    while ( time() < $deadline ) {
+        my $stat = _slurp("/proc/$holder/stat");
+        $zstate = ( defined $stat && $stat =~ /\) ([A-Za-z]) / ) ? $1 : '?';
+        last if $zstate eq 'Z';
+        sleep 0.05;
+    }
+    is( $zstate, 'Z', 'premise: the holder is dead but unreaped (proc state Z); this file has not reaped its own child' );
+    ok( kill( 0, $holder ), 'premise: kill(0) still succeeds on the corpse, so signal-liveness alone would adopt it' );
+    is( $manager->_is_collector_supervisor($holder), 1, 'premise: the supervisor proof still reads proven on the corpse (the trap this cell pins)' );
+    my ( $ret, $err, $loud ) = _call_captured( sub { $manager->_start_collector_supervisor } );
+    ok( defined $ret && $ret != $holder, 'the zombie is not adopted as the running supervisor: a fresh generation starts over the dead record (the supervisor mirror of L16)' );
+    is( $err, '', 'the dead-record road does not die' );
+    my $after = eval { decode_json( _slurp($supstate) // '{}' ) } || {};
+    is( $after->{pid}, $ret, 'the fresh generation is the recorded one' );
+    _finish_sup_cell( $manager, $ret, $holder );
+    waitpid( $holder, 0 );
+    @mine = grep { $_ != $holder } @mine;
     done_testing();
 };
 
