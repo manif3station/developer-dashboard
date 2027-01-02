@@ -38,6 +38,7 @@ use File::Temp qw(tempdir);
 use File::Path qw(make_path);
 use File::Spec;
 use JSON::PP ();
+use POSIX ();
 
 use lib 'lib';
 
@@ -255,6 +256,121 @@ sub battery_wide_chars {
         'item1 battery wide: every generated wide separator beside CODE1 runs nothing' );
     is( length($wout), 4,
         'item1 battery wide: the whole output is exactly CODE1 running, nothing else' );
+}
+
+{
+    # Round nine (Faye re-attack 8, R15): the wide arm above still
+    # samples - a span of 1024 contributes about 48 staged
+    # codepoints, and a tolerance aimed at any unsampled interior
+    # codepoint (her probes: U+E500, U+F4321) greens it whole.
+    # Sampling is enumeration; no density closes it. This cell is
+    # class-shaped, not staged-page-shaped: it drives the provider
+    # seam in-process over the WHOLE admitted span
+    # (0x100..0x10FFFF), in chunks of 8192 separators beside
+    # CODE1, and asserts the aggregate counts - zero non-digit
+    # separators run anywhere in the span, and CODE1 runs in
+    # every chunk (the premise that each chunk was judged).
+    # Surrogates are not Unicode scalar values and cannot appear
+    # in the dashboard's UTF-8 text; Nd digits are the grammar's
+    # own and are judged by the order cells. Any single-codepoint
+    # tolerance anywhere in the span - interior, edge, BMP or
+    # astral - reds the aggregate.
+    my @admitted_chars;
+    for my $cp ( 0x100 .. 0x10FFFF ) {
+        next if $cp >= 0xD800 && $cp <= 0xDFFF;
+        my $ch = chr $cp;
+        next if $ch =~ /\p{Nd}/;
+        push @admitted_chars, $ch;
+    }
+    my $admitted = scalar @admitted_chars;
+    # One worker's sweep of a slice of the span, in chunks of
+    # 8192 separators beside CODE1, returning its aggregate
+    # counts (bad, one, chunks, staged).
+    my $sweep_slice = sub {
+        my ( $chars, $lo, $hi ) = @_;
+        my ( $bad, $one, $chunks, $staged ) = ( 0, 0, 0, 0 );
+        for ( my $i = $lo; $i <= $hi; $i += 8192 ) {
+            my $end = $i + 8191 < $hi ? $i + 8191 : $hi;
+            my @pending = @{$chars}[ $i .. $end ];
+            my @codes = map { { id => 'CODE' . $_ . '1', body => 'print "BAD|";' } }
+                @pending;
+            push @codes, { id => 'CODE1', body => 'print "ONE|";' };
+            my $page = Developer::Dashboard::PageDocument->from_hash( {
+                id    => 'prov865h',
+                title => 'Provider 865 whole-span separator class',
+                meta  => { codes => \@codes },
+            } );
+            my $out = run_outputs($page);
+            $bad += () = $out =~ /BAD\|/g;
+            $one += () = $out =~ /ONE\|/g;
+            $chunks++;
+            $staged += scalar @pending;
+        }
+        return ( $bad, $one, $chunks, $staged );
+    };
+    # The sweep is CPU-bound per block at master, so the span is
+    # swept by four workers in parallel where fork is available
+    # and in-process otherwise; the judgement is the aggregate
+    # over the same whole span either way.
+    my ( $bad, $one, $chunks, $staged ) = ( 0, 0, 0, 0 );
+    my $workers = $^O eq 'MSWin32' ? 1 : 4;
+    my @ranges;
+    {
+        my $per = int( ( $admitted + $workers - 1 ) / $workers );
+        for my $i ( 0 .. $workers - 1 ) {
+            my $lo = $i * $per;
+            my $hi = $lo + $per - 1 < $admitted - 1 ? $lo + $per - 1 : $admitted - 1;
+            push @ranges, [ $lo, $hi ] if $lo <= $hi;
+        }
+    }
+    if ( $workers == 1 ) {
+        ( $bad, $one, $chunks, $staged )
+            = $sweep_slice->( \@admitted_chars, $ranges[0][0], $ranges[0][1] );
+    }
+    else {
+        my @handles;
+        my $spawned = 1;
+        for my $range (@ranges) {
+            my ( $rd, $wr );
+            pipe( $rd, $wr ) or $spawned = 0, last;
+            my $pid = fork();
+            if ( !defined $pid ) { $spawned = 0; last; }
+            if ( $pid == 0 ) {
+                close $rd;
+                my @counts = $sweep_slice->( \@admitted_chars, @$range );
+                print {$wr} join( ',', @counts );
+                close $wr;
+                POSIX::_exit(0);
+            }
+            close $wr;
+            push @handles, [ $pid, $rd ];
+        }
+        if ($spawned) {
+            for my $h (@handles) {
+                my ( $pid, $rd ) = @$h;
+                my $line = do { local $/; <$rd> };
+                close $rd;
+                waitpid( $pid, 0 );
+                my @counts = split /,/, ( $line // '' );
+                $bad += $counts[0] // 0; $one += $counts[1] // 0;
+                $chunks += $counts[2] // 0; $staged += $counts[3] // 0;
+            }
+        }
+        else {
+            ( $bad, $one, $chunks, $staged ) = ( 0, 0, 0, 0 );
+            for my $range (@ranges) {
+                my @counts = $sweep_slice->( \@admitted_chars, @$range );
+                $bad += $counts[0]; $one += $counts[1];
+                $chunks += $counts[2]; $staged += $counts[3];
+            }
+        }
+    }
+    is( $bad, 0,
+        'item1 class: zero non-digit separators run across the whole admitted span, judged in chunks' );
+    is( $one, $chunks,
+        'item1 class premise: CODE1 ran in every judged chunk of the span' );
+    is( $staged, $admitted,
+        'item1 class premise: every admitted codepoint was staged exactly once' );
 }
 
 # ---------------------------------------------------------------- item 2
@@ -488,6 +604,55 @@ sub stash_roundtrip {
             'item5 battery wide range: generated BMP and astral keys, singly and in combination, round-trip beside a plain key, whole stash intact' );
     }
 
+    {
+        # Round nine (Faye re-attack 8, R16): the key arm's wide
+        # generation is the same sampled set as the id arm, so an
+        # enumeration of it - or a quoting fix that leaves one
+        # unsampled interior codepoint bare (her probes: U+E500,
+        # U+F4321) - greens item 5 while those keys still empty
+        # the stash. This cell is class-shaped: it drives the
+        # canonical round trip in-process over the WHOLE admitted
+        # span (0x0..0x10FFFF, surrogates excluded - they are not
+        # Unicode scalar values and cannot appear in the
+        # dashboard's UTF-8 text), in chunks of 8192 keys beside
+        # a plain control key, and asserts the aggregate counts:
+        # zero keys lost and zero keys invented across the entire
+        # span. Digits are ordinary key characters and are
+        # included. Any one difficult key anywhere in the span
+        # reds the aggregate, because at master one such key
+        # empties its whole chunk.
+        my $chunks  = 0;
+        my $staged  = 0;
+        my $lost    = 0;
+        my $extra   = 0;
+        my $value   = 1000;
+        my %pending;
+        my $flush = sub {
+            return unless %pending;
+            my %state = ( plain => 1, %pending );
+            my $back = stash_roundtrip( \%state );
+            $lost += grep {
+                !exists $back->{$_} || $back->{$_} ne $pending{$_}
+            } keys %pending;
+            $extra += grep { !exists $state{$_} } keys %$back;
+            $chunks++;
+            $staged += scalar keys %pending;
+            %pending = ();
+        };
+        for my $cp ( 0 .. 0x10FFFF ) {
+            next if $cp >= 0xD800 && $cp <= 0xDFFF;
+            $pending{ 'a' . chr($cp) . 'b' } = $value++;
+            $flush->() if keys %pending >= 8192;
+        }
+        $flush->();
+        is( $lost, 0,
+            'item5 class: zero keys lost across the whole admitted span, judged in chunks beside a plain key' );
+        is( $extra, 0,
+            'item5 class: no key invented across the whole admitted span' );
+        is( $staged, $value - 1000,
+            'item5 class premise: every admitted codepoint key was staged exactly once' );
+    }
+
     my $json_state = JSON::PP->new->decode('{"my-key": 7, "plain": 1}');
     is_deeply( stash_roundtrip($json_state), { 'my-key' => 7, plain => 1 },
         'item5: a JSON-authored stash survives its canonical save' );
@@ -608,7 +773,13 @@ arm from the byte, C1 and Latin-1 ranges plus astral and wide keys, as
 are her sixth re-attack remainders: both batteries now carry a wide arm
 generated from ranges across the BMP and astral planes, not named
 codepoints, so a tolerance or quoting fix aimed at any staged wide
-codepoint reds on its generated neighbours.
+codepoint reds on its generated neighbours, as are her eighth
+re-attack remainders: both batteries now also carry class-shaped
+aggregated cells that drive their seams in chunks over the whole
+admitted span (0x100..0x10FFFF for the separator position,
+0x0..0x10FFFF for keys) and assert zero separators run and zero
+keys lost across the entire span, so no sampled interior
+codepoint can green either item again.
 
 =head1 EXAMPLES
 
