@@ -285,7 +285,7 @@ for my $platform ( 'ubuntu', 'linux', 'windows', undef ) {
     ) == 0 && -x $driver_bin;
 
   SKIP: {
-        skip 'the standing driver does not compile on this leg, so the engine battery cannot execute', 20
+        skip 'the standing driver does not compile on this leg, so the engine battery cannot execute', 30
           if !$compiled;
 
         my $dead_pid = do {
@@ -307,6 +307,18 @@ for my $platform ( 'ubuntu', 'linux', 'windows', undef ) {
             [ 'spawning zero',    'spawning 0',         0 ],
             [ 'negative',         '-5',                 0 ],
             [ 'live with token',  "$$ 12345",           1 ],
+            # A pid token past INT_MAX names no process the
+            # kernel can have (the record's writers write only
+            # real pids, each at most pid_max): both rules must
+            # read not standing, never let the value wrap or
+            # truncate into an unrelated live pid or the -1
+            # broadcast (Gitar on PR 907; GoRoutineProcess.xs
+            # bounds its kill probes at INT_MAX the same way).
+            [ 'intmax+1',            '2147483648',            0 ],
+            [ '2^32-1',              '4294967295',            0 ],
+            [ 'live pid + 2^32',     $$ + 4294967296,         0 ],
+            [ 'spawning live + 2^32', 'spawning ' . ( $$ + 4294967296 ), 0 ],
+            [ 'oversized digits',    '9' x 26,                0 ],
         );
 
         for my $case (@cases) {
