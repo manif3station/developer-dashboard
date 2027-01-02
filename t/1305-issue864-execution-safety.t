@@ -515,4 +515,72 @@ ok( !defined $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS},
     }
 }
 
+
+# ----------------------------------------------------------------
+# Gitar round 2 loop-back (PR 879, 2 Jan 2027): the three
+# standing items, pinned tests-first. (a) the alias sweep
+# retires by collector_name alone and deletes a record
+# named as a listed job's own identity when that job does
+# not write in the same sync. (b) three provider bodies
+# blank whole under the PERL strip. (e) a provider page's
+# template callbacks execute with the flag on while its
+# EVAL_PERL is off in both modes.
+# ----------------------------------------------------------------
+sub prepared_custom {
+    my ( $source, $html ) = @_;
+    my $instruction = "=== BOOKMARK ===\nprobe864page\n=== TITLE ===\nProbe 864\n=== HTML ===\n$html\n";
+    my $page = Developer::Dashboard::PageDocument->from_instruction($instruction);
+    my $prepared = $runtime->prepare_page(
+        page            => $page,
+        source          => $source,
+        runtime_context => { params => {} },
+    );
+    return $prepared->{layout}{body} // '';
+}
+
+{
+    my $istore = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    $istore->set_indicator( 'jobown879', status => 'ok', label => 'OwnState',
+        collector_name => 'jobpeer879', managed_by_collector => 1 );
+    my $before = $istore->get_indicator('jobown879');
+    ok( $before && $before->{label} eq 'OwnState',
+        'Gitar2 (a) premise: a managed record named as one job identity stands, its collector_name naming a peer job' );
+    $istore->sync_collectors(
+        [
+            { name => 'jobpeer879', indicator => { label => 'Peer' } },
+            { name => 'jobown879',  disable => 1, indicator => { label => 'Own' } },
+        ]
+    );
+    my $after = $istore->get_indicator('jobown879');
+    ok( $after && $after->{label} eq 'OwnState',
+        'Gitar2 (a): a record named as a listed job own identity survives that job being disabled in the list - the alias sweep never retires a record whose name is a listed job name' );
+    $istore->sync_collectors( [ { name => 'jobpeer879', indicator => { label => 'Peer' } } ] );
+    my $after2 = $istore->get_indicator('jobown879');
+    ok( $after2 && $after2->{label} eq 'OwnState',
+        'Gitar2 (a): the same record survives the job being absent from the sync list altogether' );
+}
+
+{
+    my %forms = (
+        'nested END' => 'A879 [% PERL %] my $s = "x"; [% END %] print "GITAR2B"; [% END %] TAIL879',
+        'named TAGS preset' => 'A879 [% TAGS star %] [* PERL *] print "GITAR2B"; [* END *] TAIL879',
+        'repeated TAGS in the active delimiters' => 'A879 [% TAGS <% %> %] <% PERL %> print "GITAR2B"; <% END %> mid <% TAGS {{ }} %> {{ PERL }} print "GITAR2B"; {{ END }} TAIL879',
+    );
+    for my $name ( sort keys %forms ) {
+        my $body = prepared_custom( 'provider', $forms{$name} );
+        ok( index( $body, 'TAIL879' ) >= 0 && index( $body, 'GITAR2B' ) < 0,
+            "Gitar2 (b): a provider body in the $name form renders whole - its tail intact and its PERL never run" )
+          or diag "body=[$body]";
+    }
+}
+
+{
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+    my $body = prepared_custom( 'provider',
+        'E879:[% eval("print \"GITAR2E\"") %]:TAIL879' );
+    ok( index( $body, 'TAIL879' ) >= 0 && index( $body, 'GITAR2E' ) < 0,
+        'Gitar2 (e): with the transient flag on, a provider page eval callback stays inert, matching the render EVAL_PERL boundary - provider body Perl never executes in any mode' )
+      or diag "body=[$body]";
+}
+
 done_testing();
