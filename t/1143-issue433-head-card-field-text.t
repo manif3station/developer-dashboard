@@ -189,10 +189,36 @@ ok( index( $html, 'Missing - never seeded by Tab, add it from the list' ) >= 0,
 # &colon; entity stays out with the dot and comma
 # family (Ryan's ruling): it decodes to a character
 # already ruled out as a separator.
+# Round six (June's round-five delta re-attack,
+# FAULTS 2): the soft hyphen's named entity &shy; was
+# missing from the entity map while the character and
+# its numeric forms red - a character ruled into a
+# class carries all its written forms, and the map
+# now carries every HTML5 named entity that decodes
+# to a folded character (the entity name pattern
+# itself also gains digits, so the digit-bearing
+# names emsp13 and emsp14 can resolve at all): shy
+# for the soft hyphen;
+# acute, closecurlyquote, diacriticalacute,
+# diacriticalgrave, grave and rsquor for the
+# apostrophe class; dash, hyphen, horbar and minus
+# for the dash class; emsp, emsp13, emsp14, ensp,
+# hairsp, mediumspace, the four negative-space
+# names, nobreak, nonbreakingspace, numsp, puncsp,
+# thinsp, thinspace, verythinspace and
+# zerowidthspace for the space class; and sol for
+# the slash. The apostrophe fold gains the
+# modifier-letter twins of marks already folded -
+# U+02FC, twin of U+02BC, and U+02CB, twin of the
+# backtick - in character and byte form, as Ryan
+# ruled the fold covers the family, not the single
+# codepoint; U+02FC's bytes are the CB BC the
+# round-four fold wrongly named for U+02BC, folding
+# again now as their own character.
 sub _normalised {
     my ($text) = @_;
     $text = defined $text ? $text : '';
-    $text =~ s/(?:\x{2019}|\xe2\x80\x99|\x{2bc}|\xca\xbc|\x{b4}|\xc2\xb4|\x{60})/'/g;
+    $text =~ s/(?:\x{2019}|\xe2\x80\x99|\x{2bc}|\xca\xbc|\x{2fc}|\xcb\xbc|\x{2cb}|\xcb\x8b|\x{b4}|\xc2\xb4|\x{60})/'/g;
     $text =~ s/(?:[\x{2010}-\x{2015}\x{2212}]|\xe2\x80[\x90-\x95]|\xe2\x88\x92)/-/g;
     $text =~ s/(?:[\x{a0}\x{1680}\x{2000}-\x{200b}\x{202f}\x{205f}\x{2060}\x{3000}\x{feff}\x{301}\x{ad}]|\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8b\xaf]|\xe2\x81[\x9f\xa0]|\xe3\x80\x80|\xef\xbb\xbf|\xcc\x81|\xc2\xad)/ /g;
     $text =~ s/[\s\-\/]+/ /g;
@@ -257,8 +283,38 @@ sub _md_entities {
         amp   => '&',
         lt    => '<',
         gt    => '>',
+        shy   => "\xc2\xad",
+        acute => "\xc2\xb4",
+        closecurlyquote => "\xe2\x80\x99",
+        diacriticalacute => "\xc2\xb4",
+        diacriticalgrave => "`",
+        grave => "`",
+        rsquor => "\xe2\x80\x99",
+        dash  => "\xe2\x80\x90",
+        hyphen => "\xe2\x80\x90",
+        horbar => "\xe2\x80\x95",
+        minus => "\xe2\x88\x92",
+        emsp  => "\xe2\x80\x83",
+        emsp13 => "\xe2\x80\x84",
+        emsp14 => "\xe2\x80\x85",
+        ensp  => "\xe2\x80\x82",
+        hairsp => "\xe2\x80\x8a",
+        mediumspace => "\xe2\x81\x9f",
+        negativemediumspace => "\xe2\x80\x8b",
+        negativethickspace => "\xe2\x80\x8b",
+        negativethinspace => "\xe2\x80\x8b",
+        negativeverythinspace => "\xe2\x80\x8b",
+        nobreak => "\xe2\x81\xa0",
+        nonbreakingspace => "\xc2\xa0",
+        numsp => "\xe2\x80\x87",
+        puncsp => "\xe2\x80\x88",
+        thinsp => "\xe2\x80\x89",
+        thinspace => "\xe2\x80\x89",
+        verythinspace => "\xe2\x80\x8a",
+        zerowidthspace => "\xe2\x80\x8b",
+        sol   => "/",
     );
-    $text =~ s/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/
+    $text =~ s/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z][a-zA-Z0-9]*));/
         do { my ( $dec, $hex, $name ) = ( $1, $2, $3 );
              my $hit = defined $name ? $named{ lc $name } : undef;
              defined $dec ? _entity_bytes($dec)
