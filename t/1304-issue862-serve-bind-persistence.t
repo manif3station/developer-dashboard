@@ -34,6 +34,7 @@ use File::Basename qw(dirname);
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
 use IO::Socket::INET;
+use Socket qw(SOL_SOCKET SO_ERROR);
 use Test::More;
 
 use Developer::Dashboard::JSON qw(json_decode json_encode);
@@ -94,6 +95,19 @@ sub _connectable {
         Timeout  => 2,
     );
     return 0 if !$sock;
+    # A socket returned under Timeout is not proof of a
+    # listener: on Darwin a refused loopback connection can
+    # surface as a socket whose pending error was never
+    # reaped, so the probe asks the socket itself. A pending
+    # error means nothing accepted the connection.
+    my $pending = $sock->getsockopt( SOL_SOCKET, SO_ERROR );
+    if ( defined $pending ) {
+        my $code = unpack( q{i}, $pending );
+        if ($code) {
+            close $sock;
+            return 0;
+        }
+    }
     close $sock;
     return 1;
 }
