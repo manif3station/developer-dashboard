@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <ctype.h>
 #include <math.h>
@@ -45,6 +46,9 @@
 #include <sys/file.h>
 #ifndef _WIN32
 #include <sys/wait.h>
+#endif
+#ifndef _WIN32
+#include <signal.h>
 #endif
 
 extern char **environ;
@@ -3564,17 +3568,120 @@ typedef struct {
     int    n_parts;
 } Parts;
 
+/* Issue 871: the system menu helper's standing, judged from the
+ * instance record exactly as the Perl surfaces judge it
+ * (Developer::Dashboard::Platform::system_menu_helper_standing),
+ * so the production prompt takes the macOS move under the same
+ * rule: the record path resolves seam first, then the account's
+ * passwd home, then the uid-keyed /tmp fallback; the record names
+ * the standing worker's process (a spawning marker names the
+ * claiming process while its worker stands up), and the helper
+ * stands exactly when that named process is still running. No
+ * record, an unreadable or unparseable record, a pid of 0 (kill
+ * with pid 0 probes the caller's own process group, never the
+ * named process), a pid past INT_MAX (an oversized token would
+ * truncate onto an unrelated pid before the probe), or a record
+ * whose process has ended all read as no helper standing. */
+static int system_menu_helper_standing(void) {
+#ifndef _WIN32
+    char *path = NULL;
+    const char *seam = getenv("DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK");
+    if (seam && *seam) path = xstrdup(seam);
+    if (!path) {
+        struct passwd *pw = getpwuid(geteuid());
+        if (pw && pw->pw_dir && *pw->pw_dir)
+            path = catfile2(pw->pw_dir, ".developer-dashboard-system-menu.lock");
+    }
+    if (!path) {
+        char fallback[128];
+        snprintf(fallback, sizeof fallback,
+                 "/tmp/.developer-dashboard-system-menu-%lu.lock",
+                 (unsigned long)geteuid());
+        path = xstrdup(fallback);
+    }
+    int standing = 0;
+    if (fs_is_file(path)) {
+        size_t len = 0;
+        char *raw = fs_read_all(path, &len);
+        if (raw) {
+            /* The Perl read takes the first 256 bytes and judges
+             * the first line; the fields split on whitespace and
+             * a leading spawning marker shifts off. */
+            size_t n = len < 256 ? len : 256;
+            size_t end = 0;
+            while (end < n && raw[end] != '\n') end++;
+            const char *tok[2] = { NULL, NULL };
+            size_t tok_len[2] = { 0, 0 };
+            int n_tok = 0;
+            size_t i = 0;
+            while (i < end && n_tok < 2) {
+                while (i < end && isspace((unsigned char)raw[i])) i++;
+                if (i >= end) break;
+                size_t start = i;
+                while (i < end && !isspace((unsigned char)raw[i])) i++;
+                tok[n_tok] = raw + start;
+                tok_len[n_tok] = i - start;
+                n_tok++;
+            }
+            const char *pid_tok = NULL;
+            size_t pid_len = 0;
+            if (n_tok >= 1 && tok_len[0] == 8 && memcmp(tok[0], "spawning", 8) == 0) {
+                if (n_tok >= 2) { pid_tok = tok[1]; pid_len = tok_len[1]; }
+            } else if (n_tok >= 1) {
+                pid_tok = tok[0];
+                pid_len = tok_len[0];
+            }
+            if (pid_tok && pid_len > 0) {
+                long pid = 0;
+                int digits = 1;
+                int oversized = 0;
+                for (size_t k = 0; k < pid_len; k++) {
+                    if (!isdigit((unsigned char)pid_tok[k])) { digits = 0; break; }
+                    /* The bound stands before the probe, as in
+                     * GoRoutineProcess.xs (pid == 0 || pid >
+                     * (UV)INT_MAX): accumulation stops the moment
+                     * the value would pass INT_MAX, and an
+                     * oversized token reads as not standing -
+                     * its truncated value would name an unrelated
+                     * pid (or -1), never the recorded process. */
+                    if (pid > (INT_MAX - (pid_tok[k] - '0')) / 10) { oversized = 1; break; }
+                    pid = pid * 10 + (pid_tok[k] - '0');
+                }
+                if (digits && !oversized && pid > 0)
+                    standing = (kill((pid_t)pid, 0) == 0 || errno == EPERM) ? 1 : 0;
+            }
+            free(raw);
+        }
+    }
+    free(path);
+    return standing;
+#else
+    /* The move this judgement gates is macOS-only; a Windows build
+     * never receives the macos platform, so nothing is omitted on
+     * an unjudged standing there. */
+    return 0;
+#endif
+}
+
 static Parts indicator_parts(Paths *p, int color, double max_age, const char *mode, const char *platform) {
     Parts out = { NULL, 0 };
     int n_items = 0;
     Val **items = list_indicators(p, &n_items);
     int extended = mode && strcmp(mode, "extended") == 0;
+    /* Issue 871: the macOS move below takes a collector into the
+       system menu, so it is judged once for the whole render: the
+       move stands only while a menu helper is actually standing
+       to show the collector there. With no helper standing the
+       collector stays on the prompt line - a macmenu collector is
+       never silently invisible. */
+    int menu_helper_standing = platform && strcmp(platform, "macos") == 0
+        ? system_menu_helper_standing() : 0;
     for (int i = 0; i < n_items; i++) {
         Val *indicator = items[i];
         if (hash_exists(indicator, "prompt_visible") && !val_truthy(hash_get(indicator, "prompt_visible")))
             continue;
         if (indicator_is_stopped(p, indicator)) continue;
-        if (platform && strcmp(platform, "macos") == 0 && val_truthy(hash_get(indicator, "macmenu")))
+        if (menu_helper_standing && val_truthy(hash_get(indicator, "macmenu")))
             continue;
         const char *status_icon = prompt_status_icon(indicator);
         Val *icon_v = hash_get(indicator, "icon");

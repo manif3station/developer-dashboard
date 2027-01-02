@@ -17,6 +17,7 @@ use Errno qw(ENOENT ENOTDIR);
 use Developer::Dashboard::JSON qw(json_encode_stored json_decode_stored json_decode_stored_state json_normalize_booleans);
 use Developer::Dashboard::WriteSequence qw(next_write_number destination_state_root);
 use Developer::Dashboard::CronSchedule ();
+use Developer::Dashboard::Platform ();
 use Developer::Dashboard::IndicatorStore::Watch;
 use Developer::Dashboard::PathsRegistryArg qw(require_paths_arg);
 
@@ -1149,6 +1150,16 @@ sub page_header_items {
         $indicators = $args{indicators};
         $platform   = $args{platform};
     }
+    # Issue 871: the macOS move below takes a collector into the
+    # system menu, so it is judged once for the whole payload,
+    # before the loop: the move stands only while a menu helper
+    # is actually standing to show the collector there. With no
+    # helper standing the collector stays in the bar - a macmenu
+    # collector is never silently invisible.
+    my $menu_helper_standing =
+      defined $platform && $platform eq 'macos'
+      ? Developer::Dashboard::Platform::system_menu_helper_standing()
+      : 0;
     my @items;
     my @indicators = ref($indicators) eq 'ARRAY' ? @{$indicators} : $self->list_indicators;
     for my $indicator (@indicators) {
@@ -1160,11 +1171,13 @@ sub page_header_items {
         # renders as today. A user-stopped collector stands as it does
         # today on this surface, so the move never takes it: the stop
         # lives on the collector's own status record, read as the
-        # second feed, as the prompt reads it. The record's own
-        # macmenu key is read tolerantly - a payload build never dies
-        # on it.
+        # second feed, as the prompt reads it. Issue 871: the move
+        # also stands only while a menu helper stands (judged above);
+        # with no helper standing the collector renders here as on
+        # every other platform. The record's own macmenu key is read
+        # tolerantly - a payload build never dies on it.
         next
-          if defined $platform && $platform eq 'macos'
+          if $menu_helper_standing
           && defined $indicator->{macmenu} && $indicator->{macmenu}
           && !$self->_indicator_is_stopped($indicator);
         # Item 99: the name is never displayed - the alias falls back
@@ -1936,7 +1949,8 @@ top-of-page items as a list, in the order given. Indicators that are not
 an array reference are loaded with C<list_indicators> instead. A record
 whose C<prompt_visible> key exists and is false is left out, and under
 the C<macos> platform so is a true-C<macmenu> collector that has moved to
-the system menu, unless it stands user-stopped; every other platform
+the system menu, unless it stands user-stopped or no menu helper stands
+to show it there; every other platform
 value, and none, renders it. Each item is a hash of C<prog>, the
 indicator name, C<alias>, C<status>, and C<state>, the record's real state in words (a known table state lower case, empty for empty or unknown, never guessed). The name is never displayed:
 C<alias> falls back from alias to icon to a real label, a label equal to

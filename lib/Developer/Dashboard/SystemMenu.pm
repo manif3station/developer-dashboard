@@ -16,6 +16,7 @@ my %BUCKET_FOR_STATUS = (
     ok      => 'good',
     error   => 'done',
     running => 'collecting',
+    paused  => 'paused',
 );
 
 # _is_boolean($value)
@@ -32,19 +33,26 @@ sub _is_boolean {
 }
 
 # _bucket_counts(@entries)
-# Counts menu entries into the four summary buckets by their status word:
-# ok is good, error is done, running is collecting, and anything else -
-# including missing, the store's word for a collector that has never run -
-# is not started. The four buckets partition the entries, so the counts
-# always sum to the number of entries.
+# Counts menu entries into the summary buckets by their status word:
+# ok is good, error is done, running is collecting, paused is
+# paused (issue 871: a timer-paused entry files under its own
+# state, never as not started), and anything else - including
+# missing, the store's word for a collector that has never run -
+# is not started. The buckets partition the entries, so the counts
+# always sum to the number of entries. The four standing buckets
+# always stand in the result; the paused bucket stands only when
+# at least one entry is paused, so a summary with no paused entry
+# carries exactly the standing four counts it always carried.
 # Input: menu entry hashes carrying a status.
-# Output: hash reference with good, done, collecting and not_started counts.
+# Output: hash reference with good, done, collecting and not_started
+# counts, plus a paused count when any entry is paused.
 sub _bucket_counts {
     my (@entries) = @_;
     my %counts = ( good => 0, done => 0, collecting => 0, not_started => 0 );
     for my $entry (@entries) {
         my $status = defined $entry->{status} ? $entry->{status} : '';
-        $counts{ $BUCKET_FOR_STATUS{$status} || 'not_started' }++;
+        my $bucket = $BUCKET_FOR_STATUS{$status} || 'not_started';
+        $counts{$bucket} = ( $counts{$bucket} || 0 ) + 1;
     }
     return \%counts;
 }
@@ -53,9 +61,14 @@ sub _bucket_counts {
 # Renders the summary item's title (item 90, Michael's title
 # amendments): a face chosen by the bucket state leads, and the
 # bucket symbols follow it in bucket order (good, done, collecting,
-# not started), each with its count beside it - but only for the
+# not started, paused), each with its count beside it - but only for the
 # buckets whose count is non-zero: a zero-count bucket does not
-# show at all. The face, in Michael's own order: done at least 1
+# show at all. The paused bucket's symbol is the pause glyph, the
+# same glyph the not-started bucket has always carried (issue
+# 871: paused entries once filed as not started, so the glyph
+# stood over their count); a summary holding both buckets shows
+# the glyph once per bucket, in bucket order, each with its own
+# count. The face, in Michael's own order: done at least 1
 # is see-no-evil; else collecting at least 1 is the monkey, green
 # counting for nothing; else not started at least 1 is
 # hear-no-evil, green counting for nothing there too; else good at
@@ -76,6 +89,7 @@ sub _summary_title {
     push @parts, "\N{U+1F534}$counts->{done}"        if $counts->{done};
     push @parts, "\N{U+1F7E0}$counts->{collecting}"  if $counts->{collecting};
     push @parts, "\N{U+23F8}\N{U+FE0F}$counts->{not_started}" if $counts->{not_started};
+    push @parts, "\N{U+23F8}\N{U+FE0F}$counts->{paused}" if $counts->{paused};
     return join ' ', @parts;
 }
 
@@ -1442,7 +1456,9 @@ sub _entry_click {
 # summary item exists only for collectors that opted in through
 # the macmenu gate, so the interactive behaviour is selected here,
 # at wire time, from that same gate: each entry's click runs its
-# own collector once (see _entry_click), and each entry carries
+# own collector once (see _entry_click) and carries click_stay
+# (issue 871), so the click runs the collector without the menu
+# closing behind it, and each entry carries
 # the hint and detail payloads built from its collector's last
 # captured state (see _entry_payloads) for the helper's hover
 # hint and detail window. The click stays a code reference:
@@ -1482,11 +1498,12 @@ sub wire_items {
                         my ( $hint, $detail ) =
                           _entry_payloads( $_, $collector, undef, $index );
                         +{
-                            name   => $_->{name},
-                            icon   => _wire_entry_text($_),
-                            click  => _entry_click( $_->{name} ),
-                            hint   => $hint,
-                            detail => $detail,
+                            name       => $_->{name},
+                            icon       => _wire_entry_text($_),
+                            click      => _entry_click( $_->{name} ),
+                            click_stay => 1,
+                            hint       => $hint,
+                            detail     => $detail,
                         }
                     } @{ $item->{menu} }
                 ],
@@ -2080,10 +2097,12 @@ configuration order
 with their name, icon, label and status. The counts bucket the listed
 collectors
 by the store's status words: C<ok> is good, C<error> is done, C<running> is
-collecting, and anything else, C<missing> included, is not started. The
+collecting, C<paused> is paused, and anything else, C<missing> included, is
+not started. The
 summary's title is not the four bucket symbols and carries no C<D2> text:
 a face chosen by the bucket state leads it, and only the buckets whose
-count is non-zero follow, in good, done, collecting, not started order,
+count is non-zero follow, in good, done, collecting, not started, paused
+order,
 each as its symbol with its count beside it, so a zero-count bucket does
 not show at all. The face is the see-no-evil monkey where at least one
 collector is done, otherwise the monkey where at least one is collecting,

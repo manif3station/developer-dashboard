@@ -9116,6 +9116,24 @@ sub _page_status_payload {
         if ( $collector_config_valid && ref($inventory) eq 'ARRAY' ) {
             $self->{_last_valid_collector_inventory} = [ @{$inventory} ];
         }
+        # Issue 871: the payload builder reads the system menu
+        # helper's standing before it moves a macmenu collector,
+        # so a helper starting or exiting changes the payload even
+        # when the collector projection and the indicator files
+        # stand unchanged. The standing value joins the freshness
+        # verdict here, where both cached readers take it - the
+        # status body and the prompt summary: a flip reads changed
+        # exactly once, and a standing that holds keeps the cached
+        # responses serving.
+        my $helper_standing = Developer::Dashboard::Platform::system_menu_helper_standing();
+        if ( !defined $self->{_status_helper_standing}
+            || $self->{_status_helper_standing} != $helper_standing )
+        {
+            $self->{_status_helper_standing} = $helper_standing;
+            $$unchanged_ref = 0 if ref($unchanged_ref) eq 'SCALAR';
+            delete $self->{_status_body_json_cache};
+            delete $self->{_prompt_summary_cache};
+        }
         return undef
           if $skip_when_unchanged
           && ref($unchanged_ref) eq 'SCALAR'

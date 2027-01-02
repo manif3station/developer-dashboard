@@ -14,6 +14,7 @@ use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::IndicatorStore;
 use Developer::Dashboard::PageRuntime;
 use Developer::Dashboard::PageStore;
+use Developer::Dashboard::Platform;
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::Prompt;
 use Developer::Dashboard::SessionStore;
@@ -256,6 +257,107 @@ for my $invalid_signature ( undef, [], '' ) {
         'invalid collector-job signatures produce an explicit diagnostic' );
 }
 
+
+# Issue 871 (CodeRabbit Major 2): the system menu helper's
+# liveness joins the freshness verdict. The payload builder
+# reads the standing before it moves a macmenu collector, so a
+# helper starting or exiting changes the payload even when the
+# collector projection and the indicator files stand unchanged.
+# Before the fix the standing was in neither freshness input,
+# so both cached surfaces kept serving the response built
+# under the old liveness state. These cells stage the standing
+# through the lock seam and count payload builds: a flip must
+# invalidate each cached path exactly once, and a standing
+# that holds must keep the caches serving.
+{
+    my $lock_path = "$ENV{HOME}/system-menu-helper.lock";
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock_path;
+
+    my $write_live_record = sub {
+        open my $fh, q{>}, $lock_path or die "Unable to stage helper record '$lock_path': $!\n";
+        print {$fh} "$$\n" or die "Unable to write helper record '$lock_path': $!\n";
+        close $fh or die "Unable to close helper record '$lock_path': $!\n";
+    };
+
+    is( Developer::Dashboard::Platform::system_menu_helper_standing(), 0,
+        'premise: no helper stands while the seam record is absent' );
+
+    my $freshness_app = Developer::Dashboard::Web::App->new(
+        auth     => Developer::Dashboard::Auth->new( paths => $paths, files => $files ),
+        config   => $config,
+        pages    => Developer::Dashboard::PageStore->new( paths => $paths ),
+        prompt   => Developer::Dashboard::Prompt->new( paths => $paths, indicators => $indicators ),
+        runtime  => Developer::Dashboard::PageRuntime->new( paths => $paths ),
+        sessions => Developer::Dashboard::SessionStore->new( paths => $paths ),
+    );
+    my $freshness_request = sub {
+        my $response = $freshness_app->handle(
+            path        => '/system/status',
+            query       => '',
+            remote_addr => '127.0.0.1',
+            headers     => { host => '127.0.0.1' },
+        );
+        is( $response->[0], 200, 'the freshness status endpoint returns success' );
+        return $response->[2];
+    };
+
+    my $freshness_builds = 0;
+    no warnings 'redefine';
+    local *Developer::Dashboard::IndicatorStore::page_header_payload = sub {
+        $freshness_builds++;
+        return $original_page_header_payload->(@_);
+    };
+
+    $freshness_request->();
+    is( $freshness_builds, 1, 'the first status request builds the payload' );
+    $freshness_request->();
+    is( $freshness_builds, 1, 'a standing that holds keeps the cached status body serving' );
+
+    $write_live_record->();
+    is( Developer::Dashboard::Platform::system_menu_helper_standing(), 1,
+        'premise: a live record at the seam reads as a standing helper' );
+    $freshness_request->();
+    is( $freshness_builds, 2, 'a helper starting invalidates the cached status body exactly once' );
+    my $builds_before_standing_hold = $freshness_builds;
+    $freshness_request->();
+    is( $freshness_builds, $builds_before_standing_hold,
+        'the new standing holding keeps the status cache serving' );
+
+    unlink $lock_path or die "Unable to remove helper record '$lock_path': $!\n";
+    is( Developer::Dashboard::Platform::system_menu_helper_standing(), 0,
+        'premise: removing the record reads as no helper standing' );
+    $freshness_request->();
+    is( $freshness_builds, 3, 'a helper exiting invalidates the cached status body exactly once' );
+    my $builds_before_cleared_hold = $freshness_builds;
+    $freshness_request->();
+    is( $freshness_builds, $builds_before_cleared_hold,
+        'the cleared standing holding keeps the status cache serving' );
+
+    my $summary_builds_before = $freshness_builds;
+    $freshness_app->_prompt_summary;
+    is( $freshness_builds, $summary_builds_before + 1, 'the first prompt summary builds the payload' );
+    $freshness_app->_prompt_summary;
+    is( $freshness_builds, $summary_builds_before + 1,
+        'a standing that holds keeps the cached prompt summary serving' );
+
+    $write_live_record->();
+    $freshness_app->_prompt_summary;
+    is( $freshness_builds, $summary_builds_before + 2,
+        'a helper starting invalidates the cached prompt summary exactly once' );
+    my $builds_before_summary_hold = $freshness_builds;
+    $freshness_app->_prompt_summary;
+    is( $freshness_builds, $builds_before_summary_hold,
+        'the new standing holding keeps the prompt summary cache serving' );
+
+    unlink $lock_path or die "Unable to remove helper record '$lock_path': $!\n";
+    $freshness_app->_prompt_summary;
+    is( $freshness_builds, $summary_builds_before + 3,
+        'a helper exiting invalidates the cached prompt summary exactly once' );
+    my $builds_before_summary_cleared_hold = $freshness_builds;
+    $freshness_app->_prompt_summary;
+    is( $freshness_builds, $builds_before_summary_cleared_hold,
+        'the cleared standing holding keeps the prompt summary cache serving' );
+}
 done_testing;
 
 __END__
