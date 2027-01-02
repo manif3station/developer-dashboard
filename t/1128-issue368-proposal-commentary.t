@@ -138,7 +138,7 @@ is( $alert,
     'the guidance alert reads in user voice, in the after design words' );
 
 # Fully normalised claim judging (issue 883 correction
-# rounds three and four, on June's delta re-attacks):
+# rounds three to five, on June's delta re-attacks):
 # the claim is judged on text as a reader reads it.
 # _normalised folds every typographic dress the claim
 # has been caught in to its plain form - in both the
@@ -175,12 +175,25 @@ is( $alert,
 # value is judged on its own: fragments split across
 # nodes state the claim to no reader and are not
 # judged.
+# Round five (June's round-four delta re-attack,
+# FAULTS 3): the modifier letter apostrophe's byte
+# form in the fold named the wrong character's bytes
+# and is corrected to U+02BC's real UTF-8; the
+# apostrophe class gains the backtick and the acute
+# accent; the combining acute accent and the soft
+# hyphen are folded with the invisible characters
+# into the space class, as Ryan ruled them in with
+# the zero-width space; and the entity map gains the
+# named whitespace entities &Tab; and &NewLine;. The
+# &colon; entity stays out with the dot and comma
+# family (Ryan's ruling): it decodes to a character
+# already ruled out as a separator.
 sub _normalised {
     my ($text) = @_;
     $text = defined $text ? $text : '';
-    $text =~ s/(?:\x{2019}|\xe2\x80\x99|\x{2bc}|\xcb\xbc)/'/g;
+    $text =~ s/(?:\x{2019}|\xe2\x80\x99|\x{2bc}|\xca\xbc|\x{b4}|\xc2\xb4|\x{60})/'/g;
     $text =~ s/(?:[\x{2010}-\x{2015}\x{2212}]|\xe2\x80[\x90-\x95]|\xe2\x88\x92)/-/g;
-    $text =~ s/(?:[\x{a0}\x{1680}\x{2000}-\x{200b}\x{202f}\x{205f}\x{2060}\x{3000}\x{feff}]|\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8b\xaf]|\xe2\x81[\x9f\xa0]|\xe3\x80\x80|\xef\xbb\xbf)/ /g;
+    $text =~ s/(?:[\x{a0}\x{1680}\x{2000}-\x{200b}\x{202f}\x{205f}\x{2060}\x{3000}\x{feff}\x{301}\x{ad}]|\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8b\xaf]|\xe2\x81[\x9f\xa0]|\xe3\x80\x80|\xef\xbb\xbf|\xcc\x81|\xc2\xad)/ /g;
     $text =~ s/[\s\-\/]+/ /g;
     return $text;
 }
@@ -232,6 +245,8 @@ sub _md_entities {
     my ($text) = @_;
     my %named = (
         nbsp  => "\xc2\xa0",
+        tab   => "\x09",
+        newline => "\x0a",
         rsquo => "\xe2\x80\x99",
         lsquo => "\xe2\x80\x98",
         ndash => "\xe2\x80\x93",
