@@ -397,8 +397,8 @@ is( _entry( $cycle1, 'never.status' )->{status}, 'missing',
     'membership: a never-started collector reads missing, distinct from timer pause' );
 SKIP: {
     skip 'no POSIX-capable shell present on this Windows host: the successful-run premise cannot be staged (issue 494)', 1 if !$posix_shell_present;
-    is( $cycle1->{title}, "\N{U+1F649} ${GREEN}2 ${PAUSE}2",
-        'membership: the title counts the two paused apart from the two good' );
+    is( $cycle1->{title}, "\N{U+1F649} ${GREEN}2 ${PAUSE}1 ${PAUSE}1",
+        'membership: the title counts the paused and the never-run apart from the two good' );
 }
 
 # Stop removes, on the refresh cycle and in ps1 on every platform.
