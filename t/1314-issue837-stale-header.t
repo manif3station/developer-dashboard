@@ -334,6 +334,106 @@ my $stale_rec = stage( 'staleok837',
     }
 }
 
+# The class closes (Sana's delta attack round 3, 2 Jan
+# 2027): the treatments stood on the ok and error roads
+# only, and the same per-state split survived whole on
+# the running and missing roads. Every status is_stale
+# covers now carries its icon judged under both
+# treatments - boundary and moved definition - so no
+# copy in any per-state shape can follow.
+{
+    my $rec  = stage( 'edgerun837',
+        status => 'running', managed_by_collector => 1, updated_at => $now - 400 );
+    my $item = header_item($rec);
+    ok( $store->is_stale($rec) && $item->{state} eq 'stale'
+          && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $ORANGE,
+        '837 boundary: the icon of a just-stale running indicator (400 seconds) follows the definition beside the state, not the fresh orange' )
+      or diag "icon $item->{status} state $item->{state}";
+}
+{
+    my $rec = stage( 'moverun837',
+        status => 'running', managed_by_collector => 1, updated_at => $now - 200 );
+    my $item;
+    {
+        local *Developer::Dashboard::IndicatorStore::is_stale = sub {
+            my ( $self, $item, %opts ) = @_;
+            return if ref($item) ne 'HASH';
+            return 1 if $item->{stale};
+            my $max_age = defined $opts{max_age} ? $opts{max_age} : 120;
+            return if !$item->{updated_at};
+            return ( time - $item->{updated_at} ) > $max_age ? 1 : 0;
+        };
+        my $verdict = $store->is_stale($rec);
+        $item = header_item($rec);
+        ok( $verdict && $item->{state} eq 'stale'
+              && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $ORANGE,
+            '837 definition-move: with is_stale redefined in-process, the running icon follows the redefined definition beside the state - a copy keyed to this road keeps its own rule here and reds' )
+          or diag "icon $item->{status} state $item->{state}";
+    }
+}
+
+{
+    my $rec  = stage( 'edgemiss837',
+        status => 'missing', managed_by_collector => 1, updated_at => $now - 400 );
+    my $item = header_item($rec);
+    ok( $store->is_stale($rec) && $item->{state} eq 'stale'
+          && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $SIREN,
+        '837 boundary: the icon of a just-stale missing indicator (400 seconds) follows the definition beside the state, not the fresh siren' )
+      or diag "icon $item->{status} state $item->{state}";
+}
+{
+    my $rec = stage( 'movemiss837',
+        status => 'missing', managed_by_collector => 1, updated_at => $now - 200 );
+    my $item;
+    {
+        local *Developer::Dashboard::IndicatorStore::is_stale = sub {
+            my ( $self, $item, %opts ) = @_;
+            return if ref($item) ne 'HASH';
+            return 1 if $item->{stale};
+            my $max_age = defined $opts{max_age} ? $opts{max_age} : 120;
+            return if !$item->{updated_at};
+            return ( time - $item->{updated_at} ) > $max_age ? 1 : 0;
+        };
+        my $verdict = $store->is_stale($rec);
+        $item = header_item($rec);
+        ok( $verdict && $item->{state} eq 'stale'
+              && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $SIREN,
+            '837 definition-move: with is_stale redefined in-process, the missing icon follows the redefined definition beside the state - a copy keyed to this road keeps its own rule here and reds' )
+          or diag "icon $item->{status} state $item->{state}";
+    }
+}
+
+{
+    my $rec  = stage( 'edgeman837',
+        status => 'ok', managed_by_collector => 0, updated_at => $now - 400 );
+    my $item = header_item($rec);
+    ok( $store->is_stale($rec) && $item->{state} eq 'stale'
+          && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $GREEN,
+        '837 boundary: the icon of a just-stale manual indicator (400 seconds) follows the definition beside the state, not the fresh green' )
+      or diag "icon $item->{status} state $item->{state}";
+}
+{
+    my $rec = stage( 'moveman837',
+        status => 'ok', managed_by_collector => 0, updated_at => $now - 200 );
+    my $item;
+    {
+        local *Developer::Dashboard::IndicatorStore::is_stale = sub {
+            my ( $self, $item, %opts ) = @_;
+            return if ref($item) ne 'HASH';
+            return 1 if $item->{stale};
+            my $max_age = defined $opts{max_age} ? $opts{max_age} : 120;
+            return if !$item->{updated_at};
+            return ( time - $item->{updated_at} ) > $max_age ? 1 : 0;
+        };
+        my $verdict = $store->is_stale($rec);
+        $item = header_item($rec);
+        ok( $verdict && $item->{state} eq 'stale'
+              && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $GREEN,
+            '837 definition-move: with is_stale redefined in-process, the manual icon follows the redefined definition beside the state - a copy keyed to this road keeps its own rule here and reds' )
+          or diag "icon $item->{status} state $item->{state}";
+    }
+}
+
 # ------------------------------------------------------------------
 # Requirement 2: rendering stale changes nothing stored.
 # ------------------------------------------------------------------
