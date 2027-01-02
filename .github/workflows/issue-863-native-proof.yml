@@ -81,8 +81,9 @@ jobs:
           set +e
           set -o pipefail
           prove -j 8 -b -lv t/1308-issue863-head-session-gates.t 2>&1 | tee /tmp/863-1308.tap.txt
-          rc=${PIPESTATUS[0]}
-          tee_rc=${PIPESTATUS[1]}
+          rcs=("${PIPESTATUS[@]}")
+          rc=${rcs[0]}
+          tee_rc=${rcs[1]}
           set -e
           echo "t/1308 prove exit $rc, TAP capture (tee) exit $tee_rc"
           if [ "$tee_rc" != "0" ] || [ ! -s /tmp/863-1308.tap.txt ]; then
