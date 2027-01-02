@@ -1,0 +1,205 @@
+name: Issue 862 native proof
+
+# Ticket-specific Mac leg for issue 862: the Jenkins macos node is
+# offline, so this runs the deciding pack on a real macos-15 hosted
+# runner (Codey workaround, Peter's issue-864 pattern). The code under
+# test is pinned to the exact PR 877 head by the checkout ref below;
+# the workflow file itself lives on this machinery branch. A row
+# proves only what the files exercise on macOS; per-file test, fail
+# and skip counts are reported and a skip-only green is not proof.
+on:
+  pull_request:
+    branches:
+      - revolution
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-862-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-proof:
+    name: macOS ARM64 (862 pack)
+    if: github.event_name != 'pull_request' || github.head_ref == 'machinery/issue862-actions-proof'
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out exact PR 877 head 35911b61d
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 35911b61dab5f59f98b9ca6fd58b815dea31ae2e
+
+      - name: Verify checked-out head is the pinned sha
+        run: |
+          head_sha=$(git rev-parse HEAD)
+          echo "checked out $head_sha"
+          test "$head_sha" = "35911b61dab5f59f98b9ca6fd58b815dea31ae2e"
+          echo "## Issue 862 macOS proof at $head_sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up threaded Perl 5.40
+        uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
+        with:
+          perl-version: '5.40'
+          multi-thread: true
+          enable-modules-cache: false
+
+      - name: Install declared dependencies
+        run: cpanm --installdeps --notest .
+
+      - name: Verify Socket security floor and XS load
+        run: |
+          perl -MSocket -e 'printf "Socket %s from %s\n", $Socket::VERSION, $INC{"Socket.pm"}; die "Socket security floor is missing\n" if $Socket::VERSION < 2.041'
+          perl -Ilib -MDeveloper::Dashboard::Auth -e 'print "Developer::Dashboard::Auth loaded with Socket XS\n"'
+
+      - name: Report native Perl platform
+        run: perl -V
+
+      - name: Build XS and native helper
+        run: |
+          perl Makefile.PL
+          make -j 10
+
+      - name: Add 127.0.0.2 loopback alias for the D2 serve binds
+        run: |
+          sudo ifconfig lo0 alias 127.0.0.2 netmask 255.255.255.255
+          if ifconfig lo0 | grep -q '127\.0\.0\.2'; then
+            echo "loopback alias 127.0.0.2 present on lo0"
+          else
+            echo "::warning::loopback alias 127.0.0.2 NOT visible on lo0 after the ifconfig alias step - D2 serve binds to 127.0.0.2 will fail; lo0 state follows"
+            ifconfig lo0 || true
+          fi
+
+      - name: Run Issue 862 deciding pack on macOS
+        shell: bash
+        run: |
+          cat > /tmp/862-record-watch.sh <<'WATCHER'
+          #!/bin/bash
+          # Probe-independent down-evidence (Lena's corrected-run
+          # requirement 3): poll every web record (web.json) under
+          # the temp roots while the pack runs and log each state
+          # change with a UTC timestamp - record status/host/port/
+          # pid plus the pid's liveness, never a connect probe.
+          log=/tmp/862-record-watch.log
+          last=""
+          while :; do
+            snap=""
+            while IFS= read -r rec; do
+              line=$(perl -MJSON::PP -e '
+                my $f = shift;
+                open my $fh, "<", $f or exit 0;
+                local $/; my $t = <$fh>; close $fh;
+                my $d = eval { JSON::PP->new->decode($t) } or exit 0;
+                my $pid = $d->{pid} || 0;
+                my $alive = ( $pid && kill 0, $pid ) ? 1 : 0;
+                printf "status=%s host=%s port=%s pid=%s pid_alive=%s",
+                  $d->{status} // "?", $d->{host} // "?", $d->{port} // "?", $pid, $alive;
+              ' "$rec" 2>/dev/null)
+              if [ -n "$line" ]; then
+                snap="${snap}${rec} -> ${line}
+          "
+              fi
+            done < <(find "${TMPDIR:-/tmp}" /tmp -name web.json -maxdepth 8 2>/dev/null | sort -u)
+            if [ "$snap" != "$last" ]; then
+              { echo "=== $(date -u +%H:%M:%S) UTC"; printf "%s" "$snap"; } >> "$log"
+              last="$snap"
+            fi
+            sleep 2
+          done
+          WATCHER
+          bash /tmp/862-record-watch.sh &
+          watcher_pid=$!
+          rc_all=0
+          for f in t/1304-issue862-serve-bind-persistence.t t/88-web-server-coverage.t t/17-web-server-ssl.t; do
+            base=$(basename "$f" .t)
+            echo "::group::$f"
+            set +e
+            set -o pipefail
+            prove -j 8 -b -lv "$f" 2>&1 | tee "/tmp/862-$base.tap.txt"
+            # Snapshot PIPESTATUS in ONE assignment: any earlier read
+            # clobbers it, which left tee_rc empty and failed the
+            # capture check for passing files in run 53248449210.
+            ps=("${PIPESTATUS[@]}")
+            rc=${ps[0]}
+            tee_rc=${ps[1]}
+            set -e
+            echo "$f prove exit $rc, TAP capture (tee) exit $tee_rc"
+            if [ "$rc" != "0" ]; then rc_all=1; fi
+            if [ "$tee_rc" != "0" ] || [ ! -s "/tmp/862-$base.tap.txt" ]; then
+              echo "::error::TAP capture failed for $f (tee exit $tee_rc) - this file is NOT evidenced"
+              rc_all=1
+            fi
+            echo "::endgroup::"
+          done
+          kill $watcher_pid 2>/dev/null || true
+          echo "--- web record watcher log (probe-independent record/pid evidence) ---"
+          cat /tmp/862-record-watch.log 2>/dev/null || echo "watcher log missing"
+          exit $rc_all
+
+      - name: Report per-file test and skip counts
+        if: always()
+        shell: bash
+        run: |
+          capture_missing=0
+          for base in 1304-issue862-serve-bind-persistence 88-web-server-coverage 17-web-server-ssl; do
+            if [ ! -s "/tmp/862-$base.tap.txt" ]; then
+              echo "## ERROR: TAP capture /tmp/862-$base.tap.txt missing or empty - that file is NOT evidenced" >> "$GITHUB_STEP_SUMMARY"
+              capture_missing=1
+            fi
+          done
+          for tap in /tmp/862-*.tap.txt; do
+            [ -f "$tap" ] || continue
+            total=$(grep -cE '^(ok|not ok) ' "$tap" || true)
+            skips=$(grep -cE '^ok .*# [Ss]kip' "$tap" || true)
+            fails=$(grep -cE '^not ok ' "$tap" || true)
+            echo "## $tap: $total tests, $fails failed, $skips skipped" >> "$GITHUB_STEP_SUMMARY"
+          done
+          echo "--- t/1304 deciding cells on macOS (selected by description: D2b one-off serve, D3 plain serve) ---" >> "$GITHUB_STEP_SUMMARY"
+          d2b_line=$(grep -E '^(ok|not ok) [0-9]+ - D2b: one-off serve with ' /tmp/862-1304-issue862-serve-bind-persistence.tap.txt || true)
+          if [ -n "$d2b_line" ]; then
+            echo "$d2b_line" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## WARNING: no match for 'D2b: one-off serve with' in the t/1304 TAP capture - deciding cell NOT evidenced" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          d3_line=$(grep -E '^(ok|not ok) [0-9]+ - D3: plain serve inside the project exits 0' /tmp/862-1304-issue862-serve-bind-persistence.tap.txt || true)
+          if [ -n "$d3_line" ]; then
+            echo "$d3_line" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## WARNING: no match for 'D3: plain serve inside the project exits 0' in the t/1304 TAP capture - deciding cell NOT evidenced" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "A skip-only green is not proof: a file whose skips equal its total proved nothing." >> "$GITHUB_STEP_SUMMARY"
+          echo "--- orphan serve sweep after the pack ---" >> "$GITHUB_STEP_SUMMARY"
+          orphans=$(ps -axo pid=,command= | grep -iE 'starman|plackup|Net::Server|d2 serve' | grep -v grep || true)
+          if [ -n "$orphans" ]; then
+            echo "ORPHAN SERVE PROCESSES STANDING:" >> "$GITHUB_STEP_SUMMARY"
+            echo "$orphans" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "no orphan serve processes standing (starman/plackup/Net::Server/d2 serve)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "--- final web record state (record fields + pid liveness) ---" >> "$GITHUB_STEP_SUMMARY"
+          found_record=0
+          while IFS= read -r rec; do
+            found_record=1
+            perl -MJSON::PP -e '
+              my $f = shift;
+              open my $fh, "<", $f or do { print "$f unreadable\n"; exit 0 };
+              local $/; my $t = <$fh>; close $fh;
+              my $d = eval { JSON::PP->new->decode($t) } or do { print "$f unparseable\n"; exit 0 };
+              my $pid = $d->{pid} || 0;
+              my $alive = ( $pid && kill 0, $pid ) ? 1 : 0;
+              printf "%s -> status=%s host=%s port=%s pid=%s pid_alive=%s\n",
+                $f, $d->{status} // "?", $d->{host} // "?", $d->{port} // "?", $pid, $alive;
+            ' "$rec" >> "$GITHUB_STEP_SUMMARY"
+          done < <(find "${TMPDIR:-/tmp}" /tmp -name web.json -maxdepth 8 2>/dev/null | sort -u)
+          if [ "$found_record" = "0" ]; then
+            echo "no web.json records left on disk at sweep time" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "--- web record watcher log ---" >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/862-record-watch.log >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "watcher log missing" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$capture_missing" != "0" ]; then
+            echo "TAP capture missing for at least one pack file - failing the job" >&2
+            exit 1
+          fi
