@@ -2281,6 +2281,11 @@ sub _spawn_bytes {
 # frame carrying 1002 through the bounded draining close, so
 # the close is on the wire before the transport ends and
 # nothing is routed on the way.
+# A client whose output overflow is already latched keeps
+# that ending: the same latch check the sibling loud closes
+# make - the close is the latched 4002 d2-overflow at its
+# server priority, not an ordinary 1002, and the counted
+# line above still lands either way.
 # Input: configuration, serving state, client record, and a
 #        short statement of the error shape.
 # Output: nothing.
@@ -2288,10 +2293,13 @@ sub _fail_frame_layer {
     my ( $cfg, $state, $client, $what ) = @_;
     _note_counted( $state, 'frame_errors',
         "a frame-layer protocol error ended the connection: $what" );
+    my $overflow = $client->{overflow} ? 1 : 0;
     _begin_draining_close(
-        $state, $client, 1002, '',
+        $state, $client,
+        $overflow ? 4002 : 1002,
+        $overflow ? 'd2-overflow' : '',
         ( $state->{cfg} || {} )->{liveness_seconds},
-        _monotonic_now() );
+        _monotonic_now(), $overflow );
     _flush_client( $state, $client );
     return;
 }
