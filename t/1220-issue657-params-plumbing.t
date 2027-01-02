@@ -1025,9 +1025,13 @@ my $seed_bookmark = sub {
 }
 
 # (b) The local-token bookmark by design (Sana): a saved
-# 127.0.0.1 target on the server _PORT carrying token= is this
-# dashboard itself, dispatched internal, never an external
-# redirect with the token stripped or leaked.
+# 127.0.0.1 target on the configured web port carrying
+# token= is this dashboard itself, dispatched internal,
+# never an external redirect with the token stripped or
+# leaked. Issue 864 D5 re-point (CodeRabbit round, Ryan's
+# adjudication): the port is staged through the
+# configuration, as production sets it - the handler keys
+# off the configured web port, never $ENV{_PORT}.
 {
     my $page = Developer::Dashboard::PageDocument->from_instruction(
         $instruction_for->(undef) );
@@ -1037,7 +1041,9 @@ my $seed_bookmark = sub {
     open my $fh, '>', $file or die "seed local bookmark: $!";
     print {$fh} "http://127.0.0.1:7899/?mode=render&q=one&extra=2&token=$token\n";
     close $fh or die "close local bookmark: $!";
-    local $ENV{_PORT} = '7899';
+    my $stored657 = $config->load_global;
+    my $prior657 = ref( $stored657->{web} ) eq 'HASH' ? $stored657->{web}{port} : undef;
+    $config->save_global_web_settings( port => 7899 );
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my ( $r, $e ) = $request->( path => '/app/local657' );
     my $body = $r ? $r->[1] : '';
@@ -1048,6 +1054,14 @@ my $seed_bookmark = sub {
         $canonical->( { q => 'one', extra => '2' } ),
         '657 params: that internal render sees the ordinary pairs exact, no token or mode in params()' )
       or diag 'seen ' . $seen->( $dumped->($body) );
+    if ( defined $prior657 ) {
+        $config->save_global_web_settings( port => $prior657 );
+    }
+    else {
+        my $stored = $config->load_global;
+        delete $stored->{web}{port} if ref( $stored->{web} ) eq 'HASH';
+        $config->save_global($stored);
+    }
 }
 
 done_testing();
