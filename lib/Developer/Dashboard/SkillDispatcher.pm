@@ -2384,7 +2384,25 @@ sub skill_ajax_route_spec {
 sub resolve_custom_route_path {
     my ( $self, $path ) = @_;
     return if !defined $path || $path eq '';
-    for my $spec ( reverse $self->_runtime_custom_route_specs ) {
+    my @runtime_specs = $self->_runtime_custom_route_specs;
+    my %kind_rank = ( app => 0, ajax => 1, js => 2, css => 3, others => 4 );
+    my %layer_rank;
+    my $next_layer = 0;
+    for my $spec (@runtime_specs) {
+        my $file = $spec->{source_file} || '';
+        $layer_rank{$file} = $next_layer++ if !exists $layer_rank{$file};
+    }
+    my $position = 0;
+    my @ordered =
+      map { $_->[0] }
+      sort {
+             $layer_rank{ $b->[1] } <=> $layer_rank{ $a->[1] }
+          || $a->[2] <=> $b->[2]
+          || $a->[3] <=> $b->[3]
+      }
+      map { [ $_, $_->{source_file} || '', $kind_rank{ $_->{kind} || '' } // 5, $position++ ] }
+      @runtime_specs;
+    for my $spec (@ordered) {
         return $spec if $spec->{path} eq $path;
         return $spec if grep { $_ eq $path } @{ $spec->{aliases} };
     }
@@ -2401,6 +2419,23 @@ sub resolve_custom_route_path {
     return;
 }
 
+# _routes_file_is_flat($routes_file)
+# Says whether one routes.json file uses the flat public-path schema
+# (any top-level key starting with a slash) rather than the typed
+# kind-section schema. The loader forbids mixing the two in one file.
+# Input: absolute routes.json file path.
+# Output: true value when the file is flat, false value otherwise.
+sub _routes_file_is_flat {
+    my ( $self, $routes_file ) = @_;
+    open my $fh, '<', $routes_file or return 0;
+    local $/;
+    my $json_text = <$fh>;
+    close $fh;
+    my $payload = eval { decode_json($json_text) };
+    return 0 if $@ || ref($payload) ne 'HASH';
+    return ( grep { m{\A/} } keys %{$payload} ) ? 1 : 0;
+}
+
 # _runtime_custom_route_specs()
 # Loads runtime-level config/routes.json custom route metadata across every
 # participating DD-OOP-LAYER config root.
@@ -2412,6 +2447,8 @@ sub _runtime_custom_route_specs {
     return () if !$paths || !$paths->can('config_layers');
 
     my @specs;
+    my %claimed_paths;
+    my %claimed_targets;
     for my $config_root ( $paths->config_layers ) {
         my $routes_file = File::Spec->catfile( $config_root, 'routes.json' );
         next if !-f $routes_file;
@@ -2419,12 +2456,37 @@ sub _runtime_custom_route_specs {
         for my $kind (qw(app ajax js css others)) {
             my $kind_routes = $payload->{$kind};
             for my $target ( sort keys %{$kind_routes} ) {
-                push @specs, $self->_normalize_skill_route_spec(
+                my $spec = $self->_normalize_skill_route_spec(
                     kind        => $kind,
                     routes_file => $routes_file,
                     spec        => $kind_routes->{$target},
                     target      => $target,
                 );
+                # Issue 866 D4: a runtime path or alias claimed by two
+                # different runtime layers dies, as a duplicate path
+                # inside one skill already does. Claims inside one
+                # layer stand: one path declared under several kinds
+                # of that layer is resolved by the kind order, not
+                # refused.
+                for my $route_path ( $spec->{path}, @{ $spec->{aliases} } ) {
+                    my $claimed = $claimed_paths{$route_path};
+                    die "Duplicate runtime route path '$route_path' in $routes_file (already declared in $claimed)"
+                      if $claimed && $claimed ne $routes_file;
+                    $claimed_paths{$route_path} = $routes_file;
+                }
+                # Target claims bind flat-sourced entries only: a flat
+                # file's own duplicate-target death extends across
+                # runtime layers, while a typed entry's target is its
+                # identity, and two layers may declare two paths for
+                # the same typed target (t/41's standing shape).
+                if ( $self->_routes_file_is_flat($routes_file) ) {
+                    my $target_key = "$kind:$target";
+                    my $claimed_target = $claimed_targets{$target_key};
+                    die "Duplicate runtime route target '/$kind/$target' in $routes_file (already declared in $claimed_target)"
+                      if $claimed_target && $claimed_target ne $routes_file;
+                    $claimed_targets{$target_key} = $routes_file;
+                }
+                push @specs, $spec;
             }
         }
     }
