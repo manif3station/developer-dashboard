@@ -12,10 +12,17 @@ use Local::WebSocketProbe;
 # Item 80, Hugo scan loop F3 and the PR 200 Q round: the frame
 # parser's protocol strictness. A client frame that arrives
 # unmasked, or with any RSV bit set, or carrying a reserved opcode,
-# is a protocol error under RFC 6455 and closes the connection, the
-# same treatment an over-cap frame already gets; a properly masked
-# frame with RSV clear and a known opcode is handled exactly as
-# before.
+# is a protocol error under RFC 6455 and closes the connection; a
+# properly masked frame with RSV clear and a known opcode is
+# handled exactly as before.
+#
+# Updated by issue 869 (Ryan's ruling, ticket comment 8281030809):
+# the close is no longer a bare socket drop. A frame-layer error
+# is answered with a close frame carrying 1002 before the
+# connection closes, and the drop is logged and counted on the
+# counted-drop pattern - the silent half of that contract is
+# pinned in t/1311; this file pins the close frame itself on the
+# three shapes it has always owned.
 
 my $LOADED = eval { require Developer::Dashboard::WebSocket; 1 };
 
@@ -34,6 +41,28 @@ sub envelope_parts {
         defined $env->{payload} && !ref $env->{payload} ? $env->{payload} : '__NOT_A_TEXT_PAYLOAD__' );
 }
 
+# Every frame until a close, the socket ending, or the window,
+# and the code a close frame carries (issue 869: the close frame
+# is the point - a bare drop returns no frames at all).
+sub drain {
+    my ( $sock, $seconds ) = @_;
+    my @frames;
+    my $end = time() + ( $seconds // 5 );
+    while ( time() < $end ) {
+        my ( $op, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, $end - time() );
+        last if !defined $op;
+        push @frames, [ $op, $payload ];
+        last if $op == 8;
+    }
+    return \@frames;
+}
+sub close_code {
+    my ($frames) = @_;
+    my ($c) = grep { $_->[0] == 8 } @$frames;
+    return undef if !$c;
+    return length( $c->[1] ) >= 2 ? unpack( 'n', substr( $c->[1], 0, 2 ) ) : 'none';
+}
+
 my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
@@ -49,7 +78,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'server did not start', 5 if !$started;
+    skip 'server did not start', 9 if !$started;
 
     # Control: a properly masked frame is routed and answered on its
     # merits - here, the named refusal for an unknown collector,
@@ -66,20 +95,29 @@ SKIP: {
 
     # RFC 6455 section 5.3: a server must close on an unmasked client
     # frame. The same subscription sent unmasked is a protocol error,
-    # not a routed message.
+    # not a routed message - and since issue 869 the error is
+    # answered with a 1002 close frame before the connection closes,
+    # never a bare drop.
     {
         my ( $sock, undef ) = Local::WebSocketProbe::ws_handshake($port);
         Local::WebSocketProbe::ws_send_frame( $sock, masked => 0, payload => 'ws:collector:nope' );
+        my $frames = drain( $sock, 5 );
+        is( close_code($frames) // 'none', '1002',
+            'an unmasked client frame is answered with a 1002 close frame' );
         ok( Local::WebSocketProbe::ws_socket_closed( $sock, 5 ),
             'an unmasked client frame closes the connection' );
         close $sock;
     }
 
     # The RSV bits have no negotiated meaning here: any set RSV bit
-    # is a protocol error and closes the connection.
+    # is a protocol error and closes the connection, with the same
+    # 1002 close frame first.
     {
         my ( $sock, undef ) = Local::WebSocketProbe::ws_handshake($port);
         Local::WebSocketProbe::ws_send_frame( $sock, rsv => 1, payload => 'ws:collector:nope' );
+        my $frames = drain( $sock, 5 );
+        is( close_code($frames) // 'none', '1002',
+            'a client frame with an RSV bit set is answered with a 1002 close frame' );
         ok( Local::WebSocketProbe::ws_socket_closed( $sock, 5 ),
             'a client frame with an RSV bit set closes the connection' );
         close $sock;
@@ -88,10 +126,14 @@ SKIP: {
     # The reserved opcodes (3 to 7 and 11 to 15) name no frame this
     # protocol speaks: an unknown opcode is a protocol error under
     # RFC 6455 and closes the connection, not a frame to strip and
-    # step over. One case from each reserved range.
+    # step over - again with the 1002 close frame first. One case
+    # from each reserved range.
     for my $opcode ( 3, 11 ) {
         my ( $sock, undef ) = Local::WebSocketProbe::ws_handshake($port);
         Local::WebSocketProbe::ws_send_frame( $sock, opcode => $opcode, payload => 'x' );
+        my $frames = drain( $sock, 5 );
+        is( close_code($frames) // 'none', '1002',
+            "a reserved-opcode frame (opcode $opcode) is answered with a 1002 close frame" );
         ok( Local::WebSocketProbe::ws_socket_closed( $sock, 5 ),
             "a reserved-opcode frame (opcode $opcode) closes the connection" );
         close $sock;
@@ -111,7 +153,8 @@ t/1050-websocket-frame-strictness.t - pins for the WebSocket frame parser's prot
 
 Prove that the frame parser treats an unmasked client frame, or a
 client frame with any RSV bit set, as a protocol error that closes
-the connection - and that a properly masked frame with RSV clear is
+the connection - answered first with a close frame carrying 1002
+(issue 869) - and that a properly masked frame with RSV clear is
 handled exactly as before.
 
 =head1 WHY IT EXISTS
@@ -125,9 +168,11 @@ were stripped and stepped over, where the RFC makes an unknown
 opcode a protocol error. Leniency at the frame layer is where
 protocol confusion starts: an unmasked frame is how a non-browser
 sender or a confused peer ends up speaking a dialect the rest of
-the stack did not agree to. These pins hold the strict reading,
-with the over-cap frame's existing drop as the model for the
-treatment.
+the stack did not agree to. These pins hold the strict reading.
+Issue 869 later found the treatment itself silent - the drop
+carried no close frame, no log and no counter - and its ruling
+made the close loud: a 1002 close frame on the wire first, the
+counted log line pinned in t/1311.
 
 =head1 WHEN TO USE
 
@@ -149,12 +194,15 @@ the close watch.
 The control sends a masked subscription for an unknown collector and
 expects the named refusal; the cases send the same subscription
 unmasked and with RSV1 set, and one frame each at reserved opcodes
-3 and 11, and expect the connection to close instead of an answer.
+3 and 11, and expect a 1002 close frame and then the connection to
+close instead of an answer.
 
 =head1 EXPECTED STATE
 
 Against the lenient parser the strictness cases fail (the frames
 are routed and answered or silently consumed, and the connections
-stay open); with the strict reading, every assertion passes.
+stay open); against a strict parser that still drops silently, the
+1002 close-frame assertions fail while the close assertions pass;
+with the full issue 869 reading, every assertion passes.
 
 =cut
