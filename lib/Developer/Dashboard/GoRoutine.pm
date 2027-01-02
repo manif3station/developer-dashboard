@@ -513,6 +513,38 @@ sub _import_caller_is_compiling {
 my %ROUTINES;
 my $NEXT_ROUTINE_ID = 0;
 
+# Issue 868 (defect 1): plain go() routines run on engine threads
+# and never enter %ROUTINES, so the END drain used to abandon any
+# plain routine still running at exit. The drain's accounting is
+# a process-global engine waitgroup counter: go() moves it up
+# before the start (and back down on either failure road), the
+# routine's wrapper moves it down when the callback finishes,
+# and the END drain waits (inside the same 30 second bound as
+# triggered routines) for the counter to reach zero. A counter
+# is shared by every interpreter in the process, so a plain
+# routine started by another plain routine is accounted in its
+# parent's clone exactly as on the main interpreter (Ruth's
+# hostile-read gap at 2d357c5c); it has no capacity and no send
+# for a caller to park in, and its moves are checked at the
+# call, so a registration cannot be lost in silence (Ruth's
+# registry-capacity verdict at 1de514c2). Standing engine
+# threads that are not plain routines - a context watcher is
+# the standing example - never move the counter, so the drain
+# never waits for them (Ruth's PR 890 watcher premise).
+my $PLAIN_DRAIN_WG = 'plain-drain-wg:';
+# While the END drain runs, this holds its deadline: pump()
+# clamps every wait it is asked for to what is left of the
+# bound, so a deadline falling inside a nested pump's wait is
+# delivered when the clamped wait returns, not when the
+# callback's own wait would have ended (Ruth's PR 890
+# nested-wait premise).
+my $_DRAIN_DEADLINE_AT;
+
+# Issue 868 (defect 2): set when the END drain's own alarm cuts a
+# callback that was holding the drain past its deadline. pump()
+# and _dispatch_routine() stop dispatching as soon as this stands.
+my $_DRAIN_EXPIRED = 0;
+
 # Nesting depth of pump(): a callback that sends on a channel pumps to
 # let the receiver run, and that pump can dispatch another callback
 # that sends again. Without a bound that recursion grows until the
@@ -669,6 +701,22 @@ sub go (&;$) {
     # callback with no data, strand a pending record that hangs the
     # END drain, or move a timer deadline. Unknown keys were never
     # read and still are not.
+    # Issue 868 (defect 4): an unknown option key used to be dropped
+    # unread by the snapshot below, so a misspelled trigger (afetr
+    # for after) silently became a plain routine and the intended
+    # timer never existed. Refuse any key outside the known set,
+    # naming it, whether its value is defined or undef, alone or
+    # beside a valid key, before anything is registered or run.
+    # Only the key names are read here, never an unknown key's
+    # value, so the 635 single-read discipline for values stands.
+    my @unknown_keys = sort grep {
+        my $k = $_;
+        !grep { $_ eq $k } qw(repeat after every readable writable pid)
+    } keys %$opts;
+    die "go() unknown option '$unknown_keys[0]'"
+        . " (known options: repeat after every readable writable pid)"
+        if @unknown_keys;
+
     $opts = { map { $_ => $opts->{$_} }
           qw(repeat after every readable writable pid) };
 
@@ -704,10 +752,36 @@ sub go (&;$) {
     # pid) are services: they keep the main-thread dispatch below,
     # which is also what the product's one go() call site uses.
     if ( !$triggered_call ) {
-        my $rc = _eng_go($code);
-        die "go() could not start an engine thread "
-            . "(this perl may have been built without interpreter threads)"
-            if $rc != 0;
+        my $wg = $PLAIN_DRAIN_WG . $$;
+        # The counter moves up before the start and back down on
+        # either failure road - the designed rc failure and an
+        # _eng_go throw (Ruth's premise judgement on PR 887) - so
+        # it counts exactly the plain routines that are running,
+        # and a failed registration dies at the call rather than
+        # dropping a routine from the drain's accounting.
+        my ( $wrc, undef ) = _eng_wg_add( $wg, 1 );
+        die "go() could not register a plain routine "
+            . "for the exit drain"
+            if $wrc != 0;
+        my $wrapped = sub {
+            my $err = do {
+                local $@;
+                eval { $code->(); 1 } ? undef : $@;
+            };
+            _eng_wg_add( $wg, -1 );
+            die $err if defined $err && length $err;
+        };
+        my $rc = eval { _eng_go($wrapped) };
+        if ($@) {
+            my $err = $@;
+            _eng_wg_add( $wg, -1 );
+            die $err;
+        }
+        if ( $rc != 0 ) {
+            _eng_wg_add( $wg, -1 );
+            die "go() could not start an engine thread "
+                . "(this perl may have been built without interpreter threads)";
+        }
         return;
     }
 
@@ -765,12 +839,23 @@ sub go (&;$) {
 # invoked through _ev_invoke_callback, which scopes exit() to the routine.
 sub _dispatch_routine {
     my ($id) = @_;
+    return 0 if $_DRAIN_EXPIRED;
     my $rec = $ROUTINES{$id};
     return 0 unless $rec && $rec->{state} eq 'pending';
     $rec->{state} = 'running';
     local $_DISPATCHING_ID = $id;
     my $err = _ev_invoke_callback($rec->{cb});
     $rec = $ROUTINES{$id};
+    # Issue 868 (defect 2): the END drain deadline, raised by the
+    # drain's own alarm inside a callback that was holding exit
+    # past the bound. The routine is finished as killed and the
+    # drain stops dispatching at once; this is not a failure of
+    # the callback, so it is judged before the failure branch.
+    if (defined $err && $err =~ /\A__GOROUTINE_DRAIN_DEADLINE__/) {
+        $_DRAIN_EXPIRED = 1;
+        _finish_routine($id, 'killed') if $rec;
+        return 1;
+    }
     if (!defined $err) {
         if ($rec && $rec->{cancel_requested}) {
             _finish_routine($id, $rec->{cancel_kind} || 'killed');
@@ -849,6 +934,19 @@ sub pump {
         }
     }
 
+    # While the END drain runs, no wait may run past its
+    # deadline: a nested pump inside a drain-dispatched callback
+    # would otherwise sleep through the drain's alarm for the
+    # whole span of its own wait argument.
+    if ( defined $_DRAIN_DEADLINE_AT ) {
+        my $rem_ms = int( ( $_DRAIN_DEADLINE_AT - $now ) * 1000 );
+        $rem_ms = 0 if $rem_ms < 0;
+        if ( $wait_ms < 0 || $rem_ms < $wait_ms ) {
+            $wait_ms          = $rem_ms;
+            $timeout_bound_at = undef;
+        }
+    }
+
     my $progress = 0;
     # Dispatch one due routine at a time: _ev_wait consumes a trigger
     # when it returns its id, so taking a batch up front would leave
@@ -857,9 +955,11 @@ sub pump {
     # finds nothing. Re-waiting with a zero bound after each dispatch
     # picks up anything already due without blocking again.
     while (1) {
+        last if $_DRAIN_EXPIRED;
         # Routines made ready by a channel send or close have no
         # C-level trigger, so dispatch them before waiting for one.
         while (@READY_ROUTINES) {
+            last if $_DRAIN_EXPIRED;
             my $rid = shift @READY_ROUTINES;
             $progress += _dispatch_routine($rid) ? 1 : 0;
         }
@@ -900,6 +1000,7 @@ sub pump {
             else {
                 _dispatch_routine($signed);
             }
+            last if $_DRAIN_EXPIRED;
         }
         $wait_ms = 0;
     }
@@ -2151,9 +2252,30 @@ END {
     # not abort it, so the clock-touching drain runs inside an eval.
     eval {
         my $deadline = _ev_now() + 30;
+        # Issue 868 (defect 2): the deadline used to be read only
+        # between pump() calls, so one callback blocking inside a
+        # pump held exit for its whole length (45s against the 30s
+        # bound, or forever). The drain now arms its own alarm for
+        # the bound: the handler dies with the drain token, which
+        # interrupts a callback blocked in a sleep or a wait, is
+        # caught by _ev_invoke_callback as that routine's error,
+        # and is judged in _dispatch_routine, which finishes the
+        # routine as killed and stops the drain dispatching. A
+        # token raised anywhere else in the drain ends it through
+        # this eval. The handler and the timer are local to the
+        # drain and are disarmed before it ends.
+        local $SIG{ALRM} = sub { die "__GOROUTINE_DRAIN_DEADLINE__\n" };
+        Time::HiRes::alarm(30);
+        $_DRAIN_DEADLINE_AT = $deadline;
+        # The loop runs in its own eval so the alarm is disarmed
+        # on every way out, including an unrelated death escaping
+        # the loop (Ruth's hostile-read observation at 2d357c5c):
+        # a live leftover alarm would otherwise fire during the
+        # remaining destruction with its handler already restored.
+        eval {
         while (1) {
+            last if $_DRAIN_EXPIRED;
             my @pending = grep { $_->{state} eq 'pending' } values %ROUTINES;
-            last unless @pending;
             # A callback dispatched during the drain can register a new
             # repeating routine; cancel it too, or the drain would pump
             # for its timer until the deadline instead of finishing.
@@ -2162,11 +2284,31 @@ END {
                 _cancel_routine($rec->{id}, 'killed');
             }
             @pending = grep { $_->{state} eq 'pending' } values %ROUTINES;
-            last unless @pending;
+            # Issue 868 (defect 1): plain routines are drained too.
+            # The waitgroup counter is the whole witness: a zero
+            # move reads it without changing it, and it counts
+            # plain routines on every interpreter in the process,
+            # nested ones included, and nothing else.
+            my ( undef, $plain_left ) = _eng_wg_add(
+                $PLAIN_DRAIN_WG . $$, 0 );
+            $plain_left = 0 if !defined $plain_left || $plain_left < 0;
+            last unless @pending || $plain_left;
             my $remaining = $deadline - _ev_now();
             last if $remaining <= 0;
-            pump($remaining);
+            if (@pending) {
+                pump($remaining);
+            }
+            else {
+                # Plain routines run on their own engine threads;
+                # a short service pump keeps triggered work moving
+                # while the drain waits for them to finish.
+                pump(0.005);
+            }
         }
+        1;
+        };
+        Time::HiRes::alarm(0);
+        $_DRAIN_DEADLINE_AT = undef;
         1;
     };
 }
@@ -2467,7 +2609,11 @@ are the whole surface.
 
 C<go(sub { ... }, \%opts)> adds a trigger: C<after> for a one-shot
 timer, C<every> for a repeating timer, C<readable> / C<writable> for
-IO readiness, C<pid> for process exit. A call with triggers is a
+IO readiness, C<pid> for process exit. The known option keys are
+exactly C<repeat>, C<after>, C<every>, C<readable>, C<writable> and
+C<pid>: any other key dies at the call, naming the key, so a
+misspelled trigger can never silently become a plain routine.
+A call with triggers is a
 service routine and keeps its main-thread dispatch; only a plain
 call, with no triggers, is dispatched to the parallel engine.
 
@@ -2536,19 +2682,16 @@ must finish before the program continues or exits.  It waits until no finite
 routine is still running.  Repeating routines (a repeating timer, the accept loop)
 are services, not tasks, and are not waited for.  At normal process exit an
 END block cancels repeating routines and drains pending triggered
-routines against a 30 second deadline, checked only between pump
-calls and not between callbacks: one pump call can dispatch every
-ready and due callback, and any that become due while it runs, well
-past the deadline even where every callback returns, and a triggered
-callback that blocks after dispatch never returns to that check, so
-it can hang process exit indefinitely.
-A plain C<go> routine never registers
-in the table that drain reads, so a plain routine started and never waited
-for is abandoned at exit, its work unfinished: that is a defect, and
-C<wait_all()> - which does wait for plain engine routines, and for routines
-started during the wait, within the limits under L</wait_all> - is the
-way round it today.  C<POSIX::_exit> skips
-the drain, as before.
+routines and plain C<go> routines alike against a 30 second
+deadline.  The deadline binds inside the drain, not only between
+pump calls: the drain arms its own alarm for the bound, so a
+callback that blocks after dispatch is cut at the deadline and
+the remaining due callbacks are not dispatched, and a plain
+routine still running at the deadline is left behind as before.
+C<wait_all()> - which waits for plain engine routines, and for
+routines started during the wait, within the limits under
+L</wait_all> - remains the explicit barrier before exit.
+C<POSIX::_exit> skips the drain, as before.
 
 =head1 NATIVE PROCESSES
 
@@ -2999,13 +3142,12 @@ that routine blocks on a later main-thread timer: the next pass
 joins the routine before the timer can fire, so the main thread
 waits on a thread that is waiting on the main thread.
 At normal process exit an END block cancels repeating routines
-and drains pending triggered routines against a 30 second
-deadline checked only between pump calls, not between callbacks,
-so one pump call can dispatch every ready and due callback well
-past the deadline, and a callback that blocks after dispatch can
-hang exit indefinitely; a plain
-C<go> routine is not in that drain at all and is abandoned at
-exit if never waited for. See DESCRIPTION. For waiting on one
+and drains pending triggered routines and plain C<go> routines
+alike against a 30 second deadline that binds inside the drain:
+a callback blocking past the deadline is cut there and no
+further callbacks are dispatched, and a plain routine still
+running at the deadline is left behind. See DESCRIPTION.
+For waiting on one
 named set of routines rather
 than everything, see C<waitgroup>.
 
