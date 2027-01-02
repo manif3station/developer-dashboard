@@ -4930,6 +4930,10 @@ sub _run_capture {
 # says ok, 1 when it does not - where _run_capture's blanket
 # exit-0 expectation pinned the pre-867 doctor, which exited 0
 # unconditionally. One assertion per run, as _run_capture made.
+# The decode is eval-guarded (Gitar's review of the vehicle PR,
+# 2 Jan 2027): doctor output that is not a JSON report records a
+# failing assertion carrying the run's exit code and stderr
+# instead of dying inside the decode and aborting the whole file.
 sub _run_doctor {
     my ($cmd) = @_;
     my ( $stdout, $stderr, $exit_code, $timed_out ) = _run_capture_with_exit($cmd);
@@ -4937,7 +4941,14 @@ sub _run_doctor {
         ok( 0, "command timed out after $COMMAND_TIMEOUT_SECONDS seconds and was killed: $cmd" );
         return {};
     }
-    my $report = json_decode($stdout);
+    my $report = eval { json_decode($stdout) };
+    my $decode_error = $@;
+    if ( $decode_error || ref $report ne 'HASH' ) {
+        ok( 0, "doctor output is a JSON report (exit $exit_code): $cmd" );
+        diag("doctor stderr: $stderr");
+        diag("doctor decode error: $decode_error") if $decode_error;
+        return {};
+    }
     is( $exit_code, $report->{ok} ? 0 : 1, "doctor process exit follows its report: $cmd" );
     return $report;
 }
