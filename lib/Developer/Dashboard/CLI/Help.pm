@@ -309,6 +309,59 @@ my %OPTIONS = (
     'docker development'      => [],
 );
 
+# Value-taking spellings per command, keyed exactly as %OPTIONS and
+# holding only the spellings whose real parser spec takes a value:
+# the Getopt::Long '=s'/'=i' forms in the command parsers ('o|output=s'
+# for the files family, 'host=s'/'port=i'/'workers=i' for the lifecycle,
+# collector and serve roads, 'tail|n=i' for the log roads, and so on).
+# Boolean specs ('fix!' for doctor, 'dry-run!' for housekeeper, the
+# serve 'ssl!'/'editor!'/'foreground!' family) take no value and stay
+# out, as do optional-value specs (':s', such as the add roads'
+# 'c|create:s'), which never consume the following token. The trailing
+# help recovery consults this table, through _option_takes_value(), when
+# it decides whether the token after an option is that option's value.
+my %VALUE_OPTIONS = (
+    ask                   => [qw(--model -m --file -f)],
+    api                   => [qw(--key --output -o)],
+    'api ls'              => [qw(--key --output -o)],
+    'api add'             => [qw(--key --secret --maybe-secret --route --output -o)],
+    'api rm'              => [qw(--key --route --output -o)],
+    'docker compose'      => [qw(--addon --mode --service --project)],
+    'file locate'         => [qw(--output -o)],
+    'file add'            => [qw(--output -o)],
+    'file del'            => [qw(--output -o)],
+    'file list'           => [qw(--output -o)],
+    files                 => [qw(--output -o)],
+    'path locate'         => [qw(--output -o)],
+    'path add'            => [qw(--output -o)],
+    'path del'            => [qw(--output -o)],
+    'path rm'             => [qw(--output -o)],
+    'path list'           => [qw(--output -o)],
+    paths                 => [qw(--output -o)],
+    ps1                   => [qw(--jobs --cwd --mode --max-age --width)],
+    'restart web'         => [qw(--output -o --host --port --workers)],
+    restart               => [qw(--output -o --host --port --workers)],
+    'stop web'            => [qw(--output -o --host --port --workers)],
+    stop                  => [qw(--output -o --host --port --workers)],
+    'log web'             => [qw(-n --tail)],
+    log                   => [qw(-n --tail)],
+    'collector list'      => [qw(--output -o)],
+    'collector log'       => [qw(-n --tail)],
+    'collector stop'      => [qw(--output -o --host --port --workers)],
+    'collector restart'   => [qw(--output -o --host --port --workers)],
+    'serve logs'          => [qw(-n --tail)],
+    'serve workers'       => [qw(--host --port)],
+    serve                 => [qw(--host --port --workers)],
+    'skills install'      => [qw(--branch -b --output -o)],
+    'skills uninstall'    => [qw(--output -o)],
+    'skills enable'       => [qw(--output -o)],
+    'skills disable'      => [qw(--output -o)],
+    'skills list'         => [qw(--output -o)],
+    'skills usage'        => [qw(--output -o)],
+    of                    => [qw(--line --editor)],
+    'open-file'           => [qw(--line --editor)],
+);
+
 # command_names()
 # Returns the public names backed by managed internal CLI helpers.
 # Input: none.
@@ -408,6 +461,41 @@ sub help_request_text {
     die $error;
 }
 
+# _option_spelling($command, $option)
+# Resolves one option token, already stripped of any "=value", to the
+# full spelling the command's parser would accept for it: the token
+# itself when it is an exact known spelling, or the one known long
+# spelling it abbreviates - the unambiguous abbreviation the parsers
+# accept under Getopt::Long's auto_abbrev. An unknown token and an
+# ambiguous abbreviation resolve to nothing.
+# Input: command name or path, option token without any "=value".
+# Output: the resolved full spelling, or undef when none resolves.
+sub _option_spelling {
+    my ( $command, $option ) = @_;
+    return if !defined $command || !defined $option || $option !~ /\A-/;
+    my @all = options_for( _canonical_command($command) );
+    return $option if grep { $_ eq $option } @all;
+    return if $option !~ /\A--./;
+    my @matches = grep { /\A--/ && index( $_, $option ) == 0 } @all;
+    return @matches == 1 ? $matches[0] : undef;
+}
+
+# _option_takes_value($command, $option)
+# Judges whether one option token, already stripped of any "=value",
+# takes a separate value token for the command, following the real
+# parsers: its resolved spelling stands in the command's value-taking
+# spec (%VALUE_OPTIONS). A boolean option, an ambiguous abbreviation
+# and an unknown option never take the following token as a value.
+# Input: command name or path, option token without any "=value".
+# Output: true when the option takes a separate value token.
+sub _option_takes_value {
+    my ( $command, $option ) = @_;
+    my $spelling = _option_spelling( $command, $option );
+    return 0 if !defined $spelling;
+    my @values = @{ $VALUE_OPTIONS{ _canonical_command($command) } || [] };
+    return ( grep { $_ eq $spelling } @values ) ? 1 : 0;
+}
+
 # help_request(%args)
 # Detects explicit help syntax before the requested command can run.
 # Input: command name and argument array reference.
@@ -498,16 +586,19 @@ sub help_request {
         # empty and the invocation used to print the root help with the
         # action named nowhere and exit 0 (d2 files --bogus867 zzz867
         # help). Recover the first positional after such an option as
-        # the action, so the fallback names it. A known option keeps
-        # its value: the token after it is a value, never an action -
-        # and the same holds for a known option the recovery scan
-        # meets on its way to that positional.
-        my %known_option = map { $_ => 1 } options_for( _canonical_command($command) );
+        # the action, so the fallback names it. A known option is
+        # never the unknown one the scan starts from, in its exact
+        # spelling or as an unambiguous abbreviation of it. An option
+        # the scan meets on its way keeps its value only when its own
+        # spec takes one: the token after a value-taking option, in
+        # either spelling, is a value, never an action - while a
+        # boolean option leaves the token after it readable as the
+        # positional action.
         for my $index ( 0 .. $#before ) {
             my $token = $before[$index];
             next if !defined $token || $token !~ /^-/;
             ( my $option = $token ) =~ s/=.*\z//s;
-            next if $known_option{$option};
+            next if defined _option_spelling( $command, $option );
             my $later = $index + 1;
             while ( $later <= $#before ) {
                 my $candidate = $before[$later];
@@ -516,7 +607,8 @@ sub help_request {
                 if ( $candidate =~ /^-/ ) {
                     ( my $met_option = $candidate ) =~ s/=.*\z//s;
                     $later++
-                      if $known_option{$met_option} && $candidate !~ /=/;
+                      if $candidate !~ /=/
+                      && _option_takes_value( $command, $met_option );
                     next;
                 }
                 @path = ($candidate);
