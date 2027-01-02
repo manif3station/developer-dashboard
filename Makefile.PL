@@ -226,8 +226,12 @@ sub _program_in_path {
 
 # _linux_menu_helper_unavailable_reason()
 # Checks whether the Linux System Menu helper's compile-time pkg-config modules exist.
+# The probe still runs on every Linux configure (issue 871), so the
+# decision not to build the unsupported Linux helper is taken with
+# the modules' presence probed, never assumed; its result no
+# longer selects a build.
 # Input: none; reads PATH and runs pkg-config when available.
-# Output: a visible reason string when the optional helper cannot be built, or undef.
+# Output: a visible reason string when the modules cannot be found, or undef.
 sub _linux_menu_helper_unavailable_reason {
     my $pkg_config = _program_in_path('pkg-config');
     return 'pkg-config was not found on PATH' if !defined $pkg_config;
@@ -260,17 +264,22 @@ sub postamble {
     my ( $helper_source, $helper_compile, $helper_unavailable_reason );
     my $helper_unsupported_os;
     if ( $^O eq 'linux' ) {
-        $helper_source = 'native/system_menu_helper_linux.c';
-        $helper_compile = q{$(CC) $(CCFLAGS) -Werror=deprecated-declarations -o "$@" native/system_menu_helper_linux.c `pkg-config --cflags --libs ayatana-appindicator3-0.1 gtk+-3.0`};
-        $helper_unavailable_reason = _linux_menu_helper_unavailable_reason();
+        # Issue 871: the Linux helper is not a supported menu - the
+        # supported system menu is macOS only - so its source is
+        # never selected for a build and the platform takes the
+        # unsupported path below, like every other non-macOS
+        # platform. The pkg-config probe still runs, so the
+        # configure takes the same probe path it always took and
+        # the decision not to build is taken with the modules'
+        # presence probed, never assumed; the probe's result no
+        # longer selects a build.
+        _linux_menu_helper_unavailable_reason();
+        $helper_unsupported_os     = $^O;
+        $helper_unavailable_reason = "unsupported on $^O";
     }
     elsif ( $^O eq 'darwin' ) {
         $helper_source = 'native/system_menu_helper_mac.m';
         $helper_compile = q{$(CC) $(CCFLAGS) -fobjc-arc -Werror=deprecated-declarations -o "$@" native/system_menu_helper_mac.m -framework AppKit -framework Foundation};
-    }
-    elsif ( $^O eq 'MSWin32' ) {
-        $helper_source = 'native/system_menu_helper_win.c';
-        $helper_compile = q{$(CC) $(CCFLAGS) -o "$@" native/system_menu_helper_win.c -lshell32 -luser32 -lgdi32};
     }
     else {
         # Issue 312: an unsupported OS is not a configure stop. The
@@ -283,23 +292,12 @@ sub postamble {
     }
     my $helper_rules = q{};
     if ( defined $helper_unavailable_reason ) {
-        if ( defined $helper_unsupported_os ) {
-            if ( ( $ENV{DD_REQUIRE_SYSTEM_MENU_HELPER} // q{} ) eq '1' ) {
-                die "Required System Menu native helper is unsupported "
-                  . "on $helper_unsupported_os\n";
-            }
-            print "Optional System Menu native helper was not built: "
-              . "the helper is unsupported on $helper_unsupported_os.\n";
+        if ( ( $ENV{DD_REQUIRE_SYSTEM_MENU_HELPER} // q{} ) eq '1' ) {
+            die "Required System Menu native helper is unsupported "
+              . "on $helper_unsupported_os\n";
         }
-        else {
-            my $install_hint = 'Install pkg-config, libayatana-appindicator3-dev, and libgtk-3-dev.';
-            if ( ( $ENV{DD_REQUIRE_SYSTEM_MENU_HELPER} // q{} ) eq '1' ) {
-                die "Required Linux System Menu helper cannot be built: "
-                  . "$helper_unavailable_reason. $install_hint\n";
-            }
-            print "Optional Linux System Menu helper was not built: "
-              . "$helper_unavailable_reason. $install_hint\n";
-        }
+        print "Optional System Menu native helper was not built: "
+          . "the helper is unsupported on $helper_unsupported_os.\n";
     }
     else {
         my $helper_target = '$(INST_ARCHAUTODIR)/' . $helper_name;
@@ -375,14 +373,17 @@ version metadata, executable scripts, XS extension sources, shared assets, and
 repository metadata. Its MakeMaker postamble installs private command helpers
 and removes its generated local-library launcher during C<make clean>.
 
-On Linux, the System Menu helper is built when C<pkg-config> can find the
-Ayatana AppIndicator3 and GTK3 development modules. If either module is absent,
-configuration prints a notice and omits that optional helper target so CPAN
-testers can build and test the distribution without desktop development
-headers. The System Menu feature still reports a missing helper when invoked.
-Set C<DD_REQUIRE_SYSTEM_MENU_HELPER=1> to make missing modules a configuration
-failure; the Linux coverage workflow uses this setting so its native helper
-check cannot be skipped.
+The System Menu helper is built on macOS only, the one supported
+system menu platform. On every other platform - Linux and Windows
+included - configuration prints a notice and omits the helper
+target, so CPAN testers can build and test the distribution
+without desktop development headers; the unsupported Linux and
+Windows helper sources are not shipped in the distribution and
+are never selected for a build. The System Menu feature still
+reports a missing helper when invoked. Set
+C<DD_REQUIRE_SYSTEM_MENU_HELPER=1> to make an unsupported platform
+a configuration failure, so a workflow that requires the native
+helper cannot silently skip its check.
 
 When local::lib modules are present under C<.perl5> or the current user's
 C<perl5> directory, the generated Makefile runs Perl commands through a small
