@@ -516,6 +516,78 @@ my $stale_rec = stage( 'staleok837',
       or diag "icon $item->{status} state $item->{state}";
 }
 
+# The two legs together (Sana's delta attack round 7):
+# every cell so far stages the flag alone or age alone,
+# so a combination-blind verdict - one that stands down
+# exactly when a record carries the flag AND an old
+# timestamp - passed whole. One combined cell per road,
+# a mark_stale record with an old timestamp, state and
+# icon judged beside the conjoined verdict.
+{
+    $store->set_indicator( 'bothok837',
+        status => 'ok', label => 'bothok837',
+        managed_by_collector => 1, updated_at => $now - 3600 );
+    $store->mark_stale('bothok837');
+    my ($rec) = grep { $_->{name} eq 'bothok837' } $store->list_indicators;
+    my $item = header_item($rec);
+    ok( $store->is_stale($rec) && $item->{state} eq 'stale'
+          && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $GREEN,
+        '837 both legs on the ok road: a record stale by the flag and by age together presents the stale state and icon, not the fresh green - a combination-blind verdict that stands down when both legs hold reds here' )
+      or diag "icon $item->{status} state $item->{state}";
+}
+
+{
+    $store->set_indicator( 'botherr837',
+        status => 'error', label => 'botherr837',
+        managed_by_collector => 1, updated_at => $now - 3600 );
+    $store->mark_stale('botherr837');
+    my ($rec) = grep { $_->{name} eq 'botherr837' } $store->list_indicators;
+    my $item = header_item($rec);
+    ok( $store->is_stale($rec) && $item->{state} eq 'stale'
+          && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $RED,
+        '837 both legs on the error road: a record stale by the flag and by age together presents the stale state and icon, not the fresh red - a combination-blind verdict that stands down when both legs hold reds here' )
+      or diag "icon $item->{status} state $item->{state}";
+}
+
+{
+    $store->set_indicator( 'bothrun837',
+        status => 'running', label => 'bothrun837',
+        managed_by_collector => 1, updated_at => $now - 3600 );
+    $store->mark_stale('bothrun837');
+    my ($rec) = grep { $_->{name} eq 'bothrun837' } $store->list_indicators;
+    my $item = header_item($rec);
+    ok( $store->is_stale($rec) && $item->{state} eq 'stale'
+          && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $ORANGE,
+        '837 both legs on the running road: a record stale by the flag and by age together presents the stale state and icon, not the fresh orange - a combination-blind verdict that stands down when both legs hold reds here' )
+      or diag "icon $item->{status} state $item->{state}";
+}
+
+{
+    $store->set_indicator( 'bothmiss837',
+        status => 'missing', label => 'bothmiss837',
+        managed_by_collector => 1, updated_at => $now - 3600 );
+    $store->mark_stale('bothmiss837');
+    my ($rec) = grep { $_->{name} eq 'bothmiss837' } $store->list_indicators;
+    my $item = header_item($rec);
+    ok( $store->is_stale($rec) && $item->{state} eq 'stale'
+          && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $SIREN,
+        '837 both legs on the missing road: a record stale by the flag and by age together presents the stale state and icon, not the fresh siren - a combination-blind verdict that stands down when both legs hold reds here' )
+      or diag "icon $item->{status} state $item->{state}";
+}
+
+{
+    $store->set_indicator( 'bothman837',
+        status => 'ok', label => 'bothman837',
+        managed_by_collector => 0, updated_at => $now - 3600 );
+    $store->mark_stale('bothman837');
+    my ($rec) = grep { $_->{name} eq 'bothman837' } $store->list_indicators;
+    my $item = header_item($rec);
+    ok( $store->is_stale($rec) && $item->{state} eq 'stale'
+          && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $CHECK,
+        '837 both legs on the manual road: a record stale by the flag and by age together presents the stale state and icon, not the fresh check mark - a combination-blind verdict that stands down when both legs hold reds here' )
+      or diag "icon $item->{status} state $item->{state}";
+}
+
 # ------------------------------------------------------------------
 # Requirement 2: rendering stale changes nothing stored.
 # ------------------------------------------------------------------
