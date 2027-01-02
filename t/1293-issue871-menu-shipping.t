@@ -238,6 +238,32 @@ subtest 'defect 1: Makefile.PL does not select the Windows helper for a build' =
 };
 
 # ----------------------------------------------------------------
+# The manifest judgement for defect 3. A manifest installs a
+# package only when the package stands as an entry in the
+# manifest's own format: these four files are package lists, one
+# bare package name per line, with # lines as comments. A mention
+# anywhere else in the file - a comment, a note, prose - installs
+# nothing and must not judge as an installation, so the judgement
+# reads entry lines only: non-blank, non-comment, a single token.
+# (June's 871 pin attack, FAULT 1: the whole-text family matches
+# this subtest used before greened on comment-only lines in
+# apkfile, dnfile and brewfile that installed nothing.)
+# ----------------------------------------------------------------
+
+sub _manifest_entries {
+    my ($text) = @_;
+    return grep { $_ ne '' && $_ !~ /^#/ && $_ =~ /^\S+$/ }
+      map { my $line = $_; $line =~ s/^\s+//; $line =~ s/\s+$//; $line }
+      split /\n/, $text;
+}
+
+sub _manifest_installs {
+    my ( $text, $entry_qr ) = @_;
+    my @hits = grep { $_ =~ $entry_qr } _manifest_entries($text);
+    return @hits ? 1 : 0;
+}
+
+# ----------------------------------------------------------------
 # Defect 3. The defect is an inconsistency: a Linux helper whose
 # build needs the GTK 3 / Ayatana development packages, while no
 # installer manifest provides them. Either disposition closes
@@ -245,7 +271,11 @@ subtest 'defect 1: Makefile.PL does not select the Windows helper for a build' =
 # or every manifest names the packages - so the pin judges the
 # manifests exactly when the helper still lives, and otherwise
 # judges that Makefile.PL no longer names the packages as an
-# install requirement. The count differs by disposition, so this
+# install requirement. The manifest cells judge package entries
+# in each file's own format, per the _manifest_installs judgement
+# above: the Debian names exactly, the Alpine -dev and Fedora
+# -devel forms, and a brew entry naming the family. The count
+# differs by disposition, so this
 # one subtest closes with done_testing; both branches and their
 # counts are enumerated in the pin record.
 # ----------------------------------------------------------------
@@ -259,14 +289,19 @@ subtest 'defect 3: the GTK/Ayatana packages the Linux build needs are in the ins
     my $helper_live = _ships('native/system_menu_helper_linux.c')
       || $makefile_pl =~ /\$helper_source\s*=\s*'native\/system_menu_helper_linux\.c'/;
     if ($helper_live) {
-        like( $manifest{aptfile}, qr/libgtk-3-dev/,
+        ok( _manifest_installs( $manifest{aptfile}, qr/^libgtk-3-dev$/ ),
             'defect 3: aptfile installs libgtk-3-dev, which the Linux helper build requires' );
-        like( $manifest{aptfile}, qr/libayatana-appindicator3-dev/,
+        ok( _manifest_installs( $manifest{aptfile}, qr/^libayatana-appindicator3-dev$/ ),
             'defect 3: aptfile installs libayatana-appindicator3-dev, which the Linux helper build requires' );
+        my %entry_for = (
+            apkfile  => [ qr/^gtk\S*-dev$/, qr/^(?=\S*(?:ayatana|appindicator))\S*-dev$/ ],
+            dnfile   => [ qr/^gtk\S*-devel$/, qr/^(?=\S*(?:ayatana|appindicator))\S*-devel$/ ],
+            brewfile => [ qr/^gtk\S*$/, qr/^(?:\S*ayatana\S*|\S*appindicator\S*)$/ ],
+        );
         for my $name (qw(apkfile dnfile brewfile)) {
-            like( $manifest{$name}, qr/gtk/i,
+            ok( _manifest_installs( $manifest{$name}, $entry_for{$name}[0] ),
                 "defect 3: $name installs a GTK development package for the Linux helper build" );
-            like( $manifest{$name}, qr/ayatana|appindicator/i,
+            ok( _manifest_installs( $manifest{$name}, $entry_for{$name}[1] ),
                 "defect 3: $name installs an Ayatana/AppIndicator development package for the Linux helper build" );
         }
     }
@@ -487,9 +522,21 @@ subtest 'defect 6: a paused status counts as paused, not as not_started' => sub 
     my $total = 0;
     $total += $_ for values %{$mixed};
     is( $total, 5, 'guard: the buckets still partition the entries - the counts sum to the entry count' );
-    like( Developer::Dashboard::SystemMenu::_summary_title($paused),
+    # The title judgement is staged so the paused count and the
+    # not_started count differ - one paused entry against two
+    # never-run entries. A title that reads the not_started count
+    # beside the pause glyph shows 3 here on master and 2 under a
+    # counting-only fix; only a title that reads the paused count
+    # beside the glyph shows 1. (June's 871 pin attack, FAULT 2:
+    # with a lone paused entry the two counts coincide at 1, and
+    # the assertion passed on master by reading the defect's own
+    # output, so it could not guard anything.)
+    my $title_counts = Developer::Dashboard::SystemMenu::_bucket_counts(
+        { status => 'paused' }, {}, {},
+    );
+    like( Developer::Dashboard::SystemMenu::_summary_title($title_counts),
         qr/\x{23F8}\x{FE0F}1/,
-        'guard: the summary title still shows the paused count beside the pause glyph' );
+        'defect 6: the summary title shows the paused count beside the pause glyph, not the not_started count' );
 };
 
 # ----------------------------------------------------------------
@@ -499,11 +546,14 @@ subtest 'defect 6: a paused status counts as paused, not as not_started' => sub 
 # that entry as paused. The expression is built relative to the
 # run moment - a weekday two days on, so no clock boundary a
 # seconds-long run can cross moves it inside its window - and
-# the window judgement itself is asserted as a premise.
+# the window judgement itself is asserted as a premise. Two
+# never-run collectors stand in the same configuration, so the
+# refreshed summary's paused count (1) and not_started count (2)
+# differ and the title judgement below can tell them apart.
 # ----------------------------------------------------------------
 
 subtest 'defect 6: refresh_summary files a timer-paused entry as paused' => sub {
-    plan tests => 5;
+    plan tests => 6;
     require Developer::Dashboard::SystemMenu;
     require Developer::Dashboard::CronSchedule;
     my @now = localtime();
@@ -522,7 +572,19 @@ subtest 'defect 6: refresh_summary files a timer-paused entry as paused' => sub 
         cron      => $expr,
         indicator => { macmenu => JSON::XS::true, icon => 'W' },
     };
-    my $config = { collectors => [$collector] };
+    # Two never-run collectors stand beside the paused one, so the
+    # refreshed counts hold a not_started count of 2 against a
+    # paused count of 1: the title judgement below can then tell a
+    # title that reads the paused count beside the pause glyph
+    # from one that reads the not_started count there (3 on
+    # master, 2 under a counting-only fix). June's 871 pin attack,
+    # FAULT 2, is the reason this staging is not a lone entry.
+    my @never_run = map {
+        +{  name      => "never-run-$_.stat",
+            indicator => { macmenu => JSON::XS::true, icon => 'N' },
+          }
+    } ( 1, 2 );
+    my $config = { collectors => [ $collector, @never_run ] };
     my $base   = Developer::Dashboard::SystemMenu->items_for_platform(
         config     => $config,
         indicators => [],
@@ -533,12 +595,14 @@ subtest 'defect 6: refresh_summary files a timer-paused entry as paused' => sub 
     my ($entry) = grep { $_->{name} eq 'paused.stat' } @{ $refreshed->{menu} || [] };
     is( $entry && $entry->{status}, 'paused',
         'premise: the refresh settles the out-of-window entry to the paused status' );
+    is( scalar( grep { $_->{name} =~ /^never-run-/ } @{ $refreshed->{menu} || [] } ),
+        2, 'premise: both never-run collectors stand in the refreshed menu' );
     is( $refreshed->{counts}{paused} // 'none', 1,
         'defect 6: the refreshed summary counts the paused entry as paused' );
-    is( $refreshed->{counts}{not_started}, 0,
-        'defect 6: the refreshed summary does not count the paused entry as not_started' );
+    is( $refreshed->{counts}{not_started}, 2,
+        'defect 6: the refreshed summary counts only the two never-run entries as not_started - the paused entry is not filed there' );
     like( $refreshed->{title}, qr/\x{23F8}\x{FE0F}1/,
-        'guard: the refreshed title shows the paused count beside the pause glyph' );
+        'defect 6: the refreshed title shows the paused count beside the pause glyph, not the not_started count' );
 };
 
 __END__
