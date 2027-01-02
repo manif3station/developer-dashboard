@@ -4658,7 +4658,10 @@ sub _gate_lines {
         0755
     );
     my ( $stdout, $stderr, $exit ) = _gate_run( $home, $home, $d2_entrypoint, 'version', '--json' );
-    is( $exit, 0, 'AC-13: version with an extra argument still exits 0 through the gate' );
+    # Issue 867 D2 re-point: version takes no options, so the --json
+    # token is refused with the version usage and a non-zero exit
+    # instead of being silently ignored while the version printed.
+    ok( $exit != 0 && $stderr =~ /^Usage: d2 version\r?$/m, 'AC-13: version --json is refused with the version usage through the gate' );
 
     # DD-835 (reverses DD-832): the hook's argv is the full command line as
     # typed - "version" is prepended, not stripped. The hook script joins
