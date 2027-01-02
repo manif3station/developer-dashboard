@@ -273,8 +273,8 @@ PKG_CONFIG_FIXTURE
                 'Linux configure succeeds when GTK/Ayatana modules are available and the helper is required' )
               or diag("stdout:\n$available_stdout\nstderr:\n$available_stderr");
             $generated_makefile = _slurp( File::Spec->catfile( $fixture, 'Makefile' ) );
-            like( $generated_makefile, qr/^build-system-menu-helper:/m,
-                'Linux Makefile retains the native helper target when both pkg-config modules exist' );
+            unlike( $generated_makefile, qr/^build-system-menu-helper:/m,
+                'Linux Makefile omits the native helper target even when both pkg-config modules exist' );
 
             my ( $required_stdout, $required_stderr, $required_exit ) = capture {
                 my $original = Cwd::cwd();
