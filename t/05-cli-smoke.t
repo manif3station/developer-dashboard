@@ -423,7 +423,7 @@ PL
 close $doctor_hook_fh;
 chmod 0700, $doctor_hook or die "Unable to chmod $doctor_hook: $!";
 
-my $doctor_report = json_decode( _run("$perl -I'$lib' '$dashboard' doctor") );
+my $doctor_report = _run_doctor("$perl -I'$lib' '$dashboard' doctor");
 
 # The doctor audits owner-only permission modes on every platform now
 # (Windows via icacls since the ACL work): the loose bookmark modes are
@@ -451,7 +451,7 @@ ok(
     'd2 doctor includes hook stdout in RESULT-backed output',
 );
 
-my $doctor_fixed = json_decode( _run("$perl -I'$lib' '$dashboard' doctor --fix") );
+my $doctor_fixed = _run_doctor("$perl -I'$lib' '$dashboard' doctor --fix");
 ok( !$doctor_fixed->{ok}, 'd2 doctor --fix still reports the findings it repaired in that run' );
 # stat() cannot see the ACL repair on Windows (the mode bits stay 0777/0666
 # after icacls), so read the DACL-derived mode there instead - the same
@@ -464,7 +464,7 @@ else {
     is( sprintf( '%04o', ( stat($legacy_bookmarks_root) )[2] & 07777 ), '0700', 'd2 doctor --fix tightens legacy bookmark directory permissions' );
     is( sprintf( '%04o', ( stat($legacy_bookmark_file) )[2] & 07777 ), '0600', 'd2 doctor --fix tightens legacy bookmark file permissions' );
 }
-my $doctor_clean = json_decode( _run("$perl -I'$lib' '$dashboard' doctor") );
+my $doctor_clean = _run_doctor("$perl -I'$lib' '$dashboard' doctor");
 ok( $doctor_clean->{ok}, 'd2 doctor reports success after repair' );
 
 # Save the staged core's bytes before clobbering them: the test process
@@ -482,7 +482,7 @@ open my $managed_core_stale_fh, '>:raw', $runtime_dashboard_core or die "Unable 
 print {$managed_core_stale_fh} $managed_core_stale;
 close $managed_core_stale_fh or die "Unable to close $runtime_dashboard_core: $!";
 
-my $doctor_helper_report = json_decode( _run("$perl -I'$lib' '$runtime_doctor'") );
+my $doctor_helper_report = _run_doctor("$perl -I'$lib' '$runtime_doctor'");
 ok( !$doctor_helper_report->{ok}, 'd2 doctor reports stale managed helper drift' );
 ok(
     grep(
@@ -495,7 +495,7 @@ ok(
     'd2 doctor reports stale _dashboard-core helper drift through the staged helper runtime',
 );
 
-my $doctor_helper_fixed = json_decode( _run("$perl -I'$lib' '$runtime_doctor' --fix") );
+my $doctor_helper_fixed = _run_doctor("$perl -I'$lib' '$runtime_doctor' --fix");
 ok( !$doctor_helper_fixed->{ok}, 'd2 doctor --fix reports the helper drift it repaired in that run' );
 # The _dashboard-core restage is no longer blanket-deferred on Windows:
 # the lock probe finds the staged helper unlocked here, so --fix repairs
@@ -510,7 +510,7 @@ ok(
     ),
     'd2 doctor --fix marks stale helper drift as repaired through the staged helper runtime',
 );
-my $doctor_helper_clean = json_decode( _run("$perl -I'$lib' '$runtime_doctor'") );
+my $doctor_helper_clean = _run_doctor("$perl -I'$lib' '$runtime_doctor'");
 ok( $doctor_helper_clean->{ok}, 'd2 doctor reports success after helper restaging repair' );
 
 my $bashrc = File::Spec->catfile( $ENV{HOME}, '.bashrc' );
@@ -524,7 +524,7 @@ $dashboard_line
 BASHRC
 close $bashrc_fh or die "Unable to close $bashrc: $!";
 
-my $doctor_shell_report = json_decode( _run("$perl -I'$lib' '$runtime_doctor'") );
+my $doctor_shell_report = _run_doctor("$perl -I'$lib' '$runtime_doctor'");
 ok( !$doctor_shell_report->{ok}, 'd2 doctor reports misplaced bash bootstrap lines through the staged helper runtime' );
 ok(
     grep(
@@ -537,7 +537,7 @@ ok(
     'd2 doctor reports the misplaced bash bootstrap issue through the staged helper runtime',
 );
 
-my $doctor_shell_fixed = json_decode( _run("$perl -I'$lib' '$runtime_doctor' --fix") );
+my $doctor_shell_fixed = _run_doctor("$perl -I'$lib' '$runtime_doctor' --fix");
 ok( !$doctor_shell_fixed->{ok}, 'd2 doctor --fix reports the bash bootstrap issue it repaired through the staged helper runtime' );
 ok(
     grep(
@@ -549,7 +549,7 @@ ok(
     ),
     'd2 doctor --fix marks the misplaced bash bootstrap issue as fixed through the staged helper runtime',
 );
-my $doctor_shell_clean = json_decode( _run("$perl -I'$lib' '$runtime_doctor'") );
+my $doctor_shell_clean = _run_doctor("$perl -I'$lib' '$runtime_doctor'");
 ok( $doctor_shell_clean->{ok}, 'd2 doctor reports success after repairing misplaced bash bootstrap lines' );
 unlink $bashrc or die "Unable to remove $bashrc after doctor shell-bootstrap smoke coverage: $!";
 
@@ -4883,7 +4883,7 @@ sub _helper_is_executable {
 # The one capture path behind _run: runs the fragment, asserts the
 # command succeeded (or reports the timeout kill), and returns the
 # decoded stdout and stderr as separate values.
-sub _run_capture {
+sub _run_capture_with_exit {
     my ($cmd) = @_;
     my $child_perl5opt = join ' ', grep { defined $_ && $_ ne '' } ( $ENV{PERL5OPT}, $ENV{HARNESS_PERL_SWITCHES} );
     my $runtime_command = (
@@ -4908,13 +4908,38 @@ sub _run_capture {
         $env{PERL5OPT} = $child_perl5opt;
     }
     my ( $stdout, $stderr, $exit_code, $timed_out ) = run_shell_command( $cmd, { env => \%env, timeout => $COMMAND_TIMEOUT_SECONDS } );
+    return ( decode( 'UTF-8', $stdout ), decode( 'UTF-8', $stderr ), $exit_code, $timed_out );
+}
+
+sub _run_capture {
+    my ($cmd) = @_;
+    my ( $stdout, $stderr, $exit_code, $timed_out ) = _run_capture_with_exit($cmd);
     if ($timed_out) {
         ok( 0, "command timed out after $COMMAND_TIMEOUT_SECONDS seconds and was killed: $cmd" );
     }
     else {
         is( $exit_code, 0, "command succeeded: $cmd" );
     }
-    return ( decode( 'UTF-8', $stdout ), decode( 'UTF-8', $stderr ) );
+    return ( $stdout, $stderr );
+}
+
+# _run_doctor($cmd)
+# Runs one doctor command and returns its decoded report. The exit
+# assertion is the issue 867 D5 residual re-point: the doctor process
+# exit follows the report's own verdict - 0 only when the report
+# says ok, 1 when it does not - where _run_capture's blanket
+# exit-0 expectation pinned the pre-867 doctor, which exited 0
+# unconditionally. One assertion per run, as _run_capture made.
+sub _run_doctor {
+    my ($cmd) = @_;
+    my ( $stdout, $stderr, $exit_code, $timed_out ) = _run_capture_with_exit($cmd);
+    if ($timed_out) {
+        ok( 0, "command timed out after $COMMAND_TIMEOUT_SECONDS seconds and was killed: $cmd" );
+        return {};
+    }
+    my $report = json_decode($stdout);
+    is( $exit_code, $report->{ok} ? 0 : 1, "doctor process exit follows its report: $cmd" );
+    return $report;
 }
 
 # _run($cmd)
