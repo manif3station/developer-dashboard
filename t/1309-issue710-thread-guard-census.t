@@ -15,7 +15,10 @@ use Developer::Dashboard::GoRoutine qw(go wait_all);
 # on any perl built without interpreter threads. The narrowing that
 # replaced those guards is only honest while three things stay true
 # together, and this pin is what keeps them true:
-#   - no whole-file ithreads skip_all stands in any of the six;
+#   - no whole-file ithreads skip_all stands in any of the six,
+#     judged on the skip's semantics: any plan skip_all whose
+#     reason names ithreads or interpreter threads, in any quoting
+#     or wording, counts - not one exact original string;
 #   - every plain go() call site in the six is named by exactly one
 #     narrowed skip citation, and every citation names a line that
 #     really is a plain go() call site (a call whose options carry
@@ -23,8 +26,16 @@ use Developer::Dashboard::GoRoutine qw(go wait_all);
 #   - the per-file threadless skip totals match the census record
 #     (records: 710 census, Req 2), so a widened or narrowed skip
 #     count reds here instead of drifting silently.
-# The scanner classifies a go() statement by its own window (the
-# statement's lines, brace-balanced), never by the file's prose.
+# The scanner classifies a go() call by the call itself: a call is
+# triggered only when a trigger option stands in the call's own
+# options, the argument text after the routine body closes. Words
+# inside the routine body - a body hash carrying 'after =>', say -
+# are body content, not options, and never classify the call
+# (Marta's cross-pair attack on 87d14298, decided fault). Where
+# the body cannot be closed inside the statement window (a brace
+# inside a string or comment ends the window early) the call is
+# counted plain, so the pin reds on it rather than passing in
+# silence - fail-closed, as before.
 
 my $THREADLESS_710 = !$Config::Config{useithreads};
 
@@ -53,11 +64,8 @@ for my $file ( sort keys %EXPECTED_SKIP_TOTALS ) {
     }
     @lines = @lines[ 0 .. $end - 1 ];
 
-    unlike(
-        join( "\n", @lines ),
-        qr/plan\s+skip_all\s*=>\s*'this perl is built without interpreter threads'/,
-        "$file: no whole-file ithreads skip_all remains",
-    );
+    is( _whole_file_thread_skips( \@lines ), 0,
+        "$file: no whole-file ithreads skip_all remains" );
 
     my @plain_sites = _plain_go_sites( \@lines );
     my ( $cited, $skip_total ) = _skip_citations( \@lines );
@@ -91,13 +99,71 @@ SKIP: {
 
 done_testing();
 
+# _whole_file_thread_skips($lines)
+# Counts whole-file plan skip_all statements in one file whose
+# reason names ithreads or interpreter threads, in any quoting
+# ('...', "...", q(...), qq(...) and their paired-delimiter
+# forms) and any wording. The match is on the skip's semantics,
+# not on one exact string: a double-quoted or reworded
+# reintroduction reds the cell exactly as the original wording
+# does (Marta's attack on 87d14298, secondary fault). A plan
+# skip_all whose reason names another ground entirely - the
+# timeout-binary skip in t/1020 - is not counted.
+sub _whole_file_thread_skips {
+    my ($lines) = @_;
+    my $count = 0;
+    for my $i ( 0 .. $#{$lines} ) {
+        next if $lines->[$i] !~ /^\s*plan\s+skip_all\b/;
+        # The statement: this line and its continuations, up to
+        # the line carrying the terminating semicolon (the
+        # original guard's reason and its if-condition stand on
+        # two lines).
+        my $stmt = '';
+        for my $j ( $i .. $#{$lines} ) {
+            $stmt .= $lines->[$j] . "\n";
+            last if $lines->[$j] =~ /;/;
+            last if $j >= $i + 3;
+        }
+        my $reason = _skip_all_reason($stmt);
+        next if !defined $reason;
+        $count++ if $reason =~ /ithreads|interpreter\s+threads/i;
+    }
+    return $count;
+}
+
+# _skip_all_reason($statement_text)
+# Extracts the reason string of a plan skip_all statement - the
+# first quoted string after the => - across the quoting forms:
+# '...', "...", and q/qq with a paired or repeated delimiter.
+# Returns undef when the reason is not a plain quoted string.
+sub _skip_all_reason {
+    my ($stmt) = @_;
+    return undef if $stmt !~ /plan\s+skip_all\s*=>\s*/s;
+    my $rest = substr( $stmt, $+[0] );
+    return $1 if $rest =~ /\A'([^']*)'/s;
+    return $1 if $rest =~ /\A"([^"]*)"/s;
+    if ( $rest =~ /\Aqq?\s*(.)/s ) {
+        my $open = $1;
+        my %close = ( '(' => ')', '[' => ']', '{' => '}', '<' => '>' );
+        my $close = $close{$open} // $open;
+        return $1 if $rest =~ /\Aqq?\s*\Q$open\E(.*?)\Q$close\E/s;
+    }
+    return undef;
+}
+
 # _plain_go_sites($lines)
 # Returns the 1-based line numbers of the plain go() call sites in
-# one file's code lines: statements starting a go() whose window
-# carries no trigger option. A statement whose options argument is
-# a non-hash scalar (the go() validation shape) dies before
-# classification on every perl and is counted as an exclusion
-# instead - it is not engine ground.
+# one file's code lines: statements starting a go() whose own
+# options carry no trigger. The options of a go() call are the
+# argument text after the routine body closes (go sub { ... },
+# { after => ... }); trigger words inside the body are body
+# content and never classify the call. A statement whose options
+# argument is a non-hash scalar (the go() validation shape) dies
+# before classification on every perl and is counted as an
+# exclusion instead - it is not engine ground. A statement whose
+# body cannot be closed inside its window (a brace inside a
+# string or comment ends the window early) is counted plain, so
+# the pin reds on it instead of letting it pass unjudged.
 sub _plain_go_sites {
     my ($lines) = @_;
     my @sites;
@@ -123,14 +189,43 @@ sub _plain_go_sites {
             $j++;
             last if $depth <= 0 && $text =~ /;/;
         }
-        next if $text =~ /(?:after|every|readable|writable|pid|repeat)\s*=>/;
-        if ( $text =~ /,\s*['"]/ && $line =~ /eval\s*\{/ ) {
+        my $options = _go_options_text($text);
+        next if defined $options
+          && $options =~ /(?:after|every|readable|writable|pid|repeat)\s*=>/;
+        if ( defined $options && $options =~ /,\s*['"]/ && $line =~ /eval\s*\{/ ) {
             $validation_exclusions++;
             next;
         }
         push @sites, $i + 1;
     }
     return @sites;
+}
+
+# _go_options_text($statement_text)
+# Returns the argument text of a go() statement that follows the
+# routine body - the text the call's options stand in - or undef
+# when the statement carries no routine body (the named-call
+# shorthand) or the body never closes inside the statement. The
+# body is the first sub { ... } after the go keyword; its end is
+# found by the same naive brace counting the window uses, so a
+# brace inside a string or comment can end it early exactly as it
+# ends the window - and the caller counts such a call plain.
+sub _go_options_text {
+    my ($text) = @_;
+    return undef if $text !~ /\bgo\b/s;
+    my $rest = substr( $text, $+[0] );
+    return undef if $rest !~ /sub\s*\{/s;
+    my $body = substr( $rest, $-[0] );
+    my $depth = 0;
+    for my $k ( 0 .. length($body) - 1 ) {
+        my $ch = substr( $body, $k, 1 );
+        if ( $ch eq '{' ) { $depth++ }
+        elsif ( $ch eq '}' ) {
+            $depth--;
+            return substr( $body, $k + 1 ) if $depth == 0;
+        }
+    }
+    return undef;
 }
 
 # _skip_citations($lines)
@@ -187,9 +282,10 @@ From the repository root of a built checkout, run:
   prove -b -lv t/1309-issue710-thread-guard-census.t
 
 The pin reads the six files as text and classifies each go()
-statement by its own window, so it needs no engine run for the
-census cells. Its two premise cells judge only on a threadless
-perl and skip, named, everywhere else.
+call by the call's own options - the argument text after the
+routine body closes - so it needs no engine run for the census
+cells. Its two premise cells judge only on a threadless perl
+and skip, named, everywhere else.
 
 =head1 WHAT USES IT
 
