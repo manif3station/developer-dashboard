@@ -2410,40 +2410,28 @@ sub resolve_custom_route_path {
         }
     }
     if ($matched) {
-        # Issue 866 D4, scoped on review: the duplicate death fires
-        # only when this path's own resolution reaches the duplicate.
-        # A duplicate standing elsewhere in the runtime layers leaves
-        # every unaffected road resolvable; the duplicated path still
-        # dies, exactly as the pins judge. Flat-sourced target claims
-        # bind as a flat file's own duplicate-target death does,
-        # extended across layers; a typed entry's target is its
-        # identity, and two layers may declare two paths for the same
-        # typed target (t/41's standing shape). Each routes file is
-        # read for its schema at most once per resolution.
+        # Issue 866 D4, scoped on review, re-shaped by issue 897: the
+        # duplicate death fires only when this path's own resolution
+        # reaches a duplicate claim on this same path - a canonical
+        # path or an alias claimed for this path in another layer or
+        # file, at any depth. A duplicate standing elsewhere in the
+        # runtime layers leaves every unaffected road resolvable. A
+        # target shared by distinct paths is a legitimate alias
+        # configuration and never dies here: the only target
+        # collision that dies is this path's own, and that claim is
+        # already a duplicate claim on the path itself. Two paths
+        # sharing a target inside one flat file still die at load,
+        # at the routes-file seam.
         my %path_claims;
-        my %flat_target_claims;
-        my %flat_file;
         for my $spec (@runtime_specs) {
             my $file = $spec->{source_file} || '';
-            $flat_file{$file} = $self->_routes_file_is_flat($file)
-              if !exists $flat_file{$file};
             for my $route_path ( $spec->{path}, @{ $spec->{aliases} } ) {
                 $path_claims{$route_path}{$file} = 1;
             }
-            if ( $flat_file{$file} ) {
-                $flat_target_claims{ $spec->{kind} . ':' . $spec->{target} }{$file} = 1;
-            }
         }
-        my $matched_file = $matched->{source_file} || '';
         my @path_files = sort keys %{ $path_claims{$path} || {} };
         die "Duplicate runtime route path '$path' in $path_files[1] (already declared in $path_files[0])"
           if @path_files > 1;
-        if ( $flat_file{$matched_file} ) {
-            my $target_key = $matched->{kind} . ':' . $matched->{target};
-            my @files = sort keys %{ $flat_target_claims{$target_key} || {} };
-            die "Duplicate runtime route target '/$matched->{kind}/$matched->{target}' in $files[1] (already declared in $files[0])"
-              if @files > 1;
-        }
         return $matched;
     }
     for my $skill_name ( $self->_all_installed_skill_names ) {
@@ -2457,23 +2445,6 @@ sub resolve_custom_route_path {
         }
     }
     return;
-}
-
-# _routes_file_is_flat($routes_file)
-# Says whether one routes.json file uses the flat public-path schema
-# (any top-level key starting with a slash) rather than the typed
-# kind-section schema. The loader forbids mixing the two in one file.
-# Input: absolute routes.json file path.
-# Output: true value when the file is flat, false value otherwise.
-sub _routes_file_is_flat {
-    my ( $self, $routes_file ) = @_;
-    open my $fh, '<', $routes_file or return 0;
-    local $/;
-    my $json_text = <$fh>;
-    close $fh;
-    my $payload = eval { decode_json($json_text) };
-    return 0 if $@ || ref($payload) ne 'HASH';
-    return ( grep { m{\A/} } keys %{$payload} ) ? 1 : 0;
 }
 
 # _runtime_custom_route_specs()
