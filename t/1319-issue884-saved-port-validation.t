@@ -26,6 +26,7 @@ use File::Basename qw(dirname);
 use File::Path qw(make_path);
 use File::Temp qw(tempdir);
 use IO::Socket::INET;
+use POSIX qw(WNOHANG);
 use Socket qw(SOL_SOCKET SO_ERROR);
 use Test::More;
 
@@ -197,12 +198,38 @@ sub _ensure_down {
     _seed_global_web( host => "127.0.0.1", port => 0, workers => 1, ssl => 0 );
     is( _global_web()->{port}, 0, "S1 premise: saved port is seeded as 0" );
     my $before = _config_bytes();
+    # F4: the serve runs in a child while this process polls
+    # the web record for the whole run, so a fix that starts
+    # or publishes first and refuses afterwards cannot green
+    # the block: no record may stand at any poll.
+    my $capture_file = File::Spec->catfile( $ENV{TMPDIR} || "/tmp", "t1319-s1-capture-$$.log" );
     my $started = time();
-    my ( $out, $err, $rc ) = _run_cli( $home_cwd, "serve" );
+    my $child = fork();
+    die "fork failed: $!" if !defined $child;
+    if ( $child == 0 ) {
+        open STDOUT, ">", $capture_file or exit 127;
+        open STDERR, ">&", STDOUT or exit 127;
+        chdir $home_cwd or exit 127;
+        system $perl, "-I" . $lib, $dashboard, "serve";
+        exit( $? >> 8 );
+    }
+    my $record_seen = 0;
+    my $child_rc;
+    while (1) {
+        $record_seen = 1 if _web_record();
+        my $done = waitpid( $child, WNOHANG );
+        if ( $done == $child ) { $child_rc = $? >> 8; last; }
+        select( undef, undef, undef, 0.25 );
+    }
+    $record_seen = 1 if _web_record();
     my $elapsed = time() - $started;
-    ok( $rc != 0, "S1: plain serve with saved port 0 is refused" ) or diag "serve output: $out $err";
-    like( "$out $err", qr/refuses port=0/, "S1: the refusal names the saved port 0" );
+    my $serve_text = "";
+    if ( open my $cfh, "<:raw", $capture_file ) { $serve_text = do { local $/; <$cfh> } // ""; close $cfh; }
+    unlink $capture_file;
+    ok( $child_rc != 0, "S1: plain serve with saved port 0 is refused" ) or diag "serve output: $serve_text";
+    like( $serve_text, qr/refuses port=0/, "S1: the refusal names the saved port 0" );
     ok( $elapsed < 45, "S1: the refusal is prompt, not a restart-budget burn" );
+    ok( !$record_seen, "S1: no web record stood at any poll during the run" );
     ok( !_web_record(), "S1: no web record stands behind the refusal" );
     is( _config_bytes(), $before, "S1: the global config is byte-identical after the refusal" );
     _ensure_down();
@@ -266,7 +293,7 @@ sub _ensure_down {
 # refuses a saved 0 and a named 0 without touching the live serve.
 {
     my $valid_port = _free_port();
-    _seed_global_web( host => "127.0.0.1", port => $valid_port, workers => 1, ssl => 0 );
+    _seed_global_web( host => "127.0.0.1", port => $valid_port, websocket_port => _free_port(), workers => 1, ssl => 0 );
     my ( $out, $err, $rc ) = _run_cli( $home_cwd, "serve" );
     is( $rc, 0, "C1 control: plain serve with a valid saved port exits 0" ) or diag "serve output: $out $err";
     my $record = _wait_record( { port => $valid_port }, 90 );
@@ -293,6 +320,45 @@ sub _ensure_down {
     is( $after_named->{pid}, $live_pid, "S6: the live serve is untouched by the refused named restart" );
 
     ok( _stop_and_wait_down($valid_port), "C1 cleanup: d2 stop brings the control serve down" );
+}
+
+
+# ---------------------------------------------------------------- S7 + C3
+# The range edges: 65536 refuses, 65535 serves.
+{
+    _seed_global_web( host => "127.0.0.1", port => 65536, workers => 1, ssl => 0 );
+    is( _global_web()->{port}, 65536, "S7 premise: saved port is seeded as 65536" );
+    my ( $out, $err, $rc ) = _run_cli( $home_cwd, "serve" );
+    ok( $rc != 0, "S7: plain serve with saved port 65536 is refused" ) or diag "serve output: $out $err";
+    like( "$out $err", qr/refuses port=65536/, "S7: the refusal names the saved port 65536" );
+    ok( !_web_record(), "S7: no web record stands behind the refusal" );
+    _ensure_down();
+}
+{
+    _seed_global_web( host => "127.0.0.1", port => 65535, websocket_port => _free_port(), workers => 1, ssl => 0 );
+    my ( $out, $err, $rc ) = _run_cli( $home_cwd, "serve" );
+    is( $rc, 0, "C3 control: plain serve with saved port 65535 exits 0" ) or diag "serve output: $out $err";
+    my $record = _wait_record( { port => 65535 }, 90 );
+    ok( $record && ( $record->{status} || "" ) eq "running", "C3 control: the serve reaches a running record on port 65535" );
+    ok( _stop_and_wait_down(65535), "C3 cleanup: d2 stop brings the edge-port serve down" );
+}
+
+# ---------------------------------------------------------------- S8
+# The substitution family: a staged saved value that is not a
+# whole number is refused, never silently replaced by 7890.
+# Staged at the layer where the value is read (the global
+# config the serve resolves), one serve per shape.
+for my $shape ( "-5", "abc", "8080.5", " ", "" ) {
+    my $label = length $shape ? $shape : "(empty)";
+    _seed_global_web( host => "127.0.0.1", port => $shape, workers => 1, ssl => 0 );
+    my $started = time();
+    my ( $out, $err, $rc ) = _run_cli( $home_cwd, "serve" );
+    my $elapsed = time() - $started;
+    ok( $rc != 0, "S8: plain serve with saved port [$label] is refused, not substituted" ) or diag "serve output: $out $err";
+    like( "$out $err", qr/refuses port=/, "S8: the refusal names the port for [$label]" );
+    ok( $elapsed < 45, "S8: the refusal is prompt for [$label]" );
+    ok( !_web_record(), "S8: no web record stands behind the refusal for [$label]" );
+    _ensure_down();
 }
 
 # ---------------------------------------------------------------- C2
@@ -330,7 +396,12 @@ machinery unrefused - a foreground serve could bind an
 ephemeral port while the web record published 0, and the
 background and restart roads burned the readiness budget
 instead of naming the cause. The RuntimeControl restart road
-validated no port at all.
+validated no port at all. A staged saved value that is not a
+whole number (-5, abc, 8080.5, whitespace, empty) is part of
+the same defect: the settings layer silently substitutes
+7890 for it, so the serve starts on a port nobody chose
+without naming the staged value; the pins judge those
+shapes as refusals, not substitutions.
 
 =head1 WHEN TO USE
 
