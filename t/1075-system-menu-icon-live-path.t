@@ -222,7 +222,9 @@ SKIP: {
 }
 
 # -------------------------------------------------------------------
-# Case 4: the ps1 move - macmenu-true leaves ps1 on macOS only.
+# Case 4: the ps1 move - macmenu-true leaves ps1 on macOS only, and
+# only while a system menu helper stands; this staging stands none,
+# so the collector stays (issue 871).
 # -------------------------------------------------------------------
 my $home2 = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home2;
@@ -245,8 +247,8 @@ for my $name (qw(mv.status stay.status bare.status)) {
 my $prompt2 = Developer::Dashboard::Prompt->new( indicators => $store2, paths => $paths2 );
 
 my @mac_parts = $prompt2->_indicator_parts( mode => 'extended', platform => 'macos' );
-ok( !grep { index( $_, 'Moved' ) >= 0 } @mac_parts,
-    'ps1 move: on macOS the prompt parts omit the macmenu-true collector' );
+ok( scalar grep { index( $_, 'Moved' ) >= 0 } @mac_parts,
+    'ps1 move: on macOS the prompt parts keep the macmenu-true collector while no helper stands' );
 ok( scalar grep { index( $_, 'Stay' ) >= 0 } @mac_parts,
     'ps1 move: on macOS a macmenu-false collector stays in the prompt' );
 ok( scalar grep { index( $_, 'Bare' ) >= 0 } @mac_parts,
@@ -257,7 +259,7 @@ ok( scalar grep { index( $_, 'Bare' ) >= 0 } @mac_parts,
 # built from the same store and is NOT filtered, on any platform.
 my @header_items = $store2->page_header_items;
 ok( ( grep { $_->{prog} eq 'mv.status' } @header_items ),
-    'ps1 move: the browser-shell status still carries the macmenu-true collector while ps1 omits it on macOS' );
+    'ps1 move: the browser-shell status still carries the macmenu-true collector, as ps1 does while no helper stands' );
 
 my @win_parts = $prompt2->_indicator_parts( mode => 'extended', platform => 'windows' );
 ok( scalar grep { index( $_, 'Moved' ) >= 0 } @win_parts,
