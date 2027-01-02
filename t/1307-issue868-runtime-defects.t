@@ -58,6 +58,22 @@
 # one run per shape under a hard bound, a hang reds as a hang.
 # No retry, no sleep masking in the parent beyond the poll slice.
 #
+# Hostile-read additions (Ruth, 2 Jan 2027, on Tomas's implemented
+# head 2d357c5c): two cells. D1 nested is a GAP: a plain routine
+# that starts another plain routine - wait_all waits for the
+# nested routine (the investigation's item 3 evidence), so the
+# exit drain must too; at 2d357c5c the inner marker never lands
+# and the child is gone in milliseconds, the nested routine
+# abandoned. D2 sysblock is a strengthening cell that stands
+# GREEN at 2d357c5c: a callback blocked in a child-process wait
+# (system) is cut at the deadline like a Perl-level block - the
+# first probes seemed to show the wait's full length, but that
+# was the probe pipeline waiting on the orphaned sleeper's
+# inherited stdout; measured with output to a file, exit lands
+# at 30.0 seconds and the sleeper is left behind, as it should
+# be. Cells 4-5 cover the Perl-level blocks (sleep, and a busy
+# loop in the probes).
+#
 # HOW TO USE: prove -Iblib/lib -Iblib/arch t/1307-issue868-runtime-defects.t
 
 use strict;
@@ -120,8 +136,17 @@ elsif ( $shape eq 'plain-many' ) {
 elsif ( $shape eq 'plain-slow' ) {
     go { select undef, undef, undef, 3; mark('done'); };
 }
+elsif ( $shape eq 'plain-nested' ) {
+    go {
+        go { select undef, undef, undef, 2; mark('inner'); };
+        mark('outer');
+    };
+}
 elsif ( $shape eq 'drain-block' ) {
     go { select undef, undef, undef, 40; } { after => 0.05 };
+}
+elsif ( $shape eq 'drain-sysblock' ) {
+    go { system( $^X, '-e', 'sleep 40' ); mark('done'); } { after => 0.05 };
 }
 elsif ( $shape eq 'drain-multi' ) {
     for my $i ( 1 .. 9 ) {
@@ -210,6 +235,14 @@ sub marker {
         'D1: exit waited for the slow plain routine' );
     cmp_ok( $r->{elapsed}, '<', 15, 'D1: plain-slow child exits promptly' );
 }
+{
+    my $r = run_child( 'plain-nested', 15 );
+    ok( $r->{exited} && $r->{status} == 0, 'D1 nested: child exits clean' );
+    is( marker( $r->{dir}, 'outer' ), '1', 'D1 nested: outer plain routine ran' );
+    is( marker( $r->{dir}, 'inner' ), '1',
+        'D1 nested: plain routine started by a plain routine finished before exit' );
+    cmp_ok( $r->{elapsed}, '<', 10, 'D1 nested: child exits promptly' );
+}
 
 # ------------------------------------------------------------------
 # Defect 2 - END drain deadline only between pump calls (cells 4-7)
@@ -219,6 +252,12 @@ sub marker {
     ok( $r->{exited}, 'D2: drain-block child exits at all' );
     cmp_ok( $r->{elapsed}, '<', 37,
         'D2: one callback blocking 40s does not hold exit past the 30s bound' );
+}
+{
+    my $r = run_child( 'drain-sysblock', 55 );
+    ok( $r->{exited}, 'D2 sysblock: child exits at all' );
+    cmp_ok( $r->{elapsed}, '<', 37,
+        'D2 sysblock: callback blocked in a child-process wait does not hold exit past the 30s bound' );
 }
 {
     my $r = run_child( 'drain-multi', 50 );
@@ -423,8 +462,13 @@ callbacks, and at 40 seconds while it does not.
 
 Red on master in exactly the defect cells: the plain-routine
 markers, the two drain elapsed cells, the misspelling cells and
-the two signal cells - 20 reds of 41. Every control stands green
-on master and must stay green: the inside-bound drain, repeating
-service cancellation, the known-key and empty-options controls,
-and the Handle nonzero-exit, clean-stdout and JSON controls. All
-green once the four fixes land at full strength.
+the two signal cells - 20 reds of the original 41. Every control
+stands green on master and must stay green: the inside-bound
+drain, repeating service cancellation, the known-key and
+empty-options controls, and the Handle nonzero-exit,
+clean-stdout and JSON controls. Of the two hostile-read cells
+added 2 Jan 2027, the sysblock cell stands green at the first
+implemented head 2d357c5c, and the nested cell stands red there
+- the drain does not yet wait for a plain routine started by a
+plain routine - and green only once it does: 47 tests in all,
+all green only once the four fixes land at full strength.
