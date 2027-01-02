@@ -976,8 +976,6 @@ elsif ( $cmd eq 'auth' ) {
         die "Usage: d2 auth add-user <username> <password>\n" if !$username || !$password;
         die "Usage: d2 auth add-user <username> <password> (exactly two arguments, no extra arguments)\n"
           if @ARGV > 2;
-        my $existing = eval { $auth->get_user($username) };
-        $existing = 1 if $@;
         my ( $user, $replaced ) = $auth->add_user(
             username => $username,
             password => $password,
