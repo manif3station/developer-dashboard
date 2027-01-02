@@ -60,6 +60,18 @@ sub run {
         local $ENV{PATH} = $ENV{PATH};
         system( 'd2', $subcommand, @args );
     };
+    # Issue 868 (defect 5): a subcommand killed by a signal has
+    # exit byte 0 with the signal number in the low bits of $?;
+    # shifting first used to discard the signal and return the
+    # stdout as success. Judge the signal bits before the shift,
+    # and name the death as a signal death.
+    # A could-not-start system() leaves $? at -1, whose low bits
+    # read as 127; that is not a signal death (a death reports the
+    # signal number, never 127, which marks a stopped process), so
+    # the -1 shape keeps the standing exit path below.
+    my $signal = $exit & 127;
+    die "d2 $subcommand @args failed (killed by signal $signal): $stderr"
+      if $signal && $signal != 127;
     $exit >>= 8;
     die "d2 $subcommand @args failed (exit $exit): $stderr"
       if $exit != 0;
