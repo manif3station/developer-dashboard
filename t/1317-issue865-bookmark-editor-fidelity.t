@@ -183,7 +183,8 @@ sub run_outputs {
     push @wide_gen, map { chr } ( 0x1F600 .. 0x1F64F );
     push @wide_gen, map { chr } grep { ( $_ - 0x20000 ) % 4 == 0 }
         ( 0x20000 .. 0x2007F );
-    push @wide_gen, map { chr } grep { ( $_ - 0x10FF80 ) % 8 == 0 }
+    push @wide_gen, map { chr }
+        grep { ( $_ - 0x10FF80 ) % 8 == 0 || $_ == 0x10FFFF }
         ( 0x10FF80 .. 0x10FFFF );
     my @codes = map { { id => 'CODE' . $_ . '1', body => 'print "BADW|";' } }
         @wide_gen;
@@ -418,7 +419,8 @@ sub stash_roundtrip {
     push @wide_keys, map { chr } ( 0x1F600 .. 0x1F64F );
     push @wide_keys, map { chr } grep { ( $_ - 0x20000 ) % 4 == 0 }
         ( 0x20000 .. 0x2007F );
-    push @wide_keys, map { chr } grep { ( $_ - 0x10FF80 ) % 8 == 0 }
+    push @wide_keys, map { chr }
+        grep { ( $_ - 0x10FF80 ) % 8 == 0 || $_ == 0x10FFFF }
         ( 0x10FF80 .. 0x10FFFF );
         my %range_state = ( plain => 1 );
         my $n = 400;
