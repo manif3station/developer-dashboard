@@ -159,7 +159,8 @@ my $cwd = File::Spec->catdir( $home, 'work' );
 # path instead of the prompt.
 
 # The Perl renderer under every platform value the surfaces and
-# callers use. Only 'macos' may hide the opted-in collector.
+# callers use. Only 'macos' may hide the opted-in collector, and
+# only while a system menu helper stands (issue 871).
 for my $platform ( 'ubuntu', 'linux', 'windows', undef ) {
     my $label = defined $platform ? $platform : 'no platform';
     my $out = $prompt->render( cwd => $cwd, platform => $platform );
@@ -169,7 +170,7 @@ for my $platform ( 'ubuntu', 'linux', 'windows', undef ) {
 }
 {
     my $out = $prompt->render( cwd => $cwd, platform => 'macos' );
-    unlike( $out, qr/✅M/, 'perl prompt (macos): the macmenu collector leaves the line' );
+    like( $out, qr/✅M/, 'perl prompt (macos): the macmenu collector stays on the line while no helper stands' );
     like( $out, qr/✅P/, 'perl prompt (macos): the plain collector still renders' );
     unlike( $out, qr/✅S/, 'perl prompt (macos): the stopped collector stays off the line' );
 }
