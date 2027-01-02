@@ -8,8 +8,10 @@ use File::Copy qw(copy);
 use File::Path qw(make_path remove_tree);
 use File::Spec;
 use IO::Select;
+use IO::Socket::INET;
 use IPC::Open3 qw(open3);
 use JSON::XS qw(decode_json encode_json);
+use MIME::Base64 qw(encode_base64);
 use Symbol qw(gensym);
 use Time::HiRes qw(sleep time);
 
@@ -450,7 +452,7 @@ JSON
     my $collector_log = _run_shell( 'd2 collector log', $project_cd . 'd2 collector log' );
     _assert( defined $collector_log->{stdout}, 'd2 collector log returns log text' );
 
-    my $auth_add = _run_shell( 'd2 auth add-user', $project_cd . q{d2 auth add-user explicit_helper explicit-pass-123} );
+    my $auth_add = _run_shell( 'd2 auth add-user', $project_cd . q{printf '%s\n' 'explicit-pass-123' | d2 auth add-user explicit_helper --password-stdin} );
     _assert_match( $auth_add->{stdout}, qr/"username"\s*:\s*"explicit_helper"/, 'd2 auth add-user creates helper user' );
 
     my $auth_list = _run_shell( 'd2 auth list-users', $project_cd . 'd2 auth list-users' );
@@ -479,6 +481,20 @@ JSON
 
     my $root = _run_shell( 'curl loopback root', q{curl -fsS http://127.0.0.1:7890/} );
     _assert_match( $root->{stdout}, qr/editor-blocks/, 'loopback root serves the split-block bookmark editor' );
+
+    # Issue 710: the realtime cell. The companion owns the default
+    # websocket port (7531, the Config default - the fake project
+    # sets no web section), and the built-in read-only
+    # ws:cmd@d2.ws.status stream is subscribe-only, so a loopback
+    # client can prove the frame round-trip the installed product
+    # serves: upgrade, subscribe, and a status delta back on the
+    # same socket. This is the cell the threadless variant exists
+    # for; it runs in both variants.
+    my $realtime = _realtime_roundtrip( '127.0.0.1', 7531 );
+    _assert_match( $realtime->{handshake}, qr/^HTTP\/1\.1 101\b/,
+        'realtime companion accepts the websocket upgrade on the default websocket port' );
+    _assert( $realtime->{delta},
+        'realtime companion delivers a d2.ws.status delta after the subscribe' );
     my $root_dom = _run_browser_dom( 'browser loopback root', 'http://127.0.0.1:7890/', user_data_dir => $profile );
     _assert_match( $root_dom, qr/editor-blocks/, 'browser loopback root renders the split-block editor DOM' );
     _assert_match( $root_dom, qr/editor-blocks/, 'browser loopback root renders the split-block editor container' );
@@ -537,7 +553,7 @@ JSON
     _assert( $helper_disabled_dom !~ /Helper access is disabled until a helper user is added\./, 'browser outsider bootstrap response does not leak helper bootstrap guidance before any helper user exists' );
     _assert( $helper_disabled_dom !~ /action="\/login"/, 'browser outsider bootstrap response omits the login form before any helper user exists' );
 
-    _run_shell( 'd2 auth add helper-login user', $project_cd . q{d2 auth add-user helper_login helper-login-pass-123} );
+    _run_shell( 'd2 auth add helper-login user', $project_cd . q{printf '%s\n' 'helper-login-pass-123' | d2 auth add-user helper_login --password-stdin} );
     my $helper_root = _run_shell(
         'curl helper root after helper user exists',
         'curl -sS -o /tmp/helper-root-after-enable.html -w \'%{http_code}\' http://' . $container_ip . ':7890/'
@@ -746,6 +762,125 @@ sub _wait_for_http {
         sleep 0.5;
     }
     die "Timed out waiting for $url to return HTTP $expected_code\n";
+}
+
+# _realtime_roundtrip($host, $port)
+# Opens one WebSocket to the realtime companion, subscribes to the
+# built-in read-only ws:cmd@d2.ws.status stream, and reads frames
+# until a status delta envelope arrives or the bound passes.
+# Input: host string and websocket port number.
+# Output: hash reference with the handshake status line and a delta
+# flag (true only when a genuine d2.ws.status output envelope
+# carrying a status payload arrived). A refusal envelope addressed
+# to the subscription dies loud, naming the refusal text.
+sub _realtime_roundtrip {
+    my ( $host, $port ) = @_;
+    my $sock = IO::Socket::INET->new(
+        PeerAddr => $host,
+        PeerPort => $port,
+        Proto    => 'tcp',
+        Timeout  => 5,
+    ) or die "Unable to connect to the realtime companion at $host:$port: $!\n";
+    my $key = encode_base64( join( '', map { chr( int( rand(256) ) ) } 1 .. 16 ), '' );
+    print {$sock} join( "\r\n",
+        'GET / HTTP/1.1',
+        "Host: $host:$port",
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        "Sec-WebSocket-Key: $key",
+        'Sec-WebSocket-Version: 13',
+        '', '' )
+      or die "Unable to send the websocket upgrade: $!\n";
+    my $selector = IO::Select->new($sock);
+    my $raw      = '';
+    my $deadline = time + 10;
+    while ( time < $deadline && index( $raw, "\r\n\r\n" ) < 0 ) {
+        next if !$selector->can_read(0.25);
+        my $read = sysread( $sock, my $buffer, 8192 );
+        die "Realtime companion closed the handshake: $!\n" if !defined $read;
+        last if $read == 0;
+        $raw .= $buffer;
+    }
+    my ( $head, $rest ) = split /\r\n\r\n/, $raw, 2;
+    my ($status_line) = split /\r\n/, ( $head // '' );
+    my $result = { handshake => $status_line // '', delta => 0 };
+    if ( ( $result->{handshake} ) !~ /^HTTP\/1\.1 101\b/ ) {
+        close $sock;
+        return $result;
+    }
+
+    my $send_text = sub {
+        my ($payload) = @_;
+        my $len  = length $payload;
+        my $mask = join( '', map { chr( int( rand(256) ) ) } 1 .. 4 );
+        my $header;
+        if ( $len < 126 ) {
+            $header = pack( 'CC', 0x81, 0x80 | $len );
+        }
+        elsif ( $len < 65536 ) {
+            $header = pack( 'CCn', 0x81, 0x80 | 126, $len );
+        }
+        else {
+            $header = pack( 'CCNN', 0x81, 0x80 | 127, 0, $len );
+        }
+        my $masked = '';
+        $masked .= chr( ord( substr( $payload, $_, 1 ) ) ^ ord( substr( $mask, $_ % 4, 1 ) ) )
+          for 0 .. $len - 1;
+        print {$sock} $header . $mask . $masked;
+    };
+    $send_text->('ws:cmd@d2.ws.status');
+
+    my $pending = defined $rest ? $rest : '';
+    my $read_exact = sub {
+        my ($want) = @_;
+        while ( length $pending < $want ) {
+            return undef if time >= $deadline;
+            next if !$selector->can_read(0.25);
+            my $read = sysread( $sock, my $buffer, 8192 );
+            return undef if !defined $read || $read == 0;
+            $pending .= $buffer;
+        }
+        my $chunk = substr( $pending, 0, $want, '' );
+        return $chunk;
+    };
+    while ( time < $deadline && !$result->{delta} ) {
+        my $head_bytes = $read_exact->(2);
+        last if !defined $head_bytes;
+        my ( $b1, $b2 ) = unpack( 'CC', $head_bytes );
+        my $opcode = $b1 & 0x0F;
+        my $len    = $b2 & 0x7F;
+        if ( $len == 126 ) {
+            my $ext = $read_exact->(2);
+            last if !defined $ext;
+            $len = unpack( 'n', $ext );
+        }
+        elsif ( $len == 127 ) {
+            my $ext = $read_exact->(8);
+            last if !defined $ext;
+            my ( $hi, $lo ) = unpack( 'NN', $ext );
+            $len = $lo;
+        }
+        my $payload = $len ? $read_exact->($len) : '';
+        last if !defined $payload;
+        next if $opcode != 1;
+        my $envelope = eval { decode_json($payload) };
+        next if !$envelope || ref $envelope ne 'HASH';
+        next if ( $envelope->{identity} // '' ) ne 'ws:cmd@d2.ws.status';
+        if ( ( $envelope->{kind} // '' ) eq 'refusal' ) {
+            my $reason = defined $envelope->{payload} && !ref $envelope->{payload}
+              ? $envelope->{payload} : 'no reason given';
+            close $sock;
+            die "Realtime companion refused the d2.ws.status subscription: $reason\n";
+        }
+        next if ( $envelope->{kind} // '' ) ne 'output';
+        my $status = $envelope->{payload};
+        next if ref $status ne 'HASH';
+        $result->{delta} = 1
+          if ( exists $status->{server_uptime_seconds} && exists $status->{live_subscriptions} )
+          || ( exists $status->{producer_state} && exists $status->{service} );
+    }
+    close $sock;
+    return $result;
 }
 
 # _run_browser_dom($label, $url, %opts)
@@ -1007,7 +1142,7 @@ entrypoint unchanged.
 
 =head1 FUNCTIONS
 
-=head2 main, _run_shell, _wait_for_http, _run_browser_dom, _browser_command, _browser_binary, _single_subdir, _distribution_version, _decode_json_tail, _reset_dir, _write_text, _read_text, _trim, _shell_quote, _assert, _assert_match
+=head2 main, _run_shell, _wait_for_http, _realtime_roundtrip, _run_browser_dom, _browser_command, _browser_binary, _single_subdir, _distribution_version, _decode_json_tail, _reset_dir, _write_text, _read_text, _trim, _shell_quote, _assert, _assert_match
 
 Run and validate the host-built-tarball integration workflow.
 

@@ -231,7 +231,7 @@ read that the first line labels the block. Pressing Tab
 seeds the next section in the sequence TITLE, BOOKMARK,
 NOTE, STASH, HTML, CODE1, CODE2, then CODE3 upward, and Tab
 never creates a HEAD block. The panel calls HEAD out as easy
-to miss: if the page needs a browser title or meta tags, it says, add
+to miss: if the page needs meta tags or search settings, it says, add
 HEAD from the section list. And it notes that every section
 named in the section list that is not on this page yet carries
 a purpose line there.

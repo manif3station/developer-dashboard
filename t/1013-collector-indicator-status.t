@@ -79,6 +79,13 @@ sub _page_icon {
     return $item ? $item->{status} : undef;
 }
 
+# Issue 864 re-point (Elif, on Ryan's ruling): the write target
+# is the collector job's own name; a config indicator name key
+# no longer names the record. These fixtures judge indicator
+# status behaviour, not the naming, so the records are read
+# under the job names and the indicator hashes carry no name
+# key of their own.
+
 # Fixture 1 and 2: one collector's lifecycle - orange while its
 # worker is running, green when the run finishes well. The run is
 # launched through the runner's own loop machinery (start_loop,
@@ -91,15 +98,15 @@ sub _page_icon {
         command   => 'perl -e "sleep 12"',
         cwd       => $home,
         interval  => 3600,
-        indicator => { name => 'worker-ind' },
+        indicator => {},
     };
     $runner->start_loop($job);
     my $seen_running = 0;
     my $icon_while_running;
     for my $attempt ( 1 .. 30 ) {
-        if ( ( _stored_status('worker-ind') || '' ) eq 'running' ) {
+        if ( ( _stored_status('worker.collector') || '' ) eq 'running' ) {
             $seen_running       = 1;
-            $icon_while_running = _page_icon('worker-ind');
+            $icon_while_running = _page_icon('worker.collector');
             last;
         }
         sleep 1;
@@ -108,12 +115,12 @@ sub _page_icon {
     is( $icon_while_running, '&#x1F7E0;', 'collector indicator shows the orange circle while its worker is running' );
     my $finished = 0;
     for my $attempt ( 1 .. 30 ) {
-        if ( ( _stored_status('worker-ind') || '' ) eq 'ok' ) { $finished = 1; last; }
+        if ( ( _stored_status('worker.collector') || '' ) eq 'ok' ) { $finished = 1; last; }
         sleep 1;
     }
     $runner->stop_loop('worker.collector');
-    is( _stored_status('worker-ind'), 'ok', 'collector indicator status is ok after a run that exits 0' );
-    is( _page_icon('worker-ind'), '&#x1F7E2;', 'collector indicator shows the green circle after a run that exits 0' );
+    is( _stored_status('worker.collector'), 'ok', 'collector indicator status is ok after a run that exits 0' );
+    is( _page_icon('worker.collector'), '&#x1F7E2;', 'collector indicator shows the green circle after a run that exits 0' );
 }
 
 # Fixture 3: a run that finishes badly (non-zero exit) shows red.
@@ -123,11 +130,11 @@ sub _page_icon {
             name      => 'bad.collector',
             command   => 'perl -e "exit 3"',
             cwd       => $home,
-            indicator => { name => 'bad-ind' },
+            indicator => {},
         }
     );
-    is( _stored_status('bad-ind'), 'error', 'collector indicator status is error after a run that exits non-zero' );
-    is( _page_icon('bad-ind'), '&#x1F534;', 'collector indicator shows the red circle after a run that exits non-zero' );
+    is( _stored_status('bad.collector'), 'error', 'collector indicator status is error after a run that exits non-zero' );
+    is( _page_icon('bad.collector'), '&#x1F534;', 'collector indicator shows the red circle after a run that exits non-zero' );
 }
 
 # Fixture 4: a run that times out finishes badly and shows red.
@@ -138,12 +145,12 @@ sub _page_icon {
             command   => 'perl -e "sleep 30"',
             cwd       => $home,
             timeout   => 1,
-            indicator => { name => 'slow-ind' },
+            indicator => {},
         }
     );
     ok( $result->{timed_out}, 'the slow fixture run really timed out' );
-    is( _stored_status('slow-ind'), 'error', 'collector indicator status is error after a run that times out' );
-    is( _page_icon('slow-ind'), '&#x1F534;', 'collector indicator shows the red circle after a run that times out' );
+    is( _stored_status('slow.collector'), 'error', 'collector indicator status is error after a run that times out' );
+    is( _page_icon('slow.collector'), '&#x1F534;', 'collector indicator shows the red circle after a run that times out' );
 }
 
 done_testing();

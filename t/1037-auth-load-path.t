@@ -3,6 +3,9 @@ use warnings;
 
 use Capture::Tiny qw(capture);
 use Config ();
+use IO::Select ();
+use IPC::Open3 qw(open3);
+use Symbol qw(gensym);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin;
@@ -36,6 +39,38 @@ sub _run_auth {
     return ( $stdout . $stderr, $status >> 8, $status & 127 );
 }
 
+# _run_auth_stdin($stdin, @args) - same verdict shape as _run_auth,
+# but the child is fed $stdin as raw bytes on its standard input
+# (issue 673: the add-user password travels on stdin, never argv).
+sub _run_auth_stdin {
+    my ( $stdin, @args ) = @_;
+    my ( $in, $out );
+    my $err = gensym;
+    my $pid = open3( $in, $out, $err, $perl, "-I$lib", $dashboard, @args );
+    binmode $in;
+    binmode $out;
+    binmode $err;
+    print {$in} $stdin;
+    close $in;
+    my %buf = ( fileno($out) => '', fileno($err) => '' );
+    my $sel       = IO::Select->new( $out, $err );
+    my $deadline  = time() + 30;
+    my $timed_out = 0;
+    while ( $sel->count ) {
+        if ( time() > $deadline ) { $timed_out = 1; kill 9, $pid; last; }
+        for my $fh ( $sel->can_read(0.2) ) {
+            my $chunk = '';
+            my $n     = sysread( $fh, $chunk, 4096 );
+            if ( !defined $n || $n == 0 ) { $sel->remove($fh); next; }
+            $buf{ fileno($fh) } .= $chunk;
+        }
+    }
+    waitpid( $pid, 0 );
+    my $status = $?;
+    die "auth command timed out\n" if $timed_out;
+    return ( $buf{ fileno($out) } . $buf{ fileno($err) }, $status >> 8, $status & 127 );
+}
+
 my ( $add_out, $add_exit, $add_signal );
 my ( $list_out, $list_exit, $list_signal );
 {
@@ -43,7 +78,7 @@ my ( $list_out, $list_exit, $list_signal );
     local $ENV{PERL5LIB}   = join( $Config::Config{path_sep}, $tlib, defined $ENV{PERL5LIB} ? $ENV{PERL5LIB} : () );
     local $ENV{PERL5OPT}   = '-MLocal::IncSuspectDump';
     local $ENV{DD_INC_DUMP} = $dump;
-    ( $add_out, $add_exit, $add_signal ) = _run_auth( 'auth', 'add-user', 'loadpath', 'load-pass-123' );
+    ( $add_out, $add_exit, $add_signal ) = _run_auth_stdin( "load-pass-123\n", 'auth', 'add-user', 'loadpath', '--password-stdin' );
     ( $list_out, $list_exit, $list_signal ) = _run_auth( 'auth', 'list-users' );
 }
 

@@ -88,7 +88,7 @@ Role: the page blocks themselves. Mock selector: .main. It is column 2 of the la
 - Block field: full width, no border, padding 12px 14px, Consolas, monospace, 13px, colour #e6edf3, transparent background, line height 1.55. Exception: the TITLE input is Arial, Helvetica, sans-serif, 15px, colour #1c2733.
 - The blocks in detail:
   - TITLE, head state text "Present - the title of the page". Field: an input with the value "Developer Dashboard".
-  - HEAD, head state text "Missing - never seeded by Tab, add it from the list". Field: placeholder text "Add a HEAD block here for the browser title and meta information. Most pages can leave it empty."
+  - HEAD, head state text "Missing - never seeded by Tab, add it from the list". Field: placeholder text "Add a HEAD block here for meta information and search settings. Most pages can leave it empty."
   - STASH, head state text "Present - empty, first line labels the block". Field: a textarea of 2 rows with the placeholder "This block is already here and empty."
   - HTML, head state text "Missing - needed for a first page". Field: placeholder text "Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page."
   - CODE1, head state text "Missing - optional, then CODE2 upward". Field: placeholder text "Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained under How Tab works."
@@ -104,7 +104,7 @@ Role: guidance - the starting-point summary, the HEAD warning, and the Tab seque
 - Elements in order, nine in all:
   1. h2: "Getting started". On an existing page the heading reads "This page".
   2. The summary box (.check): background #eef6ee, border 1px solid #bcd8bc, padding 10px 12px, 13px, line height 1.5, margin below 12px. Text: "Your starting point: 2 blocks present (TITLE and STASH). ICON, HEAD, BOOKMARK, NOTE, HTML and CODE1 are not created yet." On an existing page the text reads "On this page: 7 blocks present (TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and CODE2). ICON and HEAD are not created yet.", with the count, the present list and the missing list computed from the page as it stands.
-  3. The warning box (.alert): background #fdf0ef, border 1px solid #e0b4b0, padding 10px 12px, 13px, line height 1.5. Text: "HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list."
+  3. The warning box (.alert): background #fdf0ef, border 1px solid #e0b4b0, padding 10px 12px, 13px, line height 1.5. Text: "HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs meta tags or search settings, add HEAD from the section list."
   4. h3: "How Tab works".
   5. A paragraph: "Tab seeds the next block in this sequence:"
   6. An ordered list of seven items: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and "CODE2, then CODE3 upward".
@@ -158,5 +158,7 @@ Update, issue 672 (19 Dec 2026), Ada passes 30 and 32 with Ryan rulings of 19 De
 Update, issue 708 (20 Dec 2026): trued up to issue 687 - a missing ICON reads "An icon for the page - click to add it, Tab never creates it" and, like missing HEAD, the missing ICON entry is click to add with the pointer and underline affordance; Tab never creates it. Nothing visible changes under issue 708; earlier notes are history and keep the sentences they recorded.
 
 Update, issue 671 (20 Dec 2026), Ada pass 31: the blank introduction card claims only that this editor is blank, heading "Start a new page - here is what you actually have" and paragraph opening "This blank editor contains only two blocks", in every blank state, fresh or established with saved pages and no index. Nothing else changes; earlier notes are history and keep the sentences they recorded.
+
+Update, issue 827 (22 Dec 2026), Ada autopilot pass 44: the existing-page intro reads "the section list carries the state of every section it lists, on the page or not." - the section list ends at the highest code block present on the page, so the earlier claim of coverage up to CODE9999 does not stand. Earlier notes are history and keep the sentences they recorded.
 
 Update, issue 836 (24 Dec 2026): the How Tab works paragraph closes with "Every section named in the section list that is not on this page yet carries a purpose line there." This supersedes "Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one." The section list and all other guidance remain unchanged. Earlier notes are history and keep the sentences they recorded.

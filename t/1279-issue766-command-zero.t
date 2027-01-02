@@ -2568,7 +2568,7 @@ Usage:
       d2 api [ls] [--key <name>] [-o json|table]
       d2 api add --key <name> [--secret <raw>|--maybe-secret <raw>] [--route /ajax/...]... [-o json|table]
       d2 api rm --key <name> [--route /ajax/...] [-o json|table]
-      d2 auth add-user <username> <password>
+      d2 auth add-user <username> [--password-stdin]
       d2 auth list-users
       d2 auth remove-user <username>
       d2 page new [id] [title]

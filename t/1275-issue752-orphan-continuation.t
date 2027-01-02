@@ -33,9 +33,10 @@ use JSON::XS ();
 # non-RFC states are NAMED to Ryan in the pin record and deliberately
 # not pinned here at first. Ryan ruled 20 Dec: non-minimal length
 # is IN (RFC 6455 minimal encoding is a MUST, same _parse_frame
-# frame-error seat as RSV/unmasked, so the wanted shape is the
-# standing one - connection dropped, nothing routed, no close
-# code invented), pinned below. A close payload never judged is
+# frame-error seat as RSV/unmasked), pinned below. The ending for
+# that seat changed under issue 869: a frame-layer error now ends
+# with the counted 1002 protocol close before the drop, not a
+# bare drop, and the frame_error cells below assert that shape. A close payload never judged is
 # OUT with no ticket, ruled the same pass: the payload is never
 # routed, echoed or logged, an empty close is queued and the
 # client dropped whatever it carries, valid codes not echoed
@@ -430,7 +431,12 @@ sub frame_error {
     my ( $name, $sock ) = @_;
     my $f = drain( $sock, 5 );
     my $closed = Local::WebSocketProbe::ws_socket_closed( $sock, 5 );
-    ok( $closed && !@$f, $name ) or diag 'closed=' . ($closed//0) . ' ' . show($f);
+    # Issue 869 shape: the 1002 close frame is the only frame, then
+    # the connection drops; nothing is routed on the way.
+    my $ok = $closed
+      && ( close_code($f) // '' ) eq '1002'
+      && !@{ texts($f) };
+    ok( $ok, $name ) or diag 'closed=' . ($closed//0) . ' ' . show($f);
     return;
 }
 {

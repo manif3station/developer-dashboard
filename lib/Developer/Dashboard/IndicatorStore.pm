@@ -90,6 +90,16 @@ sub new {
 # Output: saved indicator hash reference.
 sub set_indicator {
     my ( $self, $name, %data ) = @_;
+    # Issue 864, D4b name key: the write destination is the
+    # name argument and nothing else. A name key carried inside
+    # %data is discarded below (the record's name is stamped
+    # from the argument), and the argument itself must be one
+    # plain path component - a staged name containing a path
+    # separator, or a dot component, would redirect the write
+    # outside this indicator's own directory and is refused.
+    die "Invalid indicator name '$name'\n"
+      if !defined $name || $name eq '' || $name eq '.' || $name eq '..'
+      || $name =~ m{[/\\]};
     my $dir  = $self->{paths}->indicator_dir($name);
     my $file = File::Spec->catfile( $dir, 'status.json' );
     my $lock = File::Spec->catfile( $dir, '.lock' );
@@ -341,8 +351,7 @@ sub sync_collectors {
                 next if ref($job) ne 'HASH';
                 next if ref( $job->{indicator} ) ne 'HASH';
                 next if !defined $job->{name} || $job->{name} eq '' || $job->{disable};
-                my $name = $job->{indicator}{name};
-                $name = $job->{name} if !$name;
+                my $name = $self->collector_indicator_name($job);
                 if ( !$present{$name} ) {
                     $all_active_indicators_present = 0;
                     last;
@@ -393,12 +402,58 @@ sub sync_collectors {
 
     my @current_indicators = $self->list_indicators( \@indicator_roots );
     my $deleted_indicator  = 0;
+    # Issue 864, PR 879 item (e): a pre-job-name alias record
+    # retires when its collector syncs under its job name. The
+    # alias record's collector still names an active job, so
+    # the sweep below for dead collectors never reaches it;
+    # retire it here when the job's identity has moved to the
+    # job name and the alias name is no active job's
+    # configured indicator name of its own.
+    # Gitar round 2 item (a): the sweep retires by
+    # collector_name alone, so it would also delete a record
+    # whose name is itself a job's own identity when that job
+    # does not write in the same sync (disabled in the list,
+    # or absent from a partial list) - that record is the
+    # job's own indicator, not an alias, and the deletion is
+    # irreversible. The sweep therefore never retires a
+    # record whose name is any known job's name: the jobs
+    # listed in this sync and every job this store has been
+    # given in an earlier sync on this object.
+    $self->{_known_job_names} ||= {};
+    for my $job ( @{$jobs} ) {
+        next if ref($job) ne 'HASH' || !defined $job->{name} || $job->{name} eq '';
+        $self->{_known_job_names}{ $job->{name} } = 1;
+    }
+    my %identity_for;
+    my %configured_names;
+    for my $job ( @{$jobs} ) {
+        next if ref($job) ne 'HASH' || !defined $job->{name} || $job->{name} eq '';
+        $identity_for{ $job->{name} } = $self->collector_indicator_name($job);
+        my $cn = ref( $job->{indicator} ) eq 'HASH' ? $job->{indicator}{name} : undef;
+        $configured_names{$cn} = 1 if defined $cn && $cn ne '';
+    }
     for my $indicator (@current_indicators) {
         next if ref($indicator) ne 'HASH';
         next if !$indicator->{managed_by_collector};
         my $collector_name = $indicator->{collector_name} || '';
         next if $collector_name eq '';
-        next if $active_collectors{$collector_name};
+        if ( $active_collectors{$collector_name} ) {
+            my $identity = $identity_for{$collector_name};
+            # Retirement is for the job that now syncs under
+            # its job name alone. A job with a configured
+            # identity of its own keeps every record its
+            # configurations have named - the second name's
+            # record in t/1146's record-rewrite shape is the
+            # standing capture's owner, not an alias.
+            next if !defined $identity || $identity ne $collector_name;
+            next if ( $indicator->{name} || '' ) eq $identity;
+            next if $configured_names{ $indicator->{name} || '' };
+            next if $self->{_known_job_names}{ $indicator->{name} || '' };
+            $self->delete_indicator( $indicator->{name}, \@indicator_roots );
+            $deleted_indicator = 1;
+            push @written, { %{$indicator}, deleted => 1 };
+            next;
+        }
         $self->delete_indicator( $indicator->{name}, \@indicator_roots );
         $deleted_indicator = 1;
         push @written, { %{$indicator}, deleted => 1 };
@@ -542,8 +597,7 @@ sub _collector_sync_files_unchanged {
         next if ref($job) ne 'HASH';
         next if ref( $job->{indicator} ) ne 'HASH';
         next if !defined $job->{name} || $job->{name} eq '' || $job->{disable};
-        my $name = $job->{indicator}{name};
-        $name = $job->{name} if !$name;
+        my $name = $self->collector_indicator_name($job);
         return 0 if !$status_file_exists_by_name{$name};
     }
 
@@ -680,6 +734,44 @@ sub collectors_need_sync {
 # Input: collector job hash reference plus optional existing indicator hash and
 # explicit status override.
 # Output: normalized indicator hash reference ready for persistence.
+# collector_indicator_name($job)
+# The one identity resolution every collector write and read
+# path shares (issue 864; identity ruling on PR 879). A
+# configured indicator name is the record identity where one
+# is configured - the split record of 443 and the configured
+# heal of 785 stand on it - and the job name is the identity
+# where none is. The D4b guard narrows to cross-record
+# redirects: when the configured name already names an
+# unmanaged record - one the collector machinery never
+# wrote - the write lands on the job's own identity
+# instead, never redirected onto that other record.
+# Input: collector job hash reference.
+# Output: the indicator record name string, or undef for a
+# job without a usable name.
+sub collector_indicator_name {
+    my ( $self, $job ) = @_;
+    return undef if ref($job) ne 'HASH' || !defined $job->{name} || $job->{name} eq '';
+    my $configured = ref( $job->{indicator} ) eq 'HASH' ? $job->{indicator}{name} : undef;
+    # A configured name of "0" is unusable: the directory
+    # layer treats it as a missing name and the sync throws
+    # (PR 879, CodeRabbit round item (b)). It falls back to
+    # the job name like an absent configuration.
+    return $job->{name}
+      if !defined $configured || $configured eq '' || $configured eq '0' || $configured eq $job->{name};
+    my $record = eval { $self->get_indicator($configured) } || {};
+    # A collector-managed record under the configured name is
+    # this identity's own record, even where its
+    # collector_name still names a predecessor job - a rename
+    # leaves the old name on the record, and 443's contracts
+    # read it as the configured collector's. An unmanaged
+    # record is a different record altogether: the staged
+    # name there is a cross-record redirect, and the write
+    # lands on the job's own identity instead.
+    return $job->{name}
+      if ref($record) eq 'HASH' && %{$record} && !$record->{managed_by_collector};
+    return $configured;
+}
+
 sub collector_indicator_candidate {
     my ( $self, $job, %opts ) = @_;
     die 'Collector indicator candidate requires a collector job hash'
@@ -688,7 +780,13 @@ sub collector_indicator_candidate {
       if !defined $job->{name} || $job->{name} eq '';
 
     my $indicator = ref( $job->{indicator} ) eq 'HASH' ? $job->{indicator} : {};
-    my $name = $indicator->{name} ? $indicator->{name} : $job->{name};
+    # A caller that has already resolved this run's identity
+    # passes it as indicator_name and the candidate is built
+    # on it as resolved (PR 879, CodeRabbit round item (a):
+    # one resolution per run, reused at every write).
+    my $name = defined $opts{indicator_name} && $opts{indicator_name} ne ''
+      ? $opts{indicator_name}
+      : $self->collector_indicator_name($job);
     my $existing = ref( $opts{existing} ) eq 'HASH'
       ? $opts{existing}
       : eval { $self->get_indicator($name) } || {};
@@ -724,6 +822,32 @@ sub collector_indicator_candidate {
           ? $existing->{prompt_visible}
           : 1,
     );
+
+    # Issue 864, D4b: provenance, not the key, is the boundary.
+    # Keys arriving inside the config indicator object never
+    # control the write: a config-supplied
+    # _preserve_existing_fields must not choose which live
+    # fields survive, and a config-supplied updated_at must not
+    # persist - the store stamps its own at write time. The
+    # store's own internal preserve argument, passed directly
+    # to set_indicator by the sync, is a different provenance
+    # and still works exactly as before.
+    delete $candidate{_preserve_existing_fields};
+    if ( exists $indicator->{updated_at} ) {
+        # Only the config-supplied timestamp is stripped. A
+        # timestamp inherited from the existing record is that
+        # record's own live value: the heal path (785) writes
+        # with an empty preserve list, and deleting it here
+        # stamped now over an old record, so is_stale read
+        # false for a record whose last real update is old
+        # (PR 879 item (d)).
+        if ( exists $existing->{updated_at} ) {
+            $candidate{updated_at} = $existing->{updated_at};
+        }
+        else {
+            delete $candidate{updated_at};
+        }
+    }
 
     if ( $self->_is_template_toolkit_text( $indicator->{icon} ) ) {
         my $preserved_icon = '';
@@ -1055,11 +1179,33 @@ sub page_header_items {
           : defined $indicator->{icon} && $indicator->{icon} ne ''
           ? $indicator->{icon}
           : $real_label;
+        # Issue 837: the header takes the prompt's staleness
+        # treatment whole. Staleness is judged by this
+        # store's own is_stale with its own max_age - one
+        # definition, no header-specific threshold or copy
+        # of the rule - and a stale record presents the
+        # stale state and the stale (yellow circle) icon,
+        # never its fresh status icon, for every status
+        # is_stale covers, exactly as the prompt renders a
+        # stale record in the stale colour whatever its
+        # status. The item also carries the record's
+        # updated_at, fresh and stale alike, for the
+        # last-update criterion. Nothing here writes: the
+        # stored record is never mutated by the render.
+        my $stale = $self->is_stale($indicator) ? 1 : 0;
         push @items, {
             prog   => $indicator->{name},
             alias  => $alias,
-            status => $self->_page_status_icon($indicator),
-            state  => $self->_page_status_state($indicator),
+            status => $stale ? '&#x1F7E1;' : $self->_page_status_icon($indicator),
+            state  => $stale ? 'stale' : $self->_page_status_state($indicator),
+            # The updated_at carry is conditional (Ryan's
+            # adjudication on the t/02 cells, 2 Jan 2027):
+            # a record with an updated_at carries it; a
+            # record without one keeps the payload shape
+            # issue 773 pinned, with no key at all.
+            ( defined $indicator->{updated_at}
+              ? ( updated_at => $indicator->{updated_at} )
+              : () ),
         };
     }
     return @items;
@@ -1178,7 +1324,7 @@ sub _indicator_matches {
 # Output: hash reference with needs_write, candidate, and comparison fields.
 sub _collector_sync_plan {
     my ( $self, $job, %opts ) = @_;
-    my $indicator_name = $job->{indicator}{name} || $job->{name};
+    my $indicator_name = $self->collector_indicator_name($job);
     my $roots = ref( $opts{indicator_roots} ) eq 'ARRAY' ? $opts{indicator_roots} : undef;
     my $existing = $roots
       ? eval { $self->_get_indicator_from_roots( $indicator_name, $roots ) } || {}
@@ -1694,6 +1840,26 @@ target for every routine.
 
   my $written = $store->sync_collectors($jobs);
   my $result  = $store->sync_collectors( $jobs, return_indicators => 1 );
+
+=head2 collector_indicator_name
+
+Takes one collector job hash and returns the indicator record name that
+job's writes and reads land on: the one identity resolution every
+collector path shares. A configured indicator name is the identity where
+one is configured - the split record and the configured heal stand on
+it - and the job's own name is the identity where none is. A configured
+name of C<0> is unusable, because the directory layer reads it as a
+missing name, and falls back to the job name like an absent
+configuration. Where the configured name already names an unmanaged
+record, one the collector machinery never wrote, the resolution falls
+back to the job name as well: a staged name on another record never
+redirects the write onto it. A job that is not a hash, or has no usable
+name, returns undef. The resolution is state-dependent, so a collector
+run resolves it once and reuses the result at every write; the
+candidate construction accepts that resolved name as its
+C<indicator_name> option.
+
+  my $name = $store->collector_indicator_name($job);
 
 =head2 collector_indicator_candidate
 

@@ -30,6 +30,12 @@
 ^t/lib/Local/conformance-render-driver\.js$
 ^t/1125-websocket-js-run-command\.t$
 ^t/lib/Local/ws-549-driver\.js$
+^t/1134-websocket-typed-frames\.t$
+^t/lib/Local/ws-typed-frames-driver\.js$
+^t/1152-websocket-error-armed-settlement\.t$
+^t/lib/Local/ws-error-settle-driver\.js$
+^t/1173-issue548-missed-delta-false-success\.t$
+^t/lib/Local/ws-run-command-exit-driver\.js$
 ^t/1191-issue612-play-after-typing\.t$
 ^t/1221-issue631-client-robustness\.t$
 ^t/1206-issue644-fork-scanner\.t$

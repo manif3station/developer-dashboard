@@ -11,6 +11,7 @@ use Developer::Dashboard::PerlEnv ();
 use File::Spec;
 use Getopt::Long qw(GetOptionsFromArray);
 use Getopt::Long ();
+use POSIX ();
 
 binmode STDOUT, ':encoding(UTF-8)';
 binmode STDERR, ':encoding(UTF-8)';
@@ -76,7 +77,87 @@ Developer::Dashboard::Platform::guard_serve_entry($cmd);
 # the raw _dashboard-core serve line is already a shape
 # every matcher accepts.
 $0 = join q{ }, 'developer-dashboard', $cmd, @ARGV
-  if $cmd ne 'serve' && $cmd ne 'restart';
+  if $cmd ne 'serve' && $cmd ne 'restart' && $cmd ne 'auth';
+
+# Issue 673: the auth process title carries no arguments beyond the
+# action, so a credential handed to add-user can never stand in a
+# process listing. The add-user grammar below refuses an argv
+# password outright in any case; this keeps the title clean for the
+# safe roads too (the username and the flag are not title material).
+$0 = join q{ }, 'developer-dashboard', 'auth', ( @ARGV ? $ARGV[0] : () )
+  if $cmd eq 'auth';
+
+# Issue 673 password roads for auth add-user. --password-stdin reads
+# standard input as raw bytes: exactly one trailing CRLF or LF is
+# stripped, any other CR or LF refuses, empty refuses, and the bytes
+# must decode as UTF-8 - the Auth minimum then judges characters.
+sub _auth_password_from_stdin {
+    binmode STDIN;
+    local $/;
+    my $raw = <STDIN>;
+    $raw = '' if !defined $raw;
+    $raw =~ s/\r\n\z// or $raw =~ s/\n\z//;
+    die "Refused: the --password-stdin password must be one line; an embedded CR or LF was found.\n"
+      if $raw =~ /[\r\n]/;
+    die "Refused: the --password-stdin password is empty.\n"
+      if $raw eq '';
+    my $password = eval { Encode::decode( 'UTF-8', $raw, Encode::FB_CROAK() ) };
+    die "Refused: the --password-stdin password is not valid UTF-8.\n"
+      if $@ || !defined $password;
+    return $password;
+}
+
+# The terminal road: prompt on STDERR with echo off, confirm, and
+# restore echo on every exit path - success, refusal, EOF and
+# interrupt alike. Echo stays off across BOTH prompts: restoring it
+# between the password and its confirmation would open a window in
+# which an already-typed confirmation is echoed by the terminal.
+sub _auth_read_noecho_line {
+    my ($label) = @_;
+    print STDERR $label;
+    my $line = <STDIN>;
+    print STDERR "\n";
+    return undef if !defined $line;
+    $line =~ s/\r\n\z// or $line =~ s/\n\z// or $line =~ s/\r\z//;
+    my $password = eval { Encode::decode( 'UTF-8', $line, Encode::FB_CROAK() ) };
+    die "Refused: the password entered is not valid UTF-8.\n"
+      if $@ || !defined $password;
+    return $password;
+}
+
+sub _auth_password_from_prompt {
+    die "Refused: no password was supplied and standard input is not a terminal. "
+      . "Use --password-stdin for automation, or run d2 auth add-user in a terminal and answer the no-echo password prompt.\n"
+      if !-t STDIN;
+    my $fd = fileno(STDIN);
+    my ( $orig, $mod );
+    if ( defined $fd && $fd >= 0 ) {
+        $orig = POSIX::Termios->new;
+        $mod  = POSIX::Termios->new;
+        if ( $orig->getattr($fd) && $mod->getattr($fd) ) {
+            $mod->setlflag( $mod->getlflag & ~POSIX::ECHO() );
+        }
+        else { $orig = undef; $mod = undef; }
+    }
+    my $restore = sub { $orig->setattr($fd) if $orig; };
+    my $password;
+    my $ok = eval {
+        local $SIG{INT} = sub { $restore->(); exit 130; };
+        $mod->setattr($fd) if $mod;
+        my $first = _auth_read_noecho_line('Password: ');
+        die "Refused: the password entry was empty or ended before a password was given.\n"
+          if !defined $first || $first eq '';
+        my $second = _auth_read_noecho_line('Confirm password: ');
+        die "Refused: the two password entries do not match.\n"
+          if !defined $second || $second ne $first;
+        $password = $first;
+        1;
+    };
+    my $error = $@;
+    $restore->();
+    die $error if !$ok;
+    return $password;
+}
 
 if ( Developer::Dashboard::InternalCLI::canonical_helper_name($cmd) ne '' ) {
     require Developer::Dashboard::CLI::Help;
@@ -289,6 +370,47 @@ sub _migrate_saved_pages {
     $pages->migrate_legacy_json_pages;
     $SAVED_PAGES_MIGRATED = 1;
     return 1;
+}
+
+# _refuse_explicit_windows_workers($workers)
+# Issue 862, narrowed contract (proof 1622 ruling): a worker
+# count the user explicitly named in the command - the serve
+# workers subcommand's count, or a plain serve's --workers
+# flag - above 1 on Windows is refused loudly and promptly,
+# naming the count and the platform, before anything is
+# started or saved: the Standalone server ignores --workers,
+# so the count could never take effect. A count that arrives
+# only from saved or project settings is not judged here; that
+# serve proceeds and its web record reports the effective
+# count for the platform.
+# Input: the explicitly named worker count, or undef.
+# Output: true when the count may proceed; dies on a refusal.
+sub _refuse_explicit_windows_workers {
+    my ($workers) = @_;
+    return 1 if !is_windows();
+    return 1 if !defined $workers || $workers !~ /\A\d+\z/ || $workers <= 1;
+    die "Dashboard web server refuses workers=$workers on Windows: "
+      . "the Standalone server ignores --workers, so the explicitly requested "
+      . "worker count would not take effect on this platform\n";
+}
+
+# _refuse_invalid_serve_port($port)
+# Issue 862: a port the user explicitly supplied to the plain
+# serve is validated at the CLI seat, before serve_all is
+# handed it. The option takes any integer ('port=i'), so 0, a
+# negative value and a value above 65535 all reached serve_all
+# unvalidated - port 0 would bind an ephemeral port while the
+# web record claimed 0. The refusal names the port; nothing is
+# started and nothing is saved behind it. Only a supplied port
+# is judged here: with no port named, the saved or default
+# port keeps its existing resolution path unrefused.
+# Input: the explicitly supplied port.
+# Output: true when the port may proceed; dies on a refusal.
+sub _refuse_invalid_serve_port {
+    my ($port) = @_;
+    return 1 if defined $port && $port =~ /\A\d+\z/ && $port >= 1 && $port <= 65535;
+    die "Dashboard web server refuses port=" . ( defined $port ? $port : 'undef' )
+      . ": the serve port must be a whole number between 1 and 65535\n";
 }
 
 sub _collector_jobs {
@@ -772,7 +894,17 @@ elsif ( $cmd eq 'collector' ) {
         exit 0;
     }
     elsif ( $action eq 'status' ) {
+        # Issue 898: the strict road (the 867 pattern). This
+        # road takes no options: an option-shaped name
+        # argument or any trailing argument is refused -
+        # GetOptions names the unknown option on stderr and
+        # the road dies with the status usage, warning plus
+        # non-zero exit, nothing on stdout - instead of the
+        # silent ignore that printed an empty result.
+        my $parsed = GetOptionsFromArray( \@ARGV );
+        die "Usage: d2 collector status <name>\n" if !$parsed;
         my $name = shift @ARGV || die "Usage: d2 collector status <name>\n";
+        die "Usage: d2 collector status <name>\n" if @ARGV;
         print json_encode( $collectors->read_status($name) || {} );
         exit 0;
     }
@@ -972,18 +1104,27 @@ elsif ( $cmd eq 'auth' ) {
         return { username => $user->{username}, role => $user->{role} };
     };
     if ( $action eq 'add-user' ) {
-        my ( $username, $password ) = @ARGV;
-        die "Usage: d2 auth add-user <username> <password>\n" if !$username || !$password;
-        die "Usage: d2 auth add-user <username> <password> (exactly two arguments, no extra arguments)\n"
-          if @ARGV > 2;
-        print json_encode(
-            $public_user->(
-              $auth->add_user(
-                username => $username,
-                password => $password,
-              )
-            )
+        my $username = shift @ARGV;
+        die "Usage: d2 auth add-user <username> [--password-stdin]\n"
+          if !defined $username || $username eq '';
+        my $password;
+        if ( @ARGV == 1 && $ARGV[0] eq '--password-stdin' ) {
+            $password = _auth_password_from_stdin();
+        }
+        elsif (@ARGV) {
+            die "Refused: d2 auth add-user takes no password on the command line. "
+              . "Use --password-stdin for automation, or run it in a terminal and answer the no-echo password prompt.\n";
+        }
+        else {
+            $password = _auth_password_from_prompt();
+        }
+        my ( $user, $replaced ) = $auth->add_user(
+            username => $username,
+            password => $password,
         );
+        my $printed = $public_user->($user);
+        $printed->{replaced} = 1 if $replaced;
+        print json_encode($printed);
         exit 0;
     }
     elsif ( $action eq 'list-users' ) {
@@ -1399,13 +1540,32 @@ elsif ( $cmd eq 'serve' ) {
     }
     if ( $action eq 'workers' ) {
         my $workers = shift @ARGV;
-        my $host = '0.0.0.0';
-        my $port = 7890;
+        my $settings = $config->web_settings;
+        my $host = $settings->{host};
+        my $port = $settings->{port};
+        my $ssl  = $settings->{ssl};
+        # Issue 862: a port option in this subcommand is an
+        # explicitly supplied port, judged apart from the saved
+        # value it overrides; the parse records it through the
+        # callback discipline of the plain serve seat, so every
+        # spelling Getopt accepts counts as supplied.
+        my $port_named = 0;
         GetOptionsFromArray(
             \@ARGV,
             'host=s' => \$host,
-            'port=i' => \$port,
+            'port=i' => sub { my ( undef, $value ) = @_; $port = $value; $port_named = 1; },
+            'ssl!'   => \$ssl,
         );
+        # Issue 862: the subcommand's count is explicit - on
+        # Windows a count above 1 is refused before it can be
+        # saved or started.
+        _refuse_explicit_windows_workers($workers);
+        # Issue 862: an explicitly supplied port is validated
+        # at this seat before the save and the start, on the
+        # plain serve terms - see _refuse_invalid_serve_port.
+        # No port named: the saved or default port proceeds
+        # unrefused on its existing path.
+        _refuse_invalid_serve_port($port) if $port_named;
         my $saved = $config->save_global_web_workers($workers);
         my $running = $runtime->running_web;
         my $pid;
@@ -1417,6 +1577,7 @@ elsif ( $cmd eq 'serve' ) {
                 host    => $host,
                 port    => $port,
                 workers => $saved->{workers},
+                ssl     => $ssl,
                 starter_pid => $starter_pid,
             );
             $pid = $served->{pid};
@@ -1440,32 +1601,65 @@ elsif ( $cmd eq 'serve' ) {
     my $editor_enabled = $settings->{no_editor} ? 0 : 1;
     my $indicators_enabled = $settings->{no_indicators} ? 0 : 1;
     my $foreground = 0;
+    # Issue 862: a workers option in this command is an explicit
+    # count, judged apart from the saved value it overrides. The
+    # parse itself records it: Getopt::Long accepts unambiguous
+    # abbreviations of long options (--work for --workers), the
+    # =value and space forms and single-dash long forms, and a
+    # callback at this seat fires for every spelling the parser
+    # accepts, where grepping @ARGV for the full --workers
+    # spelling alone misses the abbreviated ones.
+    my $workers_named = 0;
+    # Issue 862: a port option in this command is likewise an
+    # explicitly supplied port, judged apart from the saved
+    # value it overrides; the parse records it through the
+    # same callback discipline as the workers count, so every
+    # spelling Getopt accepts counts as supplied.
+    my $port_named = 0;
+    # Issue 862: the editor and indicators options become
+    # session choices only when this command names them. Their
+    # named-ness is recorded from the parse itself, on the
+    # workers and port discipline, so every spelling Getopt
+    # accepts counts as named; a flag the serve does not name
+    # leaves its value to the record and config fallback.
+    my $editor_named     = 0;
+    my $indicators_named = 0;
     GetOptionsFromArray(
         \@ARGV,
         'host=s'        => \$host,
-        'port=i'        => \$port,
-        'workers=i'     => \$workers,
+        'port=i'        => sub { my ( undef, $value ) = @_; $port = $value; $port_named = 1; },
+        'workers=i'     => sub { my ( undef, $value ) = @_; $workers = $value; $workers_named = 1; },
         'ssl!'          => \$ssl,
-        'editor!'       => \$editor_enabled,
-        'endit!'        => \$editor_enabled,
-        'indicator!'    => \$indicators_enabled,
-        'indicators!'   => \$indicators_enabled,
+        'editor!'       => sub { my ( undef, $value ) = @_; $editor_enabled = $value; $editor_named = 1; },
+        'endit!'        => sub { my ( undef, $value ) = @_; $editor_enabled = $value; $editor_named = 1; },
+        'indicator!'    => sub { my ( undef, $value ) = @_; $indicators_enabled = $value; $indicators_named = 1; },
+        'indicators!'   => sub { my ( undef, $value ) = @_; $indicators_enabled = $value; $indicators_named = 1; },
         'foreground!'   => \$foreground,
     );
-    $config->save_global_web_settings(
-        host          => $host,
-        port          => $port,
-        workers       => $workers,
-        ssl           => $ssl,
-        no_editor     => $editor_enabled ? 0 : 1,
-        no_indicators => $indicators_enabled ? 0 : 1,
-    );
+    # Issue 862, narrowed contract: an explicit count above 1
+    # on Windows is refused before anything starts; a count
+    # from the saved or project settings alone proceeds, and
+    # the web record reports the platform's effective count.
+    _refuse_explicit_windows_workers($workers) if $workers_named;
+    # Issue 862: an explicitly supplied port is validated at
+    # this seat before serve_all, settings unpersisted - see
+    # _refuse_invalid_serve_port. No port named: the saved or
+    # default port proceeds unrefused on its existing path.
+    _refuse_invalid_serve_port($port) if $port_named;
+    # Issue 862: the session's editor and indicators values ride
+    # into serve_all only when this command named them, which
+    # records them in the serve's own web record; they are
+    # never saved back to the global settings. A flag the serve
+    # does not name stays undefined here, so the record carries
+    # no key for it and the config fallback engages as designed.
     my $result = $runtime->serve_all(
         foreground => $foreground,
         host       => $host,
         port       => $port,
         workers    => $workers,
         ssl        => $ssl,
+        ( $editor_named     ? ( no_editor     => $editor_enabled ? 0 : 1 )     : () ),
+        ( $indicators_named ? ( no_indicators => $indicators_enabled ? 0 : 1 ) : () ),
     );
     if (!$foreground) {
         print json_encode($result);
@@ -1481,15 +1675,21 @@ elsif ( $cmd eq 'web-foreground' ) {
     my $workers = $settings->{workers};
     my $ssl = $settings->{ssl};
     my $starter_pid;
+    my $editor_enabled;
+    my $indicators_enabled;
     GetOptionsFromArray(
         \@ARGV,
         'host=s'    => \$host,
         'port=i'    => \$port,
         'workers=i' => \$workers,
         'ssl!'      => \$ssl,
+        'editor!'   => \$editor_enabled,
+        'endit!'    => \$editor_enabled,
+        'indicator!'  => \$indicators_enabled,
+        'indicators!' => \$indicators_enabled,
         'starter-pid=i' => \$starter_pid,
     );
-    die "Usage: d2 web-foreground [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl] [--starter-pid PID]\n" if @ARGV;
+    die "Usage: d2 web-foreground [--host HOST] [--port PORT] [--workers N] [--ssl|--no-ssl] [--editor|--no-editor] [--indicators|--no-indicators] [--starter-pid PID]\n" if @ARGV;
     require Developer::Dashboard::SystemMenu::Runner;
     my $menu_platform = $^O eq 'darwin' ? 'macos'
       : $^O eq 'MSWin32' ? 'windows'
@@ -1507,6 +1707,8 @@ elsif ( $cmd eq 'web-foreground' ) {
             port       => $port,
             workers    => $workers,
             ssl        => $ssl,
+            ( defined $editor_enabled     ? ( no_editor     => $editor_enabled ? 0 : 1 )     : () ),
+            ( defined $indicators_enabled ? ( no_indicators => $indicators_enabled ? 0 : 1 ) : () ),
             starter_pid => $starter_pid,
         );
     } );

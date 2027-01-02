@@ -108,6 +108,17 @@ sub _monotonic_now {
 #        serving_port (the public HTTP or HTTPS port used to judge
 #        browser source authorities; when absent, the runtime
 #        environment and then configured web port are consulted).
+#        host (issue 862: the serving session's effective host,
+#        handed over by the serve that starts the companion;
+#        start() binds it in place of the saved settings host.
+#        When absent, the saved host stands, as before).
+#        no_editor (issue 862: the serving session's no-editor
+#        flag, handed over on the same terms as the host; the
+#        command gates take it first, an explicit false
+#        included, with the saved setting only as fallback.
+#        When absent, the saved setting stands, as before.
+#        The value rides the construction alone and is never
+#        persisted).
 #        and, for issue 547, optional
 #        ssl (terminate TLS on the websocket port instead of
 #        serving plain) with optional ssl_cert_file and
@@ -140,6 +151,8 @@ sub new {
         liveness_seconds => $liveness + 0,
         serving_port => $args{serving_port},
         serving_port_explicit => exists $args{serving_port} ? 1 : 0,
+        session_host => $args{host},
+        session_no_editor => $args{no_editor},
         ssl          => $args{ssl} ? 1 : 0,
         ssl_cert_file => $args{ssl_cert_file},
         ssl_key_file  => $args{ssl_key_file},
@@ -395,7 +408,14 @@ sub start {
     $self->{port} = undef;
     my $config   = Developer::Dashboard::Config->for_paths( $self->{paths} );
     my $settings = $config->web_settings;
-    my $host     = $settings->{host};
+    # Issue 862: a companion started by a serve binds the
+    # session's effective host the serve handed over - a one-off
+    # or project-layer host lives only in that session, and the
+    # fresh Config above can read only the saved host, so without
+    # the hand-over the HTTP listener and the companion bind
+    # different addresses on the same serve. Nothing is saved:
+    # the value rides the construction alone.
+    my $host     = defined $self->{session_host} ? $self->{session_host} : $settings->{host};
     my $port     = $settings->{websocket_port};
     my $serving_port = _resolve_serving_port( $self, $settings );
     my @certificate_hosts = @{ $settings->{ssl_subject_alt_names} || [] };
@@ -446,6 +466,9 @@ sub start {
             host         => $host,
             port         => $port,
             serving_port => $serving_port,
+            ( defined $self->{session_no_editor}
+                ? ( session_no_editor => $self->{session_no_editor} ? 1 : 0 )
+                : () ),
             wide_open    => $host eq '0.0.0.0' ? 1 : 0,
             windows      => is_windows() ? 1 : 0,
             idle_seconds => $self->{idle_seconds},
@@ -2270,6 +2293,40 @@ sub _spawn_bytes {
     return Encode::is_utf8($text) ? Encode::encode_utf8($text) : $text;
 }
 
+# _fail_frame_layer($cfg, $state, $client, $what)
+# Issue 869: the loud end for a frame-layer protocol error.
+# What stood before was a bare _drop_client: the peer saw a
+# plain TCP close (1006 on its side, indistinguishable from a
+# network failure) and the server recorded nothing. The ruling
+# gives these errors the counted-drop shape the TLS seats
+# already use: the drop is counted and logged through
+# _note_counted, and the peer first receives a protocol close
+# frame carrying 1002 through the bounded draining close, so
+# the close is on the wire before the transport ends and
+# nothing is routed on the way.
+# A client whose output overflow is already latched keeps
+# that ending: the same latch check the sibling loud closes
+# make - the close is the latched 4002 d2-overflow at its
+# server priority, not an ordinary 1002, and the counted
+# line above still lands either way.
+# Input: configuration, serving state, client record, and a
+#        short statement of the error shape.
+# Output: nothing.
+sub _fail_frame_layer {
+    my ( $cfg, $state, $client, $what ) = @_;
+    _note_counted( $state, 'frame_errors',
+        "a frame-layer protocol error ended the connection: $what" );
+    my $overflow = $client->{overflow} ? 1 : 0;
+    _begin_draining_close(
+        $state, $client,
+        $overflow ? 4002 : 1002,
+        $overflow ? 'd2-overflow' : '',
+        ( $state->{cfg} || {} )->{liveness_seconds},
+        _monotonic_now(), $overflow );
+    _flush_client( $state, $client );
+    return;
+}
+
 # _consume_frames($cfg, $state, $client, $collectors, $sessions, $dispatcher)
 # Parses and acts on every complete frame in the client's in-buffer:
 # text messages go to the subscription router decoded once
@@ -2277,7 +2334,9 @@ sub _spawn_bytes {
 # unjudged bytes), a close is
 # answered with a close and drops the client, a ping is answered
 # with a pong. Fragmented messages are accumulated until their
-# final fragment.
+# final fragment. A frame-layer protocol error (a parser refusal,
+# a fragmented message over the cap, a reserved opcode) ends
+# loudly through _fail_frame_layer (issue 869).
 # Input: configuration, serving state, client record, and the
 #        worker-side helpers.
 # Output: nothing.
@@ -2287,7 +2346,8 @@ sub _consume_frames {
         my ( $consumed, $fin, $opcode, $payload ) = _parse_frame( $client->{in} );
         last if !defined $consumed;
         if ( $consumed < 0 ) {    # beyond the payload cap, or a protocol error
-            _drop_client( $cfg, $state, $client );
+            _fail_frame_layer( $cfg, $state, $client,
+                'a frame failed strict parsing (an RSV bit set, an unmasked frame, a non-minimal length, a declared payload over the cap, or a fragmented or oversized control frame)' );
             return;
         }
         substr( $client->{in}, 0, $consumed ) = '';
@@ -2364,15 +2424,20 @@ sub _consume_frames {
             if (   ( $opcode == 0 && !defined $client->{frag_opcode} )
                 || ( $opcode != 0 && defined $client->{frag_opcode} ) )
             {
-                # Issue 752: keep the protocol close behind pending
-                # output until it drains or the shared bound passes.
-                # The draining phase stops reads and routing at once,
-                # while avoiding an abnormal 1006 drop on EAGAIN.
-                _begin_draining_close(
-                    $state, $client, 1002, '',
-                    $cfg->{liveness_seconds}, Time::HiRes::time()
-                );
-                _flush_client( $state, $client );
+                # Issue 869: this seat ends loudly through
+                # _fail_frame_layer, like the other frame-layer
+                # errors - the counted line lands, and a latched
+                # output overflow keeps its 4002 d2-overflow close
+                # at its server priority instead of an ordinary
+                # 1002. The draining close inside it keeps the
+                # protocol close behind pending output until it
+                # drains or the shared bound passes (issue 752),
+                # stops reads and routing at once, and avoids an
+                # abnormal 1006 drop on EAGAIN.
+                _fail_frame_layer( $cfg, $state, $client,
+                    $opcode == 0
+                    ? 'a continuation frame arrived with no fragmented message in progress'
+                    : 'a data frame arrived while a fragmented message was incomplete' );
                 return;
             }
             if ( $opcode != 0 ) {
@@ -2380,7 +2445,8 @@ sub _consume_frames {
                 $client->{frag_data}   = '';
             }
             if ( length( $client->{frag_data} ) + length($payload) > MAX_FRAME_PAYLOAD ) {
-                _drop_client( $cfg, $state, $client );
+                _fail_frame_layer( $cfg, $state, $client,
+                    'a fragmented message grew past the payload cap' );
                 return;
             }
             $client->{frag_data} .= $payload;
@@ -2421,7 +2487,8 @@ sub _consume_frames {
             # A reserved opcode (3 to 7, 11 to 15) names no frame this
             # protocol speaks: a protocol error, closing the
             # connection like the other frame-layer errors.
-            _drop_client( $cfg, $state, $client );
+            _fail_frame_layer( $cfg, $state, $client,
+                "a frame carried the reserved opcode $opcode" );
             return;
         }
     }
@@ -2452,8 +2519,9 @@ sub _parse_frame {
     my $offset  = 2;
     # Issue 752: RFC 6455 requires the minimal length encoding,
     # so a length a shorter form can hold is a frame error in
-    # this seat, like RSV or a missing mask - the connection is
-    # dropped, no close code invented.
+    # this seat, like RSV or a missing mask. The parser only
+    # reports the error; the caller answers it with the 1002
+    # protocol close (issue 869, _fail_frame_layer).
     if ( $length == 126 ) {
         return if length $buffer < $offset + 2;
         $length = unpack 'n', substr( $buffer, $offset, 2 );
@@ -3604,14 +3672,21 @@ sub _route_subscription {
 }
 
 # _no_editor_now($cfg)
-# Reads the current no-editor policy from the server's config object so a live
-# settings change applies to new command subscriptions and send frames.
+# Reads the current no-editor policy for new command subscriptions
+# and send frames. Issue 862: the serving session's own flag,
+# handed over at the companion's construction, is taken first -
+# an explicit false included - because a session flag is not a
+# saved setting and the saved setting cannot speak for the
+# session; the server's config object is the fallback, so a live
+# settings change still applies to a serve that named no flag.
 # Input: server worker configuration hash reference containing a Config object.
 # Output: boolean true when the current web policy is read-only.
 sub _no_editor_now {
     my ($cfg) = @_;
     die 'WebSocket worker configuration must be a hash reference'
       if ref($cfg) ne 'HASH';
+    return $cfg->{session_no_editor} ? 1 : 0
+      if defined $cfg->{session_no_editor};
     my $config = $cfg->{config};
     die 'WebSocket worker configuration is missing its Config object'
       if !ref($config) || !$config->can('web_settings');

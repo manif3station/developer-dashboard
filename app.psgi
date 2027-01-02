@@ -26,6 +26,12 @@ my $paths = Developer::Dashboard::PathRegistry->new(
 );
 my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
 my $config = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+# Issue 866 D5: the configured path aliases are workspace roots the
+# operator declared; register them on the registry the whole stack
+# (and the server below) is built on, so configured roots resolve
+# instead of only the hardcoded home trio above standing.
+$paths->register_named_paths( $config->path_aliases );
+my $web_settings = $config->web_settings;
 my $pages = Developer::Dashboard::PageStore->new( paths => $paths );
 my $indicators = Developer::Dashboard::IndicatorStore->new( paths => $paths );
 my $runtime = Developer::Dashboard::PageRuntime->new(
@@ -52,6 +58,7 @@ my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
 my $app = Developer::Dashboard::Web::App->new(
     actions  => $actions,
     auth     => $auth,
+    config   => $config,
     pages    => $pages,
     prompt   => $prompt,
     resolver => $resolver,
@@ -60,9 +67,14 @@ my $app = Developer::Dashboard::Web::App->new(
 );
 
 Developer::Dashboard::Web::Server->new(
-    app  => $app,
-    host => $ENV{DEVELOPER_DASHBOARD_WEB_HOST} || '127.0.0.1',
-    port => $ENV{DEVELOPER_DASHBOARD_WEB_PORT} || 7890,
+    app                   => $app,
+    paths                 => $paths,
+    host                  => $ENV{DEVELOPER_DASHBOARD_WEB_HOST} || '127.0.0.1',
+    port                  => $ENV{DEVELOPER_DASHBOARD_WEB_PORT} || 7890,
+    workers               => $web_settings->{workers},
+    ssl                   => $web_settings->{ssl},
+    ssl_subject_alt_names => $web_settings->{ssl_subject_alt_names},
+    ssl_validity_days     => $web_settings->{ssl_validity_days},
 )->psgi_app;
 
 __END__
