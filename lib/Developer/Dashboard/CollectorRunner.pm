@@ -872,12 +872,16 @@ sub _loop_start_refusal {
     # for a generation whose record files were lost after this
     # process started it. The ledger names only the pid this
     # runner spawned for this collector; it is not identity
-    # proof, so a spawned pid that still answers kill(0) and
-    # cannot be proven through any record or census road is
-    # refused and named, never duplicated. Once the spawned pid
-    # no longer answers, the ledger entry is stale and clears.
+    # proof, so a spawned pid that is still live for a start
+    # (it answers kill(0) and is not a dead-but-unreaped corpse,
+    # judged by _pid_live_for_start like every other seam in
+    # this gate) and cannot be proven through any record or
+    # census road is refused and named, never duplicated. Once
+    # the spawned pid is dead or stands as a corpse, the ledger
+    # entry is stale and clears, and the dead-record road
+    # proceeds to a fresh generation.
     if ( my $spawned = $self->{_spawned_loop_pid}{$name} ) {
-        if ( kill 0, $spawned ) {
+        if ( $self->_pid_live_for_start($spawned) ) {
             return $self->_loop_refusal_message( $name, $spawned, $pidfile, $statefile, 'record' );
         }
         delete $self->{_spawned_loop_pid}{$name};
