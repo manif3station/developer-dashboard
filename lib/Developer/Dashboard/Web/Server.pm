@@ -287,7 +287,15 @@ sub _build_runner {
         '--env',    'deployment',
     );
 
-    push @options, '--workers', $self->{workers} if !is_windows();
+    # Issue 862, narrowed contract (proof 1622 ruling): the
+    # configured count reaches the runner on every platform,
+    # Windows included - the runner build carries no platform
+    # refusal. What a count may claim on Windows is judged
+    # where explicitness exists, at the CLI serve commands: an
+    # explicit count above one is refused there by name, and a
+    # serve that proceeds from a saved or project count reports
+    # the platform's effective count (1) in its web record.
+    push @options, '--workers', $self->{workers};
 
     if ( $self->{ssl} ) {
         my ( $cert, $key ) = get_ssl_cert_paths();

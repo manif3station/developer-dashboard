@@ -1,0 +1,72 @@
+name: Issue 673 macOS fallback proof
+
+# Fallback Mac leg for issue 673 (PR 900): under the proof rule
+# (Michael, 1 Jan 2027) the Mac leg runs on the hosted-runner pattern
+# (Peter's issue-864 workflow is the standing build) when the
+# Tailscale-side Jenkins macos node is not the route Ryan named. The
+# code and tests checked out are exactly PR 900 head c8f1b703 plus
+# this workflow file, which lives only on this scratch proof branch.
+# The deciding files are t/1312, t/1180 and t/1310; the skip count is
+# reported with the verdict and a skip-only green is not proof.
+on:
+  pull_request:
+    branches:
+      - revolution
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-673-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-fallback-proof:
+    if: github.event_name != 'pull_request' || github.head_ref == 'machinery/issue673-actions-proof'
+    name: macOS 15 fallback (t/1312, t/1180, t/1310)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Check out proof branch head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up threaded Perl 5.40
+        uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
+        with:
+          perl-version: '5.40'
+          multi-thread: true
+          enable-modules-cache: false
+
+      - name: Install declared dependencies
+        run: cpanm --installdeps --notest .
+
+      - name: Report native Perl platform
+        run: perl -V
+
+      - name: Build XS and native helper
+        run: |
+          perl Makefile.PL
+          make -j 10
+
+      - name: Run Issue 673 deciding files
+        shell: bash
+        run: |
+          set -o pipefail
+          prove -j 4 -b -lv t/1312-issue673-auth-argv-password.t t/1180-issue573-session-revocation.t t/1310-issue861-api-secret-output.t 2>&1 | tee /tmp/issue673-tap.txt
+
+      - name: Report test and skip counts
+        if: always()
+        shell: bash
+        run: |
+          if [ ! -f /tmp/issue673-tap.txt ]; then
+            echo "## Issue 673 on macOS 15: TAP FILE ABSENT - the deciding-file step produced no TAP output. Missing TAP is a failed run on its face, never a quiet run: total=0, failed=0, skipped=0, all by default, not by measurement." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          total=$(grep -cE '^(ok|not ok) ' /tmp/issue673-tap.txt || true); total=${total:-0}
+          skips=$(grep -cE '^ok .*# [Ss]kip' /tmp/issue673-tap.txt || true); skips=${skips:-0}
+          fails=$(grep -cE '^not ok ' /tmp/issue673-tap.txt || true); fails=${fails:-0}
+          echo "## Issue 673 on macOS 15: $total tests, $fails failed, $skips skipped" >> "$GITHUB_STEP_SUMMARY"
+          echo "A skip-only green is not proof: if skips equal the total, this row proved nothing." >> "$GITHUB_STEP_SUMMARY"

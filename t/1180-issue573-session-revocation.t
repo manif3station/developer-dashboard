@@ -692,6 +692,9 @@ use FindBin qw($Bin);
 use IO::Socket::INET ();
 use Errno ();
 use JSON::XS ();
+use IO::Select ();
+use IPC::Open3 qw(open3);
+use Symbol qw(gensym);
 use POSIX qw(strftime);
 use Test::More;
 use Time::HiRes ();
@@ -1465,6 +1468,44 @@ sub run_d2_cmd {
     return ( $stdout . $stderr, defined $status ? $status >> 8 : -1 );
 }
 
+# run_d2_cmd_stdin($stdin, @args)
+# run_d2_cmd feeding bytes to the command's standard input: the
+# issue 673 --password-stdin road, where the password never
+# stands on the command line. Modelled on t/1037's
+# _run_auth_stdin: bounded at 30 seconds, raw stdin bytes.
+# Input: stdin bytes, then command arguments.
+# Output: list of ( combined output, exit code ).
+sub run_d2_cmd_stdin {
+    my ( $stdin, @args ) = @_;
+    my ( $in, $out );
+    my $err = gensym;
+    my $pid = open3( $in, $out, $err, $^X,
+        '-I' . File::Spec->catdir( $REPO, 'lib' ),
+        File::Spec->catfile( $REPO, 'bin', 'd2' ), @args );
+    binmode $in;
+    binmode $out;
+    binmode $err;
+    print {$in} $stdin;
+    close $in;
+    my %buf = ( fileno($out) => '', fileno($err) => '' );
+    my $sel       = IO::Select->new( $out, $err );
+    my $deadline  = time() + 30;
+    my $timed_out = 0;
+    while ( $sel->count ) {
+        if ( time() > $deadline ) { $timed_out = 1; kill 9, $pid; last; }
+        for my $fh ( $sel->can_read(0.2) ) {
+            my $chunk = '';
+            my $n     = sysread( $fh, $chunk, 4096 );
+            if ( !defined $n || $n == 0 ) { $sel->remove($fh); next; }
+            $buf{ fileno($fh) } .= $chunk;
+        }
+    }
+    waitpid( $pid, 0 );
+    my $status = $?;
+    die "d2 command timed out\n" if $timed_out;
+    return ( $buf{ fileno($out) } . $buf{ fileno($err) }, $status >> 8 );
+}
+
 # =====================================================================
 # HTTP: rotation, removal, the Ajax marker, reuse, logout, the
 # legacy record, and the last helper. One hermetic home, the
@@ -1679,6 +1720,14 @@ sub run_d2_cmd {
         return ( $stdout . $stderr, defined $status ? $status >> 8 : -1 );
     };
 
+    # run_d2_stdin($stdin, @args) - run_d2 feeding standard
+    # input: the issue 673 --password-stdin road in this home.
+    # Output: list of ( combined output, exit code ).
+    my $run_d2_stdin = sub {
+        my ( $stdin, @args ) = @_;
+        return run_d2_cmd_stdin( $stdin, @args );
+    };
+
     # leaks($output, @records) - true when a stored salt or hash
     # value, or either field name, appears in the output.
     my $leaks = sub {
@@ -1693,7 +1742,7 @@ sub run_d2_cmd {
         return 0;
     };
 
-    my ( $add_out, $add_exit ) = $run_d2->( 'auth', 'add-user', 'cli_one', 'cli-one-pass-123' );
+    my ( $add_out, $add_exit ) = $run_d2_stdin->( "cli-one-pass-123\n", 'auth', 'add-user', 'cli_one', '--password-stdin' );
     ok( $add_exit == 0 && $add_out =~ /"username"\s*:\s*"cli_one"/,
         'premise: d2 auth add-user creates the user and names it' )
       or diag("exit $add_exit, output: $add_out");
@@ -1763,7 +1812,7 @@ sub run_d2_cmd {
         '(7) username 0 passes CLI argument validation and reaches named unknown-user handling' )
       or diag("exit $zero_exit, output: $zero_out");
 
-    my ( undef, $help_add_exit ) = $run_d2->( 'auth', 'add-user', 'help', 'help-user-pass-123' );
+    my ( undef, $help_add_exit ) = $run_d2_stdin->( "help-user-pass-123\n", 'auth', 'add-user', 'help', '--password-stdin' );
     my ( $help_login_code, $help_cookie ) = login( $rt, 'help', 'help-user-pass-123' );
     ok( $help_add_exit == 0 && $help_login_code == 302 && ordinary( $rt, $help_cookie ) == 200,
         'premise: help is a valid username and its session works before literal revocation' );
@@ -2666,7 +2715,7 @@ SEAM
         # the victim record's own path carrying the fragment.
         my $mark = length $seam_notes->();
         my ( $probe_add_out, $probe_add_exit ) = $seamed->( '/users/;/sessions/', '/users/;/sessions/',
-            sub { run_d2_cmd( 'auth', 'add-user', 'sf_cli_probe_new', 'sf-cli-probe-456' ) } );
+            sub { run_d2_cmd_stdin( "sf-cli-probe-456\n", 'auth', 'add-user', 'sf_cli_probe_new', '--password-stdin' ) } );
         ok( $probe_add_exit != 0
               && $notes_since->($mark) =~ m{^refused rename .*[/\\]users[/\\]sf_cli_probe_new\.json$}m
               && !-e File::Spec->catfile( $rt->{paths}->users_root, 'sf_cli_probe_new.json' )
@@ -2763,7 +2812,7 @@ SEAM
         # rename, never a seam that never bit.
         $mark = length $seam_notes->();
         my ( $probe_out, $probe_exit ) = $seamed->( '/users/sf_bump_bad.json', '',
-            sub { run_d2_cmd( 'auth', 'add-user', 'sf_bump_bad', 'sf-bump-probe-456' ) } );
+            sub { run_d2_cmd_stdin( "sf-bump-probe-456\n", 'auth', 'add-user', 'sf_bump_bad', '--password-stdin' ) } );
         ok( $probe_exit != 0
               && $notes_since->($mark) =~ m{^refused rename .*[/\\]users[/\\]sf_bump_bad\.json$}m
               && -f File::Spec->catfile( $rt->{paths}->users_root, 'sf_bump_bad.json' ),
@@ -3770,7 +3819,7 @@ PERL
             'premise: the account is inherited only and its home session live in the project context' )
           or diag("users: @user_roots");
 
-        my ( $rot_out, $rot_exit ) = run_d2_cmd( 'auth', 'add-user', 'rot_user', 'rot-new-pass-4567' );
+        my ( $rot_out, $rot_exit ) = run_d2_cmd_stdin( "rot-new-pass-4567\n", 'auth', 'add-user', 'rot_user', '--password-stdin' );
         is( $rot_exit, 0, 'premise: the project-context rotation reports success' )
           or diag("exit $rot_exit, output: $rot_out");
 
