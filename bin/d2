@@ -65,22 +65,42 @@ if ( $cmd eq 'help' ) {
         exit 0;
     }
     if (@ARGV) {
-        my $target = shift @ARGV;
-        my $action;
-        while (@ARGV) {
-            my $candidate = shift @ARGV;
-            my @available = Developer::Dashboard::CLI::Help::actions_for(
-                defined $action ? "$target $action" : $target,
-            );
-            die "Unknown help target '$candidate' for '$target'\n"
-              if !grep { $_ eq $candidate } @available;
-            if ( defined $action ) {
-                $target = "$target $action";
+        my $requested = eval {
+            my $target = shift @ARGV;
+            my $action;
+            while (@ARGV) {
+                my $candidate = shift @ARGV;
+                my @available = Developer::Dashboard::CLI::Help::actions_for(
+                    defined $action ? "$target $action" : $target,
+                );
+                die "Unknown help target '$candidate' for '$target'\n"
+                  if !grep { $_ eq $candidate } @available;
+                if ( defined $action ) {
+                    $target = "$target $action";
+                }
+                $action = $candidate;
             }
-            $action = $candidate;
+            Developer::Dashboard::CLI::Help::help_text( $target, $action );
+        };
+        if ( defined $requested ) {
+            print $requested;
+            exit 0;
         }
-        print Developer::Dashboard::CLI::Help::help_text( $target, $action );
-        exit 0;
+        my $error = $@;
+        if ( $error =~ /\AUnknown (?:help target|d2 command) '/ ) {
+            # Issue 867 D3: an unknown help target or command falls
+            # back to the general help, names what was asked for on
+            # stderr and exits 1, matching the softened top-level
+            # road at the bottom of this switchboard.
+            print STDERR $error;
+            require Pod::Usage;
+            Pod::Usage::pod2usage(
+                -exitval  => 1,
+                -verbose  => 99,
+                -sections => [qw(NAME SYNOPSIS)],
+            );
+        }
+        die $error;
     }
 }
 elsif ( $cmd eq '--help' || $cmd eq '-h' ) {
@@ -99,6 +119,11 @@ elsif ( $cmd eq 'version' ) {
             print Developer::Dashboard::CLI::Help::help_text(@request);
             exit 0;
         }
+        # Issue 867 D2: version takes no options, so an option token
+        # refuses with the usage line instead of being silently
+        # ignored while the version prints. Plain extra words keep
+        # the documented ignore behaviour.
+        die "Usage: d2 version\n" if grep { defined $_ && /^-/ } @ARGV;
     }
 }
 elsif ( $cmd ne '' ) {
@@ -110,7 +135,15 @@ elsif ( $cmd ne '' ) {
             args    => \@ARGV,
         );
         if (@request) {
-            print Developer::Dashboard::CLI::Help::help_text(@request);
+            # Issue 867 D3: an unknown action renders the command's
+            # root help, names the action on stderr and exits 1
+            # instead of dying (help_request_text carries the shape).
+            my ( $text, $error ) = Developer::Dashboard::CLI::Help::help_request_text(@request);
+            print $text;
+            if ( defined $error ) {
+                print STDERR $error;
+                exit 1;
+            }
             exit 0;
         }
     }
@@ -203,12 +236,24 @@ sub _prime_command_result_env {
     require Developer::Dashboard::Platform;
     my $stream = $cmd eq 'doctor' ? 0 : 1;
 
+    # Issue 867 D4: the command's own directory runner must not also
+    # run as a hook - it executes once, as the command. The skip is by
+    # file identity (device and inode), not by name: a runner file
+    # answering to two names in its directory (run.pl with a run.sh
+    # symlink or hardlink to it) is the same file under each name, and
+    # every name is skipped here so the file runs only as the command.
+    my $runner_identity = _directory_runner_identity($cmd);
+
     for my $hook_root (@hook_roots) {
         opendir my $dh, $hook_root or next;
         for my $entry ( sort grep { $_ ne '.' && $_ ne '..' } readdir $dh ) {
             my $path = File::Spec->catfile( $hook_root, $entry );
             next if !Developer::Dashboard::Platform::is_runnable_file($path);
             next if $entry eq 'run';
+            if ( defined $runner_identity ) {
+                my $entry_identity = _file_identity($path);
+                next if defined $entry_identity && $entry_identity eq $runner_identity;
+            }
 
             my $hook_result = _run_command_hook_streaming(
                 $path,
@@ -692,6 +737,41 @@ sub _cli_runtime_layers {
 # Output: ordered list of CLI root directory paths.
 sub _cli_runtime_roots {
     return reverse _cli_runtime_layers();
+}
+
+# _file_identity($path)
+# Returns the "device:inode" identity of one file, following symlinks,
+# or undef when the file cannot be statted. Two names for one file - a
+# symlink and its target, or two hardlinks - share one identity.
+# Input: file path string.
+# Output: identity string or undef.
+sub _file_identity {
+    my ($path) = @_;
+    return if !defined $path || $path eq '';
+    my @stat = stat $path;
+    return if !@stat;
+    return "$stat[0]:$stat[1]";
+}
+
+# _directory_runner_identity($cmd)
+# Resolves the file identity of the runner the switchboard will exec
+# for one top-level command, mirroring _exec_switchboard_command's
+# resolution: a directory command's resolved runner entrypoint, or the
+# runnable file itself for a file command. Undef when the command does
+# not resolve to a custom target (built-in helpers have no directory
+# runner for the hook chain to skip).
+# Input: top-level command name string.
+# Output: identity string or undef.
+sub _directory_runner_identity {
+    my ($cmd) = @_;
+    my $path = _custom_command_path($cmd);
+    return if !defined $path || $path eq '';
+    if ( -d $path ) {
+        my $runner = _resolve_directory_runner($path);
+        return if !defined $runner;
+        return _file_identity($runner);
+    }
+    return _file_identity($path);
 }
 
 # _resolve_directory_runner($dir)
@@ -1273,10 +1353,12 @@ F<cli/E<lt>cmdE<gt>.d/>, home layer first to deepest, the opposite
 order to the main gate, and when both exist in the same runtime layer
 the plain directory wins in that layer only. Skill hooks in the skill
 F<cli/E<lt>commandE<gt>.d/> are a third chain, and the stop marker is
-not checked there. Only a file named exactly F<run> is skipped, so a
-directory command whose runner is F<run.pl> executes it as a hook and
-then again as the command: name the runner F<run> until that known
-defect is ruled on. The stop marker is read from standard error only.
+not checked there. A file named exactly F<run> is skipped, and so is
+any hook entry that is the command's own directory runner by file
+identity (device and inode), whatever its name - a runner answering
+to two names in its directory, as a symlink or hardlink pair, is
+skipped under each name, so the runner file executes exactly once,
+as the command (issue 867 D4). The stop marker is read from standard error only.
 Doctor's per-command hook output is not streamed, but main-gate hooks
 always stream, so doctor JSON can still be polluted by one. Hook
 standard input is F</dev/null>; per-command hooks get the arguments

@@ -387,6 +387,27 @@ sub help_text {
     return _render_root_help( $canonical, $spec );
 }
 
+# help_request_text($command, $action)
+# Renders one help request with the issue 867 D3 fallback: an unknown
+# action for a known command renders the command's root help instead
+# of dying, and the returned error text names the unknown action so
+# the caller can report it and exit 1, matching the softened top-level
+# road. Any other help error dies as before.
+# Input: command name and optional second-level action name.
+# Output: list of help text and error text (undef when the request
+# rendered exactly as asked).
+sub help_request_text {
+    my ( $command, $action ) = @_;
+    my $text = eval { help_text( $command, $action ) };
+    return ( $text, undef ) if defined $text;
+    my $error = $@;
+    if ( $error =~ /\AUnknown action '[^']+' for d2 command '[^']*'\n?\z/ ) {
+        my $root = eval { help_text($command) };
+        return ( $root, $error ) if defined $root;
+    }
+    die $error;
+}
+
 # help_request(%args)
 # Detects explicit help syntax before the requested command can run.
 # Input: command name and argument array reference.
@@ -436,11 +457,64 @@ sub help_request {
         my @path = _leading_action_path(\@after_help);
         return _help_path( _canonical_command($command), \@path );
     }
+    # Issue 867 D3: a literal help token in the middle of the argument
+    # list, with further tokens after it, is a help request for the
+    # single unknown action named before it (d2 files zzz867 help
+    # extra867). Before this claim the form left the help road
+    # entirely and the command died on its own usage with the unknown
+    # action named nowhere. A known action, a nested namespace or a
+    # delegated CLI before the help token keeps the invocation with
+    # the command, exactly as before, and a separator before the help
+    # token makes it literal data.
+    if ( !defined $separator_index || $separator_index > 1 ) {
+        my $mid_index;
+        for my $index ( 1 .. $#args - 1 ) {
+            last if defined $separator_index && $index >= $separator_index;
+            next if !defined $args[$index] || $args[$index] ne 'help';
+            $mid_index = $index;
+            last;
+        }
+        if ( defined $mid_index
+            && !_delegated_cli_owns_help( _canonical_command($command), \@args, $mid_index ) )
+        {
+            my @before = @args[ 0 .. $mid_index - 1 ];
+            my @path = _leading_action_path(\@before);
+            if ( @path == 1 ) {
+                my $canonical = _canonical_command($command);
+                my $known = ( grep { $_ eq $path[0] } actions_for($canonical) )
+                  || exists $COMMANDS{ "$canonical $path[0]" };
+                return _help_path( $canonical, \@path, 'trailing-help' ) if !$known;
+            }
+        }
+    }
     return () if defined $separator_index;
     return () if $args[-1] ne 'help';
     return () if _delegated_cli_owns_help( _canonical_command($command), \@args, $#args );
     my @before = @args[ 0 .. $#args - 1 ];
     my @path = _leading_action_path(\@before);
+    if ( !@path ) {
+        # Issue 867 D3: an option token the command does not know stops
+        # the leading action path at the option, so the path comes back
+        # empty and the invocation used to print the root help with the
+        # action named nowhere and exit 0 (d2 files --bogus867 zzz867
+        # help). Recover the first positional after such an option as
+        # the action, so the fallback names it. A known option keeps
+        # its value: the token after it is a value, never an action.
+        my %known_option = map { $_ => 1 } options_for( _canonical_command($command) );
+        for my $index ( 0 .. $#before ) {
+            my $token = $before[$index];
+            next if !defined $token || $token !~ /^-/;
+            ( my $option = $token ) =~ s/=.*\z//s;
+            next if $known_option{$option};
+            for my $later ( $index + 1 .. $#before ) {
+                my $candidate = $before[$later];
+                next if !defined $candidate || $candidate =~ /^-/;
+                @path = ($candidate);
+                last;
+            }
+            last if @path;
+        }
+    }
     return _help_path( _canonical_command($command), \@path, 'trailing-help' );
 }
 
@@ -683,6 +757,17 @@ second argument is given, a nested catalogue entry taking precedence over a
 plain action entry. Returns the help string. A missing command name, an
 unknown command and an unknown action each die naming what was asked for.
 
+=head2 help_request_text
+
+  my ( $text, $error ) = help_request_text( $command, $action );
+
+Renders one help request through help_text with the issue 867 fallback:
+an unknown action for a known command renders the command's root help
+instead of dying, and the error text naming the unknown action is
+returned alongside so the caller can report it and exit 1. The error is
+undef when the request rendered exactly as asked; any other help error
+dies as help_text does.
+
 =head2 help_request
 
   my ( $command, $action ) = help_request( command => $name, args => \@argv );
@@ -690,6 +775,9 @@ unknown command and an unknown action each die naming what was asked for.
 Decides whether an invocation is asking for help before the command runs.
 Takes a command name and an args array reference, dying if args is not one.
 Recognises -h, --help, a leading help word and a trailing help word, and
+a literal help word in the middle of the arguments when the single
+positional before it names no known action (the issue 867 form, where
+tokens follow the help word), and
 returns the canonical command with the leading positionals before the help
 token taken as the action path, whether or not they name a real action, so
 a help flag whose first leading positional is not a catalogue action is

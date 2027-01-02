@@ -166,7 +166,15 @@ if ( Developer::Dashboard::InternalCLI::canonical_helper_name($cmd) ne '' ) {
         args    => \@ARGV,
     );
     if (@help_request) {
-        print Developer::Dashboard::CLI::Help::help_text(@help_request);
+        # Issue 867 D3: an unknown action renders the command's root
+        # help, names the action on stderr and exits 1 instead of
+        # dying (help_request_text carries the shape).
+        my ( $text, $error ) = Developer::Dashboard::CLI::Help::help_request_text(@help_request);
+        print $text;
+        if ( defined $error ) {
+            print STDERR $error;
+            exit 1;
+        }
         exit 0;
     }
 }
@@ -816,7 +824,7 @@ sub _parse_collector_lifecycle_options {
     my ( $action, $argv ) = @_;
     my $output = 'table';
     my ( $host, $port, $workers, $ssl );
-    GetOptionsFromArray(
+    my $options_ok = GetOptionsFromArray(
         $argv,
         'output|o=s' => \$output,
         'host=s'     => \$host,
@@ -824,6 +832,10 @@ sub _parse_collector_lifecycle_options {
         'workers=i'  => \$workers,
         'ssl!'       => \$ssl,
     );
+    # Issue 867 D2: an unrecognised option refuses with the lifecycle
+    # usage instead of warning and proceeding as if it were absent.
+    die "Usage: d2 collector $action [name] [-o json|table] [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl]\n"
+      if !$options_ok;
     die "Usage: d2 collector $action [name] [-o json|table] [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl]\n"
       if $output ne 'json' && $output ne 'table';
     return (
@@ -1614,7 +1626,7 @@ elsif ( $cmd eq 'serve' ) {
     # leaves its value to the record and config fallback.
     my $editor_named     = 0;
     my $indicators_named = 0;
-    GetOptionsFromArray(
+    my $serve_options_ok = GetOptionsFromArray(
         \@ARGV,
         'host=s'        => \$host,
         'port=i'        => sub { my ( undef, $value ) = @_; $port = $value; $port_named = 1; },
@@ -1626,6 +1638,10 @@ elsif ( $cmd eq 'serve' ) {
         'indicators!'   => sub { my ( undef, $value ) = @_; $indicators_enabled = $value; $indicators_named = 1; },
         'foreground!'   => \$foreground,
     );
+    # Issue 867 D2: an unrecognised option refuses with the serve
+    # usage instead of warning and starting the service anyway.
+    die "Usage: d2 serve [--host <host>] [--port <port>] [--workers <count>] [--ssl|--no-ssl] [--foreground]\n"
+      if !$serve_options_ok;
     # Issue 862, narrowed contract: an explicit count above 1
     # on Windows is refused before anything starts; a count
     # from the saved or project settings alone proceeds, and
@@ -2255,12 +2271,13 @@ elsif ( $cmd eq 'doctor' ) {
         \@ARGV,
         'fix!' => \$fix,
     );
-    print json_encode(
-        $doctor->run(
-            fix => $fix,
-        )
+    my $report = $doctor->run(
+        fix => $fix,
     );
-    exit 0;
+    print json_encode($report);
+    # Issue 867 D5 residual: the process exit follows the report -
+    # zero only when the report says ok, non-zero when it does not.
+    exit( $report->{ok} ? 0 : 1 );
 }
 elsif ( $cmd eq 'skills' ) {
     require Developer::Dashboard::CLI::Skills;
