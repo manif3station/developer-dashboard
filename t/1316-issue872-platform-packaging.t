@@ -337,6 +337,16 @@ $dist_os_darwin //= '';
 ok( $dist_os_darwin =~ /^Mac::FSEvents\s*=/m && $dist_prereqs !~ /^Mac::FSEvents\s*=/m,
     'A7: dist.ini declares Mac::FSEvents for darwin only (OSPrereqs), not for every platform' );
 
+# PR 912 (Gitar, on vehicle PR 924): the declaration for the
+# module this file loads must stand on all three surfaces -
+# Makefile.PL TEST_REQUIRES and the cpanfile test phase
+# carry it, and dist.ini [Prereqs / TestRequires] is judged
+# here so the dzil surface cannot silently drop it.
+my ($dist_testreq) = $distini =~ /\[Prereqs\s*\/\s*TestRequires\]\s*\n(.*?)(?:\n\[|\z)/s;
+$dist_testreq //= '';
+like( $dist_testreq, qr/^Module::CPANfile\s*=/m,
+    'A8: dist.ini [Prereqs / TestRequires] declares Module::CPANfile' );
+
 # ------------------------------------------------------------------
 # Part B - the Strawberry pin against the floor (seat 4)
 # ------------------------------------------------------------------
@@ -403,6 +413,27 @@ ok( defined $pin_build && defined $pin_msi && index( $pin_msi, $pin_build ) >= 0
 # helper - on Windows a command is found under its PATHEXT
 # extensions and existence suffices, so openssl.exe present
 # no longer reads absent and skips the whole block.
+# Whether an extensionless shell-script fake placed on PATH
+# can execute as a command here. On native Windows it
+# cannot, so the staged-fake cells skip there rather than
+# recording false failures (HeyDeer, PR 924 and PR 925).
+my $SH_FAKE_RUNS;
+sub _sh_fake_executable {
+    return $SH_FAKE_RUNS if defined $SH_FAKE_RUNS;
+    my $dir  = tempdir( CLEANUP => 1 );
+    my $fake = File::Spec->catfile( $dir, 'openssl' );
+    open my $fh, '>', $fake or return ( $SH_FAKE_RUNS = 0 );
+    print {$fh} "#!/bin/sh\necho sh-fake-probe\n" or return ( $SH_FAKE_RUNS = 0 );
+    close $fh or return ( $SH_FAKE_RUNS = 0 );
+    chmod 0755, $fake or return ( $SH_FAKE_RUNS = 0 );
+    require Capture::Tiny;
+    my ( $out, undef, $exit ) = do {
+        local $ENV{PATH} = $dir;
+        Capture::Tiny::capture( sub { system('openssl') } );
+    };
+    return ( $SH_FAKE_RUNS = ( $exit == 0 && ( $out // '' ) =~ /sh-fake-probe/ ) ? 1 : 0 );
+}
+
 sub _command_available {
     my ($name) = @_;
     my @extensions = $^O eq 'MSWin32'
@@ -587,6 +618,9 @@ SKIP: {
     print {$ff} "#!/bin/sh\necho notAfter=Foo 12 00:00:00 2030 GMT\nexit 0\n";
     close $ff or die $!;
     chmod 0755, $fake or die $!;
+  SKIP: {
+        skip 'staged shell-script fakes cannot execute on this platform', 3
+          if !_sh_fake_executable();
     {
         local $ENV{PATH} = $fakebin;
         # Premise (Sana's adopted softness): the staged openssl
@@ -602,6 +636,7 @@ SKIP: {
             'D6: an enddate openssl printed but the parser cannot read raises an issue, not silence' );
         is( ( $unreadable[0]->{severity} || '' ), 'unknown',
             'D7: the unreadable-enddate report is cannot-look (unknown), like the unparseable-file shape' );
+    }
     }
 }
 

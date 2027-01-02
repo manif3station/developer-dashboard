@@ -330,11 +330,14 @@ SKIP: {
         };
         $x == 0 && ( $o // '' ) =~ /^notAfter=Foo /m ? 1 : 0;
     };
-    ok( $ac8_premise,
-        'AC-8 premise: the staged fake openssl answers the enddate call with the unreadable line' );
+    # PR 912 (Gitar): the premise ok() sits INSIDE the skip
+    # block - outside it, a platform where the fake cannot
+    # execute recorded a failing test instead of skipping.
   SKIP: {
-        skip 'the staged fake openssl cannot execute on this platform, so the date branch cannot be proven here', 2
+        skip 'the staged fake openssl cannot execute on this platform, so the date branch cannot be proven here', 3
           if !$ac8_premise;
+        ok( $ac8_premise,
+            'AC-8 premise: the staged fake openssl answers the enddate call with the unreadable line' );
         my @unparseable_enddate = do {
             local $ENV{PATH} = $ac8_fakebin;
             grep { ( $_->{kind} || '' ) =~ /certificate/i }
