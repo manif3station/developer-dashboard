@@ -48,6 +48,17 @@ use lib "$Bin/../lib";
 # and are covered by construction - no extra tables staged - and the
 # D3 header below is re-trued to name what is staged and what the
 # shared site covers.
+# Gitar round, 2 Jan 2027 (review of Felix's vehicle PR 920): the
+# trailing-help recovery in Help.pm takes the first positional token
+# after an unknown option, and that token can be a known option's
+# value - files --bogus --output json help names 'json' as the
+# unknown action, and with a real positional behind the value it
+# names 'json' instead of it. The D3 family gains the two stagings
+# at its end: a known option's value is a value, never an action, so
+# the first form recovers no action (the standing no-action shape)
+# and the second recovers the real positional. Judged against the
+# implementation head: the pin stands red there until Felix's
+# product fix lands behind it.
 # Every run is a real bin/d2 subprocess in a throwaway HOME, following the
 # t/1279 staging shape. Controls stand first in each family: a defect cell
 # only judges once its premise control is green in the same run.
@@ -64,7 +75,7 @@ delete $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
 delete $ENV{RESULT};
 chdir $home or die "Unable to chdir to $home: $!";
 
-plan tests => 131;
+plan tests => 139;
 
 # run_d2(%args)
 # Runs bin/d2 once with the given argv and optional stdin text, capturing
@@ -403,6 +414,29 @@ my $fake_editor = write_file(
     is( $option_first->{exit}, 1, 'D3: d2 files --bogus867 zzz867 help exits 1 instead of dropping the action' );
     like( $option_first->{stdout}, qr/^Usage: d2 files /m, 'D3: d2 files --bogus867 zzz867 help prints the files root help' );
     like( $option_first->{stdout} . $option_first->{stderr}, qr/zzz867/, 'D3: d2 files --bogus867 zzz867 help names the unknown action' );
+
+    # Gitar round: the recovery must not take a known option's value
+    # as the action. The value token after a known option is a value,
+    # never an action (the --opt=value spelling carries its value on
+    # the same token). With no positional behind the value, the
+    # invocation recovers no action and takes the standing no-action
+    # trailing-help shape the controls prove (files root help, exit
+    # 0, nothing named); with a real positional behind the value, the
+    # recovery names that positional, with exit 1. On the
+    # implementation head both forms name 'json' instead.
+    my $value_first = run_d2( args => [ 'files', '--bogus', '--output', 'json', 'help' ] );
+    is( $value_first->{exit}, 0, 'D3: d2 files --bogus --output json help exits 0 - no action stands in the invocation to name' );
+    like( $value_first->{stdout}, qr/^Usage: d2 files /m, 'D3: d2 files --bogus --output json help prints the files root help' );
+    unlike( $value_first->{stdout} . $value_first->{stderr}, qr/Unknown action 'json'/, 'D3: d2 files --bogus --output json help does not name the option value as the action' );
+
+    my $value_then_action = run_d2( args => [ 'files', '--bogus', '--output', 'json', 'zzz867', 'help' ] );
+    is( $value_then_action->{exit}, 1, 'D3: d2 files --bogus --output json zzz867 help exits 1' );
+    like( $value_then_action->{stdout}, qr/^Usage: d2 files /m, 'D3: d2 files --bogus --output json zzz867 help prints the files root help' );
+    like( $value_then_action->{stdout} . $value_then_action->{stderr}, qr/zzz867/, 'D3: d2 files --bogus --output json zzz867 help names the unknown action zzz867, not the option value' );
+
+    my $eq_value = run_d2( args => [ 'files', '--bogus', '--output=json', 'help' ] );
+    is( $eq_value->{exit}, 0, 'D3 control: d2 files --bogus --output=json help exits 0' );
+    unlike( $eq_value->{stdout} . $eq_value->{stderr}, qr/Unknown action/, 'D3 control: d2 files --bogus --output=json help names no unknown action' );
 }
 
 # ---------------------------------------------------------------------------
@@ -564,7 +598,9 @@ matching the top-level road, on the five subcommand tables the
 ticket's families name (files, collector, serve, auth and doctor), in
 the help-first form on all five, in the two further help forms
 (help files zzz867; files zzz867 help extra867), and in the
-option-token trailing-help form (files --bogus867 zzz867 help). The
+option-token trailing-help form (files --bogus867 zzz867 help), and
+the recovery-value form (files --bogus --output json help), where the
+recovery must not take a known option's value as the action. The
 remaining tables that die at the same help site (stop, log, config,
 which, init, version) are covered by construction - the die is one
 site and a fix there is generic - and are not staged. D4: a directory command's own runner
@@ -603,6 +639,10 @@ designed shape is 68 red cells (the defect cells) against 63 green
 controls and premises; after the ruled fixes every cell is green. The
 serve cells stage unique web and companion ports in the throwaway
 home's config and stop every service they start in the same home.
+The eight recovery-value cells added in the Gitar round are judged
+against the implementation head, not master: 3 of them stand red
+there (the no-action exit cell and both naming cells) until the
+product fix for the recovery lands behind the pin.
 
 =head1 WHAT USES IT
 
