@@ -1428,8 +1428,8 @@ my $missing_route_server = Developer::Dashboard::Web::Server->new( app => $missi
     ok( $windows_server->serve_daemon($fake_daemon), 'serve_daemon still runs on Windows hosts' );
     is_deeply(
         \@Local::FakeRunner::parse_options,
-        [ '--server', 'Standalone', '--host', '127.0.0.1', '--port', 5997, '--env', 'deployment' ],
-        'serve_daemon switches Windows hosts to the non-prefork Standalone Plack server without worker flags',
+        [ '--server', 'Standalone', '--host', '127.0.0.1', '--port', 5997, '--env', 'deployment', '--workers', '4' ],
+        'serve_daemon switches Windows hosts to the non-prefork Standalone Plack server and passes the configured worker count',
     );
 }
 

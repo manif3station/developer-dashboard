@@ -86,7 +86,12 @@ sub trust_tier {
 # Input: username, password, and optional role.
 # Output: saved user hash reference; the stored password is stretched with
 # PBKDF2-HMAC-SHA256 and the scheme/iteration work factor is recorded alongside
-# it so verification can reproduce the exact derivation later.
+# it so verification can reproduce the exact derivation later. In list
+# context a second value reports this call's own locked judgement: true
+# when a copy of the account stood under the account write locks and was
+# rotated in place (a replace), undef when no copy stood and the account
+# was created new. The create-versus-replace signal is decided here,
+# inside the locks, never by a caller's unlocked pre-read (issue 861).
 sub add_user {
     my ( $self, %args ) = @_;
     my $username = $args{username} || die 'Missing username';
@@ -159,7 +164,7 @@ sub add_user {
         # same route for the standing copies below.
         my $tmp = $self->_pending_user_file($file);
         $self->{paths}->atomic_write_secure( $tmp, $file, json_encode($record) );
-        return $record;
+        return wantarray ? ( $record, undef ) : $record;
     }
     my %copy_epochs;
     my $effective_record;
@@ -173,7 +178,7 @@ sub add_user {
         if ( !$ok ) { my $e = $@ || 'unknown error'; chomp $e; push @failures, $e; }
     }
     die "Unable to rotate every copy of $username: " . join( '; ', @failures ) . "\n" if @failures;
-    return $effective_record;
+    return wantarray ? ( $effective_record, 1 ) : $effective_record;
 }
 
 # _pending_user_file($file)
