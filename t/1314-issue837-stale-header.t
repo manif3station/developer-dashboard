@@ -116,8 +116,15 @@ my $now = time();
       or diag "icon $item->{status} state $item->{state}";
 }
 {
+    # The freshness edge is judged at its true age: this
+    # cell captures a fresh time() at its own staging, not
+    # the file-scope $now, so a slow run cannot age the
+    # record past the boundary before it is judged (the
+    # flicker Sana recorded in her round-1 attack, and
+    # the machinery claim Elif's staging closed as a
+    # timing artefact on 2 Jan 2027).
     my $rec = stage( 'edgeok837',
-        status => 'ok', managed_by_collector => 1, updated_at => $now - 299 );
+        status => 'ok', managed_by_collector => 1, updated_at => time() - 299 );
     my $item = header_item($rec);
     ok( !$store->is_stale($rec) && $item->{status} eq $GREEN && $item->{state} eq 'ok',
         '837 control: an ok indicator just inside the freshness window is not stale and stays green' )
