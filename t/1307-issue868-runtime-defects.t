@@ -364,7 +364,7 @@ require Developer::Dashboard::Handle;
 my $handle = Developer::Dashboard::Handle->new( cwd => $root );
 
 SKIP: {
-    skip 'signal-death staging is POSIX in this file', 4 if $^O eq 'MSWin';
+    skip 'signal-death staging is POSIX in this file', 4 if $^O eq 'MSWin32';
     {
         local $ENV{PATH} = "$fakebin$Config::Config{path_sep}$ENV{PATH}";
         write_fake_d2( 'd2', q{print "partial-output\n"; kill 15, $$;} );
