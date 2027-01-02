@@ -22,7 +22,7 @@ use bytes ();
 use Developer::Dashboard::PathIdentity qw(current_working_directory _same_or_descendant_path _ancestor_walk_at_bound _ancestor_walk_examinable);
 use Developer::Dashboard::PathRegistry ();
 
-use Developer::Dashboard::JSON qw(json_encode json_encode_with_options json_encode_stored);
+use Developer::Dashboard::JSON qw(json_encode json_encode_with_options json_encode_stored json_decode_stored);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
 use Developer::Dashboard::TextUtils qw(_trim);
 use Developer::Dashboard::HtmlEscape qw(_escape_html _escape_html_attr);
@@ -417,8 +417,43 @@ sub _transient_code_token_response {
 sub _editor_disabled {
     my ($self) = @_;
     return 0 if !blessed( $self->{config} ) || !$self->{config}->can('web_settings');
+    my $session = $self->_session_web_record;
+    return $session->{no_editor} ? 1 : 0 if $session && defined $session->{no_editor};
     my $settings = $self->_web_settings;
     return $settings->{no_editor} ? 1 : 0;
+}
+
+# _session_web_record()
+# Issue 862: this serve session's own web record, read from the
+# state root the serving process runs under. The record carries
+# the session's editor and indicators values, which the serve was
+# started with and which were never saved into the standing
+# config; for those two keys the record reads ahead of the
+# config. Only a serving process reads it - the web service
+# marker is set by the serve's own start paths - so an
+# application built outside a serve sees no record at all.
+# Input: none.
+# Output: web record hash reference, or undef when this process
+# is not a serve, the record is absent, or it cannot be read.
+sub _session_web_record {
+    my ($self) = @_;
+    return $self->{_session_web_record} if exists $self->{_session_web_record};
+    $self->{_session_web_record} = undef;
+    return undef if !$ENV{DEVELOPER_DASHBOARD_WEB_SERVICE};
+    my $config = $self->{config};
+    return undef if !blessed($config) || !blessed( $config->{paths} )
+      || !$config->{paths}->can('state_root');
+    my $file = File::Spec->catfile( $config->{paths}->state_root, 'web.json' );
+    return undef if !-f $file;
+    my $record = eval {
+        open my $fh, '<:raw', $file or die "Unable to read $file: $!\n";
+        local $/;
+        my $raw = <$fh>;
+        close $fh;
+        defined $raw && $raw ne '' ? json_decode_stored($raw) : undef;
+    };
+    $self->{_session_web_record} = ref($record) eq 'HASH' ? $record : undef;
+    return $self->{_session_web_record};
 }
 
 # _indicators_disabled()
@@ -428,6 +463,8 @@ sub _editor_disabled {
 sub _indicators_disabled {
     my ($self) = @_;
     return 0 if !blessed( $self->{config} ) || !$self->{config}->can('web_settings');
+    my $session = $self->_session_web_record;
+    return $session->{no_indicators} ? 1 : 0 if $session && defined $session->{no_indicators};
     my $settings = $self->_web_settings;
     return $settings->{no_indicators} ? 1 : 0;
 }
