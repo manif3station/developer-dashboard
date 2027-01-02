@@ -83,6 +83,22 @@ sub run_outputs {
         'item1 guard: the bookmark grammar already sorts CODE sections numerically' );
     is( run_outputs($bookmark), 'TWO|TEN|',
         'item1 guard: bookmark road runs CODE2 before CODE10' );
+
+    my $near = Developer::Dashboard::PageDocument->from_hash( {
+        id    => 'prov865b',
+        title => 'Provider 865 near-miss',
+        meta  => { codes => [
+            { id => 'CODE1x', body => 'print "TRAILX|";' },
+            { id => 'code2',  body => 'print "LOWER|";' },
+            { id => 'CODE 3', body => 'print "SPACED|";' },
+            { id => 'CODE1',  body => 'print "ONE|";' },
+        ] },
+    } );
+    my $nout = run_outputs($near);
+    is( $nout, 'ONE|',
+        'item1: near-miss ids CODE1x, code2 and CODE 3 do not run on the provider road' );
+    unlike( $nout, qr/TRAILX|LOWER|SPACED/,
+        'item1: no near-miss block output appears at all' );
 }
 
 # ---------------------------------------------------------------- item 2
@@ -110,6 +126,16 @@ sub page_with_codes {
     my $noid = page_with_codes( [ { body => 'print 3;' } ] );
     $text = eval { $noid->canonical_instruction };
     ok( !defined $text && $@ ne '', 'item2: an id-less code entry stops the save with an error' );
+
+    my $arrayref = page_with_codes( [ ['not-a-hash-entry'] ] );
+    $text = eval { $arrayref->canonical_instruction };
+    ok( !defined $text && $@ ne '', 'item2: an arrayref code entry stops the save with an error' );
+
+    my $sepbody = page_with_codes( [
+        { id => 'CODE1', body => "print 1;\n$SEP\nprint 2;" } ] );
+    $text = eval { $sepbody->canonical_instruction };
+    ok( !defined $text && $@ ne '',
+        'item2: an entry body carrying the separator line stops the save with an error' );
 
     my $good = page_with_codes( [
         { id => 'CODE2', body => 'print 2;' },
@@ -152,6 +178,18 @@ sub page_with_codes {
     close $fh2;
     is( $after, $before, 'item2: the standing file is byte-identical after the refused save' );
 
+    my $bad_sep = Developer::Dashboard::PageDocument->new(
+        id => 'keep865', title => 'Keep 865', layout => { body => 'changed body' },
+        meta => { codes => [
+            { id => 'CODE1', body => "print 1;\n$SEP\nprint 2;" } ] } );
+    $saved = eval { $store->save_page($bad_sep); 1 };
+    ok( !$saved && $@ ne '', 'item2: save_page with a separator-line body dies' );
+    open my $fh3, '<:raw', $file or die "Unable to read $file: $!";
+    my $after_sep = <$fh3>;
+    close $fh3;
+    is( $after_sep, $before,
+        'item2: the standing file is byte-identical after the separator-body refusal' );
+
     my $bad_new = Developer::Dashboard::PageDocument->new(
         id => 'never865', title => 'Never 865', layout => { body => 'never body' },
         meta => { codes => [ 'plain-string' ] } );
@@ -188,6 +226,15 @@ sub stash_roundtrip {
         'item5: nested dash keys round-trip whole' );
     is_deeply( stash_roundtrip( { label => 'a-b' } ), { label => 'a-b' },
         'item5 guard: a dash inside a quoted value already round-trips' );
+    is_deeply( stash_roundtrip( { '9lives' => 5, plain => 1 } ),
+        { '9lives' => 5, plain => 1 },
+        'item5: a digit-start key round-trips beside a plain key, whole stash intact' );
+    is_deeply( stash_roundtrip( { "it's" => 6, plain => 1 } ),
+        { "it's" => 6, plain => 1 },
+        'item5: a quote key round-trips beside a plain key, whole stash intact' );
+    is_deeply( stash_roundtrip( { 'a=>b' => 7, plain => 1 } ),
+        { 'a=>b' => 7, plain => 1 },
+        'item5: an arrow key round-trips beside a plain key, whole stash intact' );
 
     my $json_state = JSON::PP->new->decode('{"my-key": 7, "plain": 1}');
     is_deeply( stash_roundtrip($json_state), { 'my-key' => 7, plain => 1 },
@@ -225,6 +272,10 @@ sub sources_for_home {
     is_deeply( sources_for_home($home), [ 'src-a', 'src-b' ],
         'item6: creating the long home does not make .d2 registrations vanish' );
 
+    spew( File::Spec->catfile( $home, '.developer-dashboard', 'ddfile' ), '' );
+    is_deeply( sources_for_home($home), [ 'src-a', 'src-b' ],
+        'item6: a standing but empty long-home ddfile does not hide .d2 registrations' );
+
     spew( File::Spec->catfile( $home, '.developer-dashboard', 'ddfile' ), "src-c\nsrc-a\n" );
     is_deeply( sources_for_home($home), [ 'src-c', 'src-a', 'src-b' ],
         'item6: both roots read merged, the active root first, no duplicate' );
@@ -241,3 +292,61 @@ sub sources_for_home {
 }
 
 done_testing();
+
+__END__
+
+=pod
+
+=encoding UTF-8
+
+=head1 NAME
+
+t/1317-issue865-bookmark-editor-fidelity.t - bookmark and editor fidelity contracts for issue 865
+
+=head1 PURPOSE
+
+This test pins the four seated defects of issue 865: a provider
+page's CODE blocks run in CODE-number order and only CODE-numbered
+blocks run at all; a canonical save that cannot carry an entry
+stops with a named error and writes nothing; the STASH section
+round-trips whole for every key form; and the .d2 ddfile's skill
+registrations stay honoured after the long home appears, read
+merged with the active root first.
+
+=head1 WHY IT EXISTS
+
+The December snapshot behind issue 865 showed the provider road
+running blocks in array order under any id, the canonical writer
+silently dropping entries it could not carry, one difficult STASH
+key emptying the whole stash on reparse, and registrations in
+~/.d2 vanishing once ~/.developer-dashboard was created. Priya's
+mapping at master ddab0eae reproduced all four; Ryan's ruling
+seated them and closed the ICON and skill-editor items.
+
+=head1 WHEN TO USE
+
+Use this file when changing PageRuntime's code-block execution,
+PageDocument's canonical writer or STASH serialisation, or
+SkillManager's registered-source reads across the two homes.
+
+=head1 HOW TO USE
+
+Run C<prove -lv t/1317-issue865-bookmark-editor-fidelity.t> while
+iterating, then keep it green under the full suite once Lucas's
+implementation lands on this branch.
+
+=head1 WHAT USES IT
+
+Issue 865 and PR 886. The pins were attacked by Faye as second
+tester; her five faults (near-miss ids, separator-line body and
+arrayref entry, extra STASH key forms, empty long-home ddfile,
+and this missing POD) are corrected in this file.
+
+=head1 EXAMPLES
+
+A provider page authored CODE10, CODE2, banana, CODE0, CODE1 runs
+ZERO|ONE|TWO|TEN| and banana never runs. A stash carrying the key
+C<a=>b> beside a plain key reads back identically after a
+canonical save and reparse.
+
+=cut
