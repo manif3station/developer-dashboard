@@ -59,6 +59,21 @@
 # are the boundary controls standing green today (12 hours
 # before expiry warns, 25 hours after fails).
 #
+# Correction round (Sana's pin attack, FAULTS 6, 2 Jan 2027):
+# F1 comment lines are stripped from the PREREQ_PM block
+# before matching. F2 the cpanfile cells judge only top-level
+# runtime-phase requires lines, never phase-block bodies. F3
+# the installer cells judge the effective assignment - comment
+# lines stripped, last assignment wins. F4 seat 2 gains the
+# present-but-unrunnable staging (C5-C8): an executable file
+# whose interpreter does not exist, where a presence-only
+# check passes and both defect shapes reproduce. F5 seat 5(b)
+# gains the exact enddate instant (D8-D10). F6, ruled in by
+# Ryan as the same validity boundary on the same check: the
+# not-yet-valid certificate (D11-D13). The D14 premise, from
+# Sana's adopted softness, proves the fake openssl answers
+# before D6-D7 judge its output.
+#
 # Doctor staging follows t/176: a tempdir home, chdir into it
 # (the registry binds to the CWD's deepest layer), real
 # certificates from the openssl CLI with an explicit -config,
@@ -101,11 +116,21 @@ like( $server_pm, qr/^use IO::Socket::SSL \(\);/m,
 my $makefile = slurp( File::Spec->catfile( $repo, 'Makefile.PL' ) );
 my ($prereq_block) = $makefile =~ /PREREQ_PM\s*=>\s*\{(.*?)\n    \}/s;
 $prereq_block //= '';
+# Sana fault 1: comment lines inside the block are stripped
+# before matching - no installer reads a comment, so a
+# commented-out entry must not green the cell.
+$prereq_block =~ s/^\s*#.*$//mg;
 like( $prereq_block, qr/'IO::Socket::SSL'\s*=>/,
     'A2: Makefile.PL PREREQ_PM declares IO::Socket::SSL' );
 
 my $cpanfile = slurp( File::Spec->catfile( $repo, 'cpanfile' ) );
-like( $cpanfile, qr/^\s*requires\s+'IO::Socket::SSL'/m,
+# Sana fault 2: only top-level runtime-phase requires lines
+# judge - a declaration inside an on 'test' or on 'develop'
+# block never reaches a runtime install. Top-level lines in
+# this cpanfile start at column 0; phase-block bodies are
+# indented, and comment lines start with #.
+my $cpan_top = join '', grep { /^requires\s/ } split /^/m, $cpanfile;
+like( $cpan_top, qr/^requires\s+'IO::Socket::SSL'/m,
     'A3: cpanfile declares IO::Socket::SSL' );
 
 my $distini = slurp( File::Spec->catfile( $repo, 'dist.ini' ) );
@@ -116,7 +141,7 @@ like( $dist_prereqs, qr/^IO::Socket::SSL\s*=/m,
 
 like( $prereq_block, qr/'Mac::FSEvents'\s*=>/,
     'A5: Makefile.PL PREREQ_PM declares Mac::FSEvents' );
-like( $cpanfile, qr/^\s*requires\s+'Mac::FSEvents'/m,
+like( $cpan_top, qr/^requires\s+'Mac::FSEvents'/m,
     'A6: cpanfile declares Mac::FSEvents' );
 like( $dist_prereqs, qr/^Mac::FSEvents\s*=/m,
     'A7: dist.ini [Prereqs] declares Mac::FSEvents' );
@@ -132,8 +157,16 @@ ok( defined $floor_mk && defined $floor_cp && defined $floor_di
     'B1 premise: the three floor surfaces agree on the Perl floor' );
 
 my $install_ps1 = slurp( File::Spec->catfile( $repo, 'install.ps1' ) );
-my ($pin_build) = $install_ps1 =~ /\$JenkinsStrawberryBuild\s*=\s*'([0-9.]+)'/;
-my ($pin_msi)   = $install_ps1 =~ /\$JenkinsStrawberryMsiName\s*=\s*'([^']+)'/;
+# Sana fault 3: judge the EFFECTIVE assignment - comment lines
+# stripped, and the last assignment wins, as PowerShell runs
+# it; a commented pin naming a good build must not green the
+# cell while the real assignment stands below the floor.
+my $ps1_nc = $install_ps1;
+$ps1_nc =~ s/^\s*#.*$//mg;
+my @builds = $ps1_nc =~ /\$JenkinsStrawberryBuild\s*=\s*'([0-9.]+)'/g;
+my @msis   = $ps1_nc =~ /\$JenkinsStrawberryMsiName\s*=\s*'([^']+)'/g;
+my $pin_build = @builds ? $builds[-1] : undef;
+my $pin_msi   = @msis   ? $msis[-1]   : undef;
 ok( defined $pin_build && defined $floor_mk
       && version->parse($pin_build) >= version->parse($floor_mk),
     'B2: the Jenkins-node Strawberry pin is not below the product floor' );
@@ -153,7 +186,7 @@ sub _command_available {
 }
 
 SKIP: {
-    skip 'openssl CLI is required to stage doctor certificate fixtures', 11
+    skip 'openssl CLI is required to stage doctor certificate fixtures', 22
       if !_command_available('openssl');
 
     require Developer::Dashboard::PathRegistry;
@@ -231,6 +264,44 @@ SKIP: {
             'C4: the Server profile check names openssl in its own words when the binary is missing, not only through the interpreter exec warning' );
     }
 
+    # Seat 2, second staging (Sana fault 4): a present-but-
+    # unrunnable openssl - an executable file whose interpreter
+    # does not exist. A presence-only check passes it, and both
+    # defect shapes reproduce whole: the certificate blamed and
+    # the exec warning. The binary must be named as the problem
+    # on both roads here too.
+    my $badbin = File::Spec->catdir( $home, 'badbin' );
+    make_path($badbin);
+    my $badssl = File::Spec->catfile( $badbin, 'openssl' );
+    open my $bf, '>', $badssl or die $!;
+    print {$bf} "#!/nonexistent-t1316/interp\nexit 0\n";
+    close $bf or die $!;
+    chmod 0755, $badssl or die $!;
+    ok( -f $badssl && -x $badssl,
+        'C5 premise: the staged openssl is present and executable, but its interpreter does not exist' );
+    {
+        local $ENV{PATH} = $badbin;
+        my $report = $doctor->run( fix => 0, now => time );
+        my @all = @{ $report->{issues} || [] };
+        my @naming = grep {
+            ( $_->{detail} || '' ) =~ /openssl/i
+              && ( $_->{detail} || '' ) =~ /missing|not found|unavailable|required|could not be run|cannot run/i
+        } @all;
+        ok( scalar @naming >= 1,
+            'C6: with an unrunnable openssl, doctor names the binary as the problem' );
+        my @blaming = grep { ( $_->{detail} || '' ) =~ /could not be parsed/i }
+          $cert_issues->($report);
+        is( scalar @blaming, 0,
+            'C7: with an unrunnable openssl, doctor does not blame the valid certificate' );
+        my $err = do {
+            local $@;
+            eval { Developer::Dashboard::Web::Server::_ssl_cert_has_expected_profile($cert_file); 1 }
+              ? '' : $@;
+        };
+        ok( $err =~ /openssl/i && $err !~ /Can't exec/,
+            'C8: with an unrunnable openssl, the Server profile check names it in its own words, not through the exec warning' );
+    }
+
     # Seat 5(b): the first 24 hours of expiry.
     $make_cert->(1);
     my $end = $end_epoch->();
@@ -247,6 +318,34 @@ SKIP: {
     is( ( $day[0]->{severity} || '' ), 'failure',
         'D5 control: a certificate 25 hours past expiry is a failure, as today' );
 
+    # Seat 5(b), the exact instant (Sana fault 5): notAfter is
+    # the first invalid moment, so at now == enddate the
+    # certificate is expired, not expiring. A fix that judges
+    # expiry with a strict comparison passes every other cell
+    # and misjudges this one instant.
+    my @instant = $cert_issues->( $doctor->run( fix => 0, now => $end ) );
+    is( scalar @instant, 1, 'D8: at the enddate instant itself the certificate raises exactly one issue' );
+    is( ( $instant[0]->{severity} || '' ), 'failure',
+        'D9: at the enddate instant itself the report is a FAILURE' );
+    like( ( $instant[0]->{detail} || '' ), qr/expired/i,
+        'D10: at the enddate instant itself the report says expired' );
+
+    # Seat 5, the other boundary (Sana fault 6, ruled in by
+    # Ryan): a certificate whose validity has not begun. The
+    # check reads only the enddate today, so at an instant
+    # before notBefore it reports the certificate as merely
+    # near expiry - or, far out, nothing at all. Staged with a
+    # real 10-day certificate and a now twelve hours before
+    # its generation.
+    my $gen_start = time;
+    $make_cert->(10);
+    my @early = $cert_issues->( $doctor->run( fix => 0, now => $gen_start - 12 * 3600 ) );
+    is( scalar @early, 1, 'D11: a certificate before its validity begins raises exactly one issue' );
+    like( ( $early[0]->{detail} || '' ), qr/not[- ]yet[- ]valid/i,
+        'D12: the before-validity report says the certificate is not yet valid' );
+    unlike( ( $early[0]->{detail} || '' ), qr/expires in/i,
+        'D13: the before-validity report does not call the certificate near expiry' );
+
     # Seat 5(a): openssl exits 0 with an enddate line the parser
     # cannot read - staged with a fake openssl, real certificate.
     my $fakebin = File::Spec->catdir( $home, 'fakebin' );
@@ -258,6 +357,14 @@ SKIP: {
     chmod 0755, $fake or die $!;
     {
         local $ENV{PATH} = $fakebin;
+        # Premise (Sana's adopted softness): the staged openssl
+        # must actually answer, or the cells below could green
+        # through the nonzero-exit sibling road on a filesystem
+        # where the fake cannot execute.
+        my ( $fake_out, undef, $fake_rc ) = Capture::Tiny::capture(
+            sub { system( 'openssl', 'x509', '-enddate' ) } );
+        ok( $fake_rc == 0 && ( $fake_out || '' ) =~ /notAfter=Foo/,
+            'D14 premise: the staged openssl answers the enddate call with exit 0 and the unreadable line' );
         my @unreadable = $cert_issues->( $doctor->run( fix => 0, now => $end - 1000 ) );
         is( scalar @unreadable, 1,
             'D6: an enddate openssl printed but the parser cannot read raises an issue, not silence' );
@@ -323,14 +430,17 @@ while it is not.
 =head1 EXPECTED STATE
 
 Red on master in exactly the defect cells: the six declaration
-cells, the Strawberry pin cell, the three openssl-naming cells,
-the two severity cells at twelve hours past expiry, and the two
-unreadable-enddate cells - 14 reds of 21. Every premise and
-control stands green on master and must stay green: the
-compile-time use, the agreeing floors, the MSI name, the doctor
-existence probe, and the two boundary controls either side of
-the expiry edge. The unreadable-enddate cells contradict
-t/176's AC-8 expectation, which pins the present silence as
-deliberate; that conflict is named in this file's header and in
-the delivery report, and AC-8 is re-trued when the fix lands.
+cells, the Strawberry pin cell, the six openssl-naming cells
+(absent and unrunnable stagings), the two severity cells at
+twelve hours past expiry, the two severity cells at the
+enddate instant itself, the two not-yet-valid cells, and the
+two unreadable-enddate cells - 21 reds of 32. Every premise
+and control stands green on master and must stay green: the
+compile-time use, the agreeing floors, the MSI name, the
+doctor existence probe, the two staging premises, the
+issue-count cells at the new boundaries, and the two boundary
+controls either side of the expiry edge. The unreadable-enddate
+cells contradict t/176's AC-8 expectation, which pins the
+present silence as deliberate; Ryan ruled the 872 seat
+supersedes, and AC-8 is re-trued in the implementing pass.
 All green once the five seats are fixed at full strength.
