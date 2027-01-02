@@ -22,6 +22,16 @@ use lib "$Bin/../lib";
 # third road - the same defect at a third call site of the same pattern
 # (the serve branch's GetOptionsFromArray in _dashboard-core), found inside
 # the 867 mapping pass; no follow-on ticket.
+# Correction round, Ryan 2 Jan 2027 05:37 GMT, from Iris's pin attack
+# (FAULTS 5, all staging gaps; her baseline reproduced the 61/32 shape
+# exact): F1 the D3 fallback is now staged on the collector, serve, auth
+# and doctor tables as well as files; F2 two further help forms staged
+# (help files zzz867; files zzz867 help extra867); F3 collector restart
+# staged on the shared collector lifecycle parser; F4 the run.pl/run.sh
+# symlink pair staged; F5 the D1 editor cell now judges the identifier on
+# the editor's whole logged line. The collector status scope question is
+# answered in 867-pins.md: the status branch runs no option parser at
+# all, so nothing is staged for it.
 # Every run is a real bin/d2 subprocess in a throwaway HOME, following the
 # t/1279 staging shape. Controls stand first in each family: a defect cell
 # only judges once its premise control is green in the same run.
@@ -38,7 +48,7 @@ delete $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
 delete $ENV{RESULT};
 chdir $home or die "Unable to chdir to $home: $!";
 
-plan tests => 61;
+plan tests => 105;
 
 # run_d2(%args)
 # Runs bin/d2 once with the given argv and optional stdin text, capturing
@@ -156,8 +166,14 @@ my $fake_editor = write_file(
         $editor_args = do { local $/; <$log_fh> } // '';
         close $log_fh;
     }
-    my @editor_tokens = split /\s+/, $editor_args;
-    ok( ( grep { $_ eq '-' || /standard input|stdin/i } @editor_tokens ),
+    # The identifier is judged on the editor's whole logged line, never on
+    # whitespace-split tokens: the ruled "(standard input)" label is one
+    # argv element containing a space, and tokenising the line would make
+    # that form unsatisfiable (Iris attack F5).
+    my $editor_names_stdin =
+      $editor_args =~ /\(standard input\)|\bstdin\b/i
+      || ( grep { $_ eq '-' } split /\s+/, $editor_args );
+    ok( $editor_names_stdin,
         'D1: the open road hands a stdin identifier to the editor' );
 }
 
@@ -221,12 +237,33 @@ my $fake_editor = write_file(
     ok( $serve_bogus->{exit} != 0, 'D2: d2 serve --bogus867 refuses with a non-zero exit' );
     like( $serve_bogus->{stdout} . $serve_bogus->{stderr}, qr/Usage: d2 serve /, 'D2: d2 serve --bogus867 prints the serve usage' );
     unlike( $serve_bogus->{stdout}, qr/"pid"\s*:/, 'D2: d2 serve --bogus867 does not proceed to start the service' );
+
+    # Collector restart rides the same collector lifecycle parser as
+    # collector stop: _parse_collector_lifecycle_options is defined once
+    # in _dashboard-core and called from both the stop and the restart
+    # branches, so the strict pattern governs restart too (Iris attack
+    # F3). The staged form hands the road an unknown collector name: the
+    # road stops on the name after the parse, so no restart can proceed,
+    # and on master the bogus option is consumed with a warning only -
+    # the defect cell reds on the missing usage text.
+    my $restart_clean = run_d2( args => [ 'collector', 'restart', 'zzz867' ] );
+    like( $restart_clean->{stderr}, qr/Unknown collector 'zzz867'/,
+        'D2 control: d2 collector restart with an unknown name reaches the name check and names it' );
+
+    my $restart_bogus = run_d2( args => [ 'collector', 'restart', 'zzz867', '--bogus867' ] );
+    ok( $restart_bogus->{exit} != 0, 'D2: d2 collector restart with a bogus option does not proceed' );
+    like( $restart_bogus->{stdout} . $restart_bogus->{stderr}, qr/Usage: d2 collector restart /, 'D2: d2 collector restart with a bogus option prints the collector restart usage' );
 }
 
 # ---------------------------------------------------------------------------
 # D3 - the help road falls back instead of dying: an unknown action before
 # or after help prints the command's root help, names the unknown action,
 # and exits 1, matching the top-level road's softened behaviour (control).
+# The die is one site in the help module, so the fallback is staged on
+# every subcommand table that dies there - files first, then collector,
+# serve, auth and doctor (Iris attack F1) - plus two further forms that
+# carry help and an unknown action (F2): help before a known command with
+# an unknown action, and help with a trailing extra token after it.
 # ---------------------------------------------------------------------------
 {
     my $files_help = run_d2( args => [ 'files', 'help' ] );
@@ -252,13 +289,63 @@ my $fake_editor = write_file(
     is( $top_help->{exit}, 1, 'D3: d2 help zzz867 exits 1 instead of dying' );
     like( $top_help->{stdout}, qr/d2 help \[command/, 'D3: d2 help zzz867 prints the general help' );
     like( $top_help->{stdout} . $top_help->{stderr}, qr/zzz867/, 'D3: d2 help zzz867 names the unknown command' );
+
+    # F1: the same fallback on the other subcommand tables. Each table's
+    # plain help stands first as its premise (exit 0, its own root help),
+    # then the unknown action in both positions, judged in the ruled
+    # shape: root help on stdout, the unknown action named, exit 1.
+    my @subcommand_roads = (
+        [ 'collector', qr/^Usage: d2 collector /m ],
+        [ 'serve',     qr/^Usage: d2 serve /m ],
+        [ 'auth',      qr/^Usage: d2 auth /m ],
+        [ 'doctor',    qr/^Usage: d2 doctor /m ],
+    );
+    for my $road (@subcommand_roads) {
+        my ( $command, $root_help ) = @$road;
+
+        my $plain = run_d2( args => [ $command, 'help' ] );
+        is( $plain->{exit}, 0, "D3 control: d2 $command help exits 0" );
+        like( $plain->{stdout}, $root_help, "D3 control: d2 $command help prints the $command root help" );
+
+        my $sub_before = run_d2( args => [ $command, 'zzz867', 'help' ] );
+        is( $sub_before->{exit}, 1, "D3: d2 $command zzz867 help exits 1 instead of dying" );
+        like( $sub_before->{stdout}, $root_help, "D3: d2 $command zzz867 help prints the $command root help" );
+        like( $sub_before->{stdout} . $sub_before->{stderr}, qr/zzz867/, "D3: d2 $command zzz867 help names the unknown action" );
+
+        my $sub_after = run_d2( args => [ $command, 'help', 'zzz867' ] );
+        is( $sub_after->{exit}, 1, "D3: d2 $command help zzz867 exits 1 instead of dying" );
+        like( $sub_after->{stdout}, $root_help, "D3: d2 $command help zzz867 prints the $command root help" );
+        like( $sub_after->{stdout} . $sub_after->{stderr}, qr/zzz867/, "D3: d2 $command help zzz867 names the unknown action" );
+    }
+
+    # F2, first form: help leading, a known command, an unknown action.
+    # On master this dies as an unknown help target; the ruled shape is
+    # the general help, the unknown action named, exit 1.
+    my $help_first = run_d2( args => [ 'help', 'files', 'zzz867' ] );
+    is( $help_first->{exit}, 1, 'D3: d2 help files zzz867 exits 1 instead of dying' );
+    like( $help_first->{stdout}, qr/d2 help \[command/, 'D3: d2 help files zzz867 prints the general help' );
+    like( $help_first->{stdout} . $help_first->{stderr}, qr/zzz867/, 'D3: d2 help files zzz867 names the unknown action' );
+
+    # F2, second form: an unknown action, then help, then a trailing
+    # extra token. On master the invocation leaves the help road
+    # entirely (exit 2, the short files usage on stderr only, the
+    # unknown action named nowhere), so the root help is judged on
+    # stdout, where the short usage never lands. The naming cell accepts
+    # either unknown token: zzz867 sits in the action slot and extra867
+    # trails it, and naming either names the invocation's unknown part.
+    my $trailing = run_d2( args => [ 'files', 'zzz867', 'help', 'extra867' ] );
+    is( $trailing->{exit}, 1, 'D3: d2 files zzz867 help extra867 exits 1 instead of dying' );
+    like( $trailing->{stdout}, qr/^Usage: d2 files /m, 'D3: d2 files zzz867 help extra867 prints the files root help' );
+    like( $trailing->{stdout} . $trailing->{stderr}, qr/zzz867|extra867/, 'D3: d2 files zzz867 help extra867 names the unknown action' );
 }
 
 # ---------------------------------------------------------------------------
 # D4 - a directory command's own runner executes once, as the command: the
 # hook chain skips the runner file whatever its name (run.pl and run.sh
 # pinned), the plain run name is the standing control, and a separate hook
-# in the same directory still runs exactly once.
+# in the same directory still runs exactly once. The last staging is the
+# symlink pair (Iris attack F4): run.sh as a symlink to run.pl gives one
+# file two runner names, and on master the file executes three times.
 # ---------------------------------------------------------------------------
 {
     my $cli_root = File::Spec->catdir( $home, '.developer-dashboard', 'cli' );
@@ -309,6 +396,20 @@ my $fake_editor = write_file(
     is( $hooked->{exit}, 0, 'D4: the directory command with a separate hook exits 0' );
     is( count_lines($hook_counter), 1, 'D4: a separate hook in the command directory still runs exactly once' );
     is( count_lines($hook_runner_counter), 1, 'D4: run.pl beside a separate hook executes exactly once, as the command' );
+
+    my $pair_counter = File::Spec->catfile( $home, 'd4-pair.count' );
+    my $pair_runner  = File::Spec->catfile( $cli_root, 'probe867pair', 'run.pl' );
+    write_file(
+        $pair_runner,
+        "#!$^X\nuse strict;\nuse warnings;\nopen my \$f, '>>', '$pair_counter' or die;\nprint \$f \"ran\\n\";\nclose \$f;\nprint \"PAIRMARK867\\n\";\n",
+        0755,
+    );
+    symlink( $pair_runner, File::Spec->catfile( $cli_root, 'probe867pair', 'run.sh' ) )
+      or die "Unable to symlink the runner pair: $!";
+    my $pair = run_d2( args => [ 'probe867pair', 'hello' ] );
+    is( $pair->{exit}, 0, 'D4: the symlink-pair directory command exits 0' );
+    is( count_lines($pair_counter), 1, 'D4: run.pl with a run.sh symlink to it executes exactly once' );
+    is( count_occurrences( $pair->{stdout}, 'PAIRMARK867' ), 1, 'D4: the symlink pair output prints exactly once' );
 }
 
 # ---------------------------------------------------------------------------
@@ -370,12 +471,17 @@ as stdin and returned with exit 0, in the piped and dash forms, file
 controls unchanged. D2: an unrecognised option on the lifecycle roads
 (RuntimeControl stop, the core collector parser) refuses with usage
 instead of proceeding, an option handed to version, which takes none,
-is not silently ignored, and the serve road - ruled in as the third
+is not silently ignored, the serve road - ruled in as the third
 road of the same defect - refuses with the serve usage instead of
-starting the service. D3: an unknown action before or after help
+starting the service, and collector restart, which shares the
+collector lifecycle parser with collector stop, refuses the same way.
+D3: an unknown action before or after help
 prints the command's root help, names the unknown action and exits 1,
-matching the top-level road. D4: a directory command's own runner
-executes once, as the command, whatever its name. D5 residual: the
+matching the top-level road, on every subcommand table (files,
+collector, serve, auth and doctor) and in the two further help forms
+(help files zzz867; files zzz867 help extra867). D4: a directory command's own runner
+executes once, as the command, whatever its name, including when a
+second runner name is a symlink to it. D5 residual: the
 doctor process exit follows its report, non-zero when ok is 0.
 
 =head1 WHY IT EXISTS
@@ -405,7 +511,7 @@ Run C<prove -Ilib t/1318-issue867-cli-defects.t> from the repository
 root. The test builds no state outside its throwaway HOMEs: directory
 commands, hooks, a fake editor and doctor fixtures are all staged under
 File::Temp directories and removed on cleanup. On master ddab0eaee the
-designed shape is 32 red cells (the defect cells) against 29 green
+designed shape is 56 red cells (the defect cells) against 49 green
 controls and premises; after the ruled fixes every cell is green. The
 serve cells stage unique web and companion ports in the throwaway
 home's config and stop every service they start in the same home.
