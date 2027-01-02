@@ -101,6 +101,19 @@
 # the drain waits for nested plain routines, not for standing
 # watchers, and its deadline binds every wait it enters.
 #
+# Capacity addition (Ruth, 2 Jan 2027, Gitar's registry point,
+# judged standing in the 1de514c2 re-verification): the
+# registry channel holds 4096 registrations and nothing
+# receives from it before the END drain, so the fallback
+# blocking send behind a full channel parks the caller in
+# go() itself - probed: 4200 sequential plain routines
+# complete at the pre-registry head and park at the crossing
+# at 1de514c2 - and the fallback send's return is unchecked,
+# so a registration lost there would reopen defect 1 in
+# silence. The volume cell stages the crossing itself; its
+# bound is generous because the staging is thread churn
+# (about 85 seconds of it on an idle box at the old head).
+#
 # HOW TO USE: prove -Iblib/lib -Iblib/arch t/1307-issue868-runtime-defects.t
 
 use strict;
@@ -187,6 +200,21 @@ elsif ( $shape eq 'plain-watcher' ) {
         after => 't1307watcher', sub { mark('watcher-fired') } );
     go { select undef, undef, undef, 0.5; mark('done'); };
     select undef, undef, undef, 1;
+}
+elsif ( $shape eq 'plain-volume' ) {
+    # More plain routines, started and finished one after
+    # another, than the drain registry channel holds:
+    # registrations accumulate unconsumed until exit, so
+    # crossing the capacity is the staging.
+    my $started = 0;
+    for my $i ( 1 .. 4200 ) {
+        go { 1 };
+        $started++;
+        Developer::Dashboard::GoRoutine::wait_all()
+          if $started % 500 == 0;
+    }
+    Developer::Dashboard::GoRoutine::wait_all();
+    mark('done');
 }
 elsif ( $shape eq 'drain-nested-wait' ) {
     # The first routine's callback enters a nested pump with a
@@ -313,6 +341,16 @@ sub marker {
     is( marker( $r->{dir}, 'done' ), '1', 'D1 watcher: the plain routine finished' );
     cmp_ok( $r->{elapsed}, '<', 10,
         'D1 watcher: a standing context watcher does not hold the exit' );
+}
+
+{
+    my $r = run_child( 'plain-volume', 300 );
+    ok( $r->{exited} && $r->{status} == 0,
+        'D1 volume: a child starting 4200 plain routines exits clean' );
+    is( marker( $r->{dir}, 'done' ), '1',
+        'D1 volume: all 4200 routines were started and waited for' );
+    cmp_ok( $r->{elapsed}, '<', 290,
+        'D1 volume: crossing the registry capacity does not park the caller' );
 }
 
 # ------------------------------------------------------------------
@@ -556,5 +594,9 @@ actually started. Two further cells from the PR 890 premises
 stand red the same way: the standing-watcher cell (an
 unstopped context watcher holds exit to the deadline) and
 the nested-wait cell (a deadline falling inside a nested
-pump's wait is not delivered until the wait returns): 56
-tests in all, four reds at the head they were pinned on.
+pump's wait is not delivered until the wait returns). One
+further cell from the re-verification of that round: the
+registry capacity cell, red at 1de514c2 where the crossing
+parks the caller. 59 tests in all; at 1de514c2 exactly the
+three volume assertions stand red and everything else is
+green.
