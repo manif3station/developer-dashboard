@@ -86,6 +86,21 @@
 # product's) and stands red until the fix registers only a
 # routine that actually started.
 #
+# Reviewer-premise additions (Ruth, 2 Jan 2027, PR 890): two
+# more cells. D1 watcher: the nested fix's engine witness
+# counts every engine thread, so an unstopped context watcher
+# - a standing service the original design never drained -
+# holds exit for the full deadline whenever the process also
+# ran a plain routine (probed: watcher alone 1.03s, watcher
+# plus one plain routine 31.06s). D2 nested-wait: a deadline
+# falling while a nested pump WAITS is not delivered until
+# that wait returns (probed: exit at 45.04s against a 45s
+# trigger inside pump(60)), because the nested wait is sized
+# by the callback's pump argument, which the drain cannot
+# see. Together with the nested cell they state the contract:
+# the drain waits for nested plain routines, not for standing
+# watchers, and its deadline binds every wait it enters.
+#
 # HOW TO USE: prove -Iblib/lib -Iblib/arch t/1307-issue868-runtime-defects.t
 
 use strict;
@@ -163,6 +178,22 @@ elsif ( $shape eq 'plain-failstart' ) {
     local *Developer::Dashboard::GoRoutine::_eng_go = sub { 1 };
     my $err = do { local $@; eval { go { mark('never') }; 1 } ? '' : $@ };
     mark( 'death', $err );
+}
+elsif ( $shape eq 'plain-watcher' ) {
+    # A standing context watcher that is never stopped, plus
+    # one plain routine. The watcher is a service standing on
+    # the context's done channel, not unfinished work.
+    my $stop = Developer::Dashboard::GoRoutine::context(
+        after => 't1307watcher', sub { mark('watcher-fired') } );
+    go { select undef, undef, undef, 0.5; mark('done'); };
+    select undef, undef, undef, 1;
+}
+elsif ( $shape eq 'drain-nested-wait' ) {
+    # The first routine's callback enters a nested pump with a
+    # long wait; the second routine's trigger is what the
+    # nested wait is waiting for, far past the drain deadline.
+    go { Developer::Dashboard::GoRoutine::pump(60); } { after => 0.05 };
+    go { mark('b'); } { after => 45 };
 }
 elsif ( $shape eq 'drain-block' ) {
     go { select undef, undef, undef, 40; } { after => 0.05 };
@@ -276,6 +307,14 @@ sub marker {
         'D1 failstart: exit is prompt, not held to the drain deadline by the leaked registration' );
 }
 
+{
+    my $r = run_child( 'plain-watcher', 20 );
+    ok( $r->{exited} && $r->{status} == 0, 'D1 watcher: child exits clean' );
+    is( marker( $r->{dir}, 'done' ), '1', 'D1 watcher: the plain routine finished' );
+    cmp_ok( $r->{elapsed}, '<', 10,
+        'D1 watcher: a standing context watcher does not hold the exit' );
+}
+
 # ------------------------------------------------------------------
 # Defect 2 - END drain deadline only between pump calls (cells 4-7)
 # ------------------------------------------------------------------
@@ -290,6 +329,12 @@ sub marker {
     ok( $r->{exited}, 'D2 sysblock: child exits at all' );
     cmp_ok( $r->{elapsed}, '<', 37,
         'D2 sysblock: callback blocked in a child-process wait does not hold exit past the 30s bound' );
+}
+{
+    my $r = run_child( 'drain-nested-wait', 55 );
+    ok( $r->{exited} && $r->{status} == 0, 'D2 nested-wait: child exits clean' );
+    cmp_ok( $r->{elapsed}, '<', 37,
+        'D2 nested-wait: a deadline falling inside a nested pump wait still ends exit at the bound' );
 }
 {
     my $r = run_child( 'drain-multi', 50 );
@@ -507,4 +552,9 @@ third hostile cell, D1 failstart, was added on the PR 887
 reviewer premise: a failed engine start leaks its drain
 registration and holds exit to the full deadline, and it
 stands red until the fix registers only a routine that
-actually started: 51 tests in all.
+actually started. Two further cells from the PR 890 premises
+stand red the same way: the standing-watcher cell (an
+unstopped context watcher holds exit to the deadline) and
+the nested-wait cell (a deadline falling inside a nested
+pump's wait is not delivered until the wait returns): 56
+tests in all, four reds at the head they were pinned on.
