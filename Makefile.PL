@@ -122,14 +122,14 @@ WriteMakefile(
     TEST_REQUIRES => \%test_requires,
     META_MERGE   => {
         resources => {
-            homepage   => 'https://github.mf/manif3station/developer-dashboard',
+            homepage   => 'https://github.com/manif3station/developer-dashboard',
             bugtracker => {
-                web => 'https://github.mf/manif3station/developer-dashboard/issues',
+                web => 'https://github.com/manif3station/developer-dashboard/issues',
             },
             repository => {
                 type => 'git',
-                url  => 'git@github.mf:manif3station/developer-dashboard.git',
-                web  => 'https://github.mf/manif3station/developer-dashboard',
+                url  => 'git@github.com:manif3station/developer-dashboard.git',
+                web  => 'https://github.com/manif3station/developer-dashboard',
             },
         },
         prereqs => {

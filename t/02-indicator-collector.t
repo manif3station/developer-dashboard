@@ -133,12 +133,23 @@ unlike($extended, qr/SStale!/, 'extended prompt does not append invented stale p
 like($extended, qr/✅🐳Docker/, 'extended prompt includes status glyph plus icon and label');
 my $colored = $prompt->render(jobs => 0, cwd => '/tmp/project', color => 1);
 like($colored, qr/\e\[/, 'prompt can render ANSI color escapes');
+# Issue 837 re-point (Elif, on Ryan's ruling, the 864 (f)
+# precedent): the 'stale' record below is mark_stale'd and
+# unmanaged; the cell used to expect it to stay ok in the
+# header, which is the pre-837 behaviour the ticket
+# defeats. It now expects the stale presentation the pins
+# judge - stale state, the stale icon, and the record's
+# updated_at carried, as every header item now carries
+# it. Test 30's shape stands untouched: the updated_at
+# carry there is conditional on the handed records.
+my $stale_record  = $indicators->get_indicator('stale');
+my $docker_record = $indicators->get_indicator('docker');
 my $page_payload = $indicators->page_header_payload;
 is_deeply(
     $page_payload->{array},
     [
-        { prog => 'stale',  alias => 'S',  status => '&#x2705;', state => 'ok' },
-        { prog => 'docker', alias => '🐳', status => '&#x2705;', state => 'ok' },
+        { prog => 'stale',  alias => 'S',  status => '&#x1F7E1;', state => 'stale', updated_at => $stale_record->{updated_at} },
+        { prog => 'docker', alias => '🐳', status => '&#x2705;', state => 'ok', updated_at => $docker_record->{updated_at} },
     ],
     'page header payload keeps indicator priority order while rendering status-plus-alias entries',
 );

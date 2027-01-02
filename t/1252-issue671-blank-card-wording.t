@@ -59,7 +59,7 @@ my $EXISTING =
     '<section class="editor-intro"><h1>Editing this page</h1><p>'
   . 'This page already holds its own blocks. They stand below in the '
   . 'order they are emitted, and the section list carries the state '
-  . 'of every section up to CODE9999, on the page or not.</p></section>';
+  . 'of every section it lists, on the page or not.</p></section>';
 my @OLD = (
     'Start your first page - here is what you actually have',
     'On a fresh install the blank editor contains',
@@ -274,6 +274,30 @@ for my $pair ( [ JSON => $json_text ], [ MD => $md_text ] ) {
     is_deeply( \@stray, [],
         "spec $pair->[0]: old card on no line outside history" )
       or diag explain \@stray;
+}
+
+# Issue 827: the spec note is carried forward. The issue 611
+# update note (history in both forms) recorded that the
+# existing-page intro bounds its every-section claim at
+# CODE9999; the current word is the issue 827 update note,
+# carrying the after sentence exact, and the bounded claim
+# stands on no other line as delivered behaviour.
+my $after827 =
+  'the section list carries the state of every section it lists, on the page or not.';
+my $note827 = $spec->{check_notes}{issue_827_update};
+ok( defined $note827 && index( $note827, $after827 ) >= 0,
+    'spec JSON: issue 827 update note carries the after sentence exact' );
+my ($md827) = grep { /Update, issue 827/ } split /\n/, $md_text;
+ok( defined $md827 && index( $md827, $after827 ) >= 0,
+    'spec MD: issue 827 update line carries the after sentence exact' );
+for my $pair ( [ JSON => $json_text ], [ MD => $md_text ] ) {
+    my @bound = grep {
+        /bounds its every-section claim at CODE9999/
+          && !/issue_611_update|Update, issues 598 and 611/
+    } split /\n/, $pair->[1];
+    is_deeply( \@bound, [],
+        "spec $pair->[0]: CODE9999 bound claim only in the 611 history note" )
+      or diag explain \@bound;
 }
 
 done_testing();

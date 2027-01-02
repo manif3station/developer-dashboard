@@ -3,10 +3,10 @@ use warnings;
 use Config;
 
 my @local_lib_paths = (
-);
+    '/home/tester/d2/elif/wt837/.perl5/lib/perl5');
 my @test_lib_paths = (
-    '/home/hatch/workspace/d2/peter/developer-dashboard/blib/lib',
-    '/home/hatch/workspace/d2/peter/developer-dashboard/blib/arch');
+    '/home/tester/d2/elif/wt837/blib/lib',
+    '/home/tester/d2/elif/wt837/blib/arch');
 my $separator = quotemeta($Config{path_sep});
 my @inherited = grep { length $_ } split /$separator/, $ENV{PERL5LIB} // '';
 my $is_test_harness = grep { $_ eq '-MTest::Harness' } @ARGV;
