@@ -36,6 +36,21 @@ use Developer::Dashboard::GoRoutine qw(go wait_all);
 # inside a string or comment ends the window early) the call is
 # counted plain, so the pin reds on it rather than passing in
 # silence - fail-closed, as before.
+# Three strengthenings from CodeRabbit's review of PR 888, each
+# staged as a live hole before it was closed (Sana's premise
+# judgement, 2 Jan 2027):
+#   - classification evaluates trigger VALUES as GoRoutine.pm
+#     does: a defined-key (after/every/readable/writable/pid)
+#     carrying literal undef is no trigger, and a lone repeat
+#     with a false literal is no trigger; after => 0 stays
+#     triggered, because the product reads definedness there;
+#   - whole-file skip detection recognises parenthesised plan
+#     calls - plan( skip_all => ... ) and plan skip_all(...) -
+#     not only the whitespace form;
+#   - the census also EXECUTES: on a threadless perl each of the
+#     six files is run and its TAP compared with the citations,
+#     so a guard widened only in its condition (counts and
+#     citations unchanged) reds on the executed skip set.
 
 my $THREADLESS_710 = !$Config::Config{useithreads};
 
@@ -46,6 +61,20 @@ my %EXPECTED_SKIP_TOTALS = (
     '238-goroutine-routine-controls.t'   => 4,
     '1007-goroutine-m3.t'                => 6,
     '1011-m7-tail.t'                     => 2,
+);
+
+# Threadless TAP totals per file (test lines emitted, skips
+# included): the threaded baseline counts of the census record,
+# which the narrowed files reproduce exactly on the threadless
+# leg (t/1011 emits its 253 and then meets its pre-existing
+# section 4d death, on master and at the head alike).
+my %EXPECTED_TAP_TOTALS = (
+    '248-dashboard-goroutine-exports.t' => 40,
+    '1020-goroutine-wait-composition.t' => 8,
+    '254-goroutine-sad-paths.t'         => 11,
+    '238-goroutine-routine-controls.t'  => 75,
+    '1007-goroutine-m3.t'               => 129,
+    '1011-m7-tail.t'                    => 253,
 );
 
 my $validation_exclusions = 0;
@@ -81,6 +110,37 @@ for my $file ( sort keys %EXPECTED_SKIP_TOTALS ) {
 is( $validation_exclusions, 1,
     'exactly one go() validation shape is excluded from the plain census (t/1007 non-hash options die before classification)' );
 
+# The executed census (CodeRabbit PR 888, point 1): the static
+# cells above judge the six files' text - citations, counts and
+# classification. They cannot see a guard widened only in its
+# condition: staged on t/1020, a skip condition widened to a
+# timer shape left every static cell green while the threadless
+# run skipped 6 tests against the census 4 and a timer shape
+# never judged. So on a threadless perl each file is executed
+# and its TAP must show exactly the cited skips - same reasons,
+# same counts - no not-ok, and the baseline total of test lines.
+SKIP: {
+    skip 'executed threadless census cells judge only on a threadless perl',
+        scalar keys %EXPECTED_SKIP_TOTALS
+        if !$THREADLESS_710;
+    for my $file ( sort keys %EXPECTED_SKIP_TOTALS ) {
+        my $path = File::Spec->catfile( $Bin, $file );
+        open my $fh, '<', $path or die "cannot read $path: $!";
+        my @lines = <$fh>;
+        close $fh or die "cannot close $path: $!";
+        chomp @lines;
+        my ( undef, undef, $by_reason ) = _skip_citations( \@lines );
+        is_deeply(
+            _executed_census($file),
+            {   total   => $EXPECTED_TAP_TOTALS{$file},
+                not_ok  => 0,
+                skipped => $by_reason,
+            },
+            "$file: executed threadless skips are exactly the census citations and every other cell executes",
+        );
+    }
+}
+
 # The classification premise, judged on the threadless leg itself:
 # a plain go() dies loud with the interpreter-threads message, and
 # a triggered routine runs. On a threaded perl both cells skip -
@@ -113,7 +173,7 @@ sub _whole_file_thread_skips {
     my ($lines) = @_;
     my $count = 0;
     for my $i ( 0 .. $#{$lines} ) {
-        next if $lines->[$i] !~ /^\s*plan\s+skip_all\b/;
+        next if $lines->[$i] !~ /^\s*plan\s*\(?\s*skip_all\b/;
         # The statement: this line and its continuations, up to
         # the line carrying the terminating semicolon (the
         # original guard's reason and its if-condition stand on
@@ -138,8 +198,9 @@ sub _whole_file_thread_skips {
 # Returns undef when the reason is not a plain quoted string.
 sub _skip_all_reason {
     my ($stmt) = @_;
-    return undef if $stmt !~ /plan\s+skip_all\s*=>\s*/s;
+    return undef if $stmt !~ /plan\s*\(?\s*skip_all\b/s;
     my $rest = substr( $stmt, $+[0] );
+    $rest =~ s/\A[\s(]*(?:=>)?\s*//s;
     return $1 if $rest =~ /\A'([^']*)'/s;
     return $1 if $rest =~ /\A"([^"]*)"/s;
     if ( $rest =~ /\Aqq?\s*(.)/s ) {
@@ -190,8 +251,7 @@ sub _plain_go_sites {
             last if $depth <= 0 && $text =~ /;/;
         }
         my $options = _go_options_text($text);
-        next if defined $options
-          && $options =~ /(?:after|every|readable|writable|pid|repeat)\s*=>/;
+        next if _go_options_triggered($options);
         if ( defined $options && $options =~ /,\s*['"]/ && $line =~ /eval\s*\{/ ) {
             $validation_exclusions++;
             next;
@@ -228,20 +288,98 @@ sub _go_options_text {
     return undef;
 }
 
+# _go_options_triggered($options_text)
+# Mirrors GoRoutine::go's own classification (one verdict, read
+# once in the product): a call is triggered when its repeat value
+# is true, or when any of after/every/readable/writable/pid is
+# DEFINED. Key presence alone is not the product's rule - an
+# after => undef or a lone repeat => 0 is a plain call there and
+# dies loud on a threadless perl (CodeRabbit PR 888, point 3;
+# staged live before this fix: both shapes stood uncited in
+# t/248 with the pin fully green). Literal values are judged as
+# written; a non-literal value (a variable, a call) is taken at
+# face value as a defined, true value, which is how every real
+# site in the six files uses it (readable => $fh, after => 0 -
+# zero is defined, so a timer at zero is triggered, exactly as
+# the product reads it).
+sub _go_options_triggered {
+    my ($options) = @_;
+    return 0 if !defined $options;
+    while ( $options =~ /\b(after|every|readable|writable|pid|repeat)\s*=>\s*(undef|[-+0-9.eE]+|'[^']*'|"[^"]*"|\$[A-Za-z_]\w*|[A-Za-z_]\w*)/g )
+    {
+        my ( $key, $value ) = ( $1, $2 );
+        if ( $key eq 'repeat' ) {
+            return 1 if _trigger_value_true($value);
+        }
+        else {
+            return 1 if $value ne 'undef';
+        }
+    }
+    return 0;
+}
+
+# _trigger_value_true($value_token)
+# A literal false value (undef, 0, '', "") is no trigger; any
+# other literal is true, and a non-literal token is taken at
+# face value as true.
+sub _trigger_value_true {
+    my ($value) = @_;
+    return 0 if $value eq 'undef';
+    return 0 if $value eq q{''} || $value eq q{""};
+    return 0 if $value =~ /\A[-+]?0+(?:\.0+)?(?:[eE][-+]?\d+)?\z/;
+    return 1;
+}
+
 # _skip_citations($lines)
 # Returns (arrayref of cited plain go line numbers, total skipped
-# test count) for one file's issue 710 narrowed skips.
+# test count, hashref of full skip reason => statement count)
+# for one file's issue 710 narrowed skips.
 sub _skip_citations {
     my ($lines) = @_;
     my @cited;
     my $total = 0;
+    my %by_reason;
     for my $line ( @{$lines} ) {
-        next if $line !~ /skip\s+'plain go\(\) perl_clone ground \(issue 710\):[^']* - plain go at lines? ([0-9]+(?: and [0-9]+)?)',\s*(\d+)/;
-        my ( $where, $count ) = ( $1, $2 );
-        push @cited, split / and /, $where;
+        next if $line !~ /skip\s+'(plain go\(\) perl_clone ground \(issue 710\):[^']* - plain go at lines? [0-9]+(?: and [0-9]+)?)',\s*(\d+)/;
+        my ( $reason, $count ) = ( $1, $2 );
+        $reason =~ /plain go at lines? ([0-9]+(?: and [0-9]+)?)/;
+        push @cited, split / and /, $1;
         $total += $count;
+        $by_reason{$reason} = $count;
     }
-    return ( \@cited, $total );
+    return ( \@cited, $total, \%by_reason );
+}
+
+# _executed_census($file)
+# Runs one of the six files under this same (threadless) perl
+# and reads its TAP: the total of test lines, the not-ok count,
+# and the executed issue 710 skips grouped by full reason. The
+# child inherits a PERL5LIB that names this tree's blib and lib
+# whether or not the pin itself was started under prove -b.
+sub _executed_census {
+    my ($file) = @_;
+    my $root = File::Spec->catdir( $Bin, '..' );
+    my @inc  = (
+        File::Spec->catdir( $root, 'blib', 'lib' ),
+        File::Spec->catdir( $root, 'blib', 'arch' ),
+        File::Spec->catdir( $root, 'lib' ),
+    );
+    local $ENV{PERL5LIB} = join ':',
+        ( grep { -d $_ } @inc ),
+        ( defined $ENV{PERL5LIB} ? $ENV{PERL5LIB} : () );
+    my $path = File::Spec->catfile( $Bin, $file );
+    open my $fh, '-|', $^X, $path or die "cannot run $path: $!";
+    my ( $total, $not_ok ) = ( 0, 0 );
+    my %skipped;
+    while ( my $line = <$fh> ) {
+        if ( $line =~ /^not ok\b/ ) { $total++; $not_ok++; next }
+        next if $line !~ /^ok\b/;
+        $total++;
+        next if $line !~ /#\s*skip\s+(plain go\(\) perl_clone ground \(issue 710\):.*)\s*$/;
+        $skipped{$1}++;
+    }
+    close $fh;
+    return { total => $total, not_ok => $not_ok, skipped => \%skipped };
 }
 
 __END__
