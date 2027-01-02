@@ -212,6 +212,47 @@ sub _sweep_scoping {
     _sweep_scoping( $calls, 'DD-870D', 'D' );
 }
 
+# Scenario D-capture: the workspace alias with no saved default;
+# the live first row is captured through the workspace road.
+# (Delta correction, Nora F2: D was staged only with a saved
+# default present, where no capture write fires; a workspace
+# configurator keeping the global capture write passed whole.)
+{
+    my ( $tmux, $calls ) = _recording_tmux(
+        '@dd_ticket_status_default' => '',
+        'status-format[0]'          => "LIVE-ROW\n",
+    );
+    is(
+        apply_workspace_status( session => 'DD-870D2', dashboard => '/opt/dd/bin/d2', tmux => $tmux ),
+        1,
+        'D-capture: apply_workspace_status succeeds when the default must be captured',
+    );
+    ok( _find_call( $calls, 'show-options', 'status-format[0]' ),
+        'D-capture: premise - the live first row is snapshotted when no default is saved' );
+    _sweep_scoping( $calls, 'DD-870D2', 'D-capture' );
+    my $saved = _find_call( $calls, 'set-option', '@dd_ticket_status_default' );
+    ok( $saved && $saved->[-1] eq 'LIVE-ROW' && _targets_session( $saved, 'DD-870D2' ),
+        'D-capture: the captured row is recorded as the default on the named session, not globally' );
+}
+
+# Scenario D-empty: the workspace alias with nothing to preserve.
+{
+    my ( $tmux, $calls ) = _recording_tmux(
+        '@dd_ticket_status_default' => '',
+        'status-format[0]'          => '',
+    );
+    is(
+        apply_workspace_status( session => 'DD-870D3', dashboard => '/opt/dd/bin/d2', tmux => $tmux ),
+        1,
+        'D-empty: apply_workspace_status succeeds when there is nothing to preserve',
+    );
+    _sweep_scoping( $calls, 'DD-870D3', 'D-empty' );
+    ok( !_find_call( $calls, 'set-option', '@dd_ticket_status_default' ),
+        'D-empty: no default is recorded when there is no row to record' );
+    ok( !_find_call( $calls, 'set-option', 'status-format[1]' ),
+        'D-empty: no second row is written when there is nothing to restore' );
+}
+
 # Shell hook snippets: the default row on every generated path.
 {
     my $core_path = File::Spec->catfile( $repo, 'share', 'private-cli', '_dashboard-core' );
@@ -222,11 +263,11 @@ sub _sweep_scoping {
     my @posix_bodies = $core =~ /_dd_apply_tmux_ticket_status\(\) \{\n(.*?)\n\}/gs;
     is( scalar @posix_bodies, 3,
         'shell: premise - the core script generates the tmux status hook for bash, zsh and sh' );
-    my ($ps_body) = $core =~ /function Set-DashboardTmuxTicketStatus \{\n(.*?)\n\}/s;
-    ok( $ps_body, 'shell: premise - the core script generates the tmux status hook for PowerShell' );
+    my @ps_bodies = $core =~ /function Set-DashboardTmuxTicketStatus \{\n(.*?)\n\}/gs;
+    ok( scalar @ps_bodies, 'shell: premise - the core script generates the tmux status hook for PowerShell' );
 
     my $dialect = 0;
-    for my $body ( @posix_bodies, $ps_body ) {
+    for my $body ( @posix_bodies, @ps_bodies ) {
         $dialect++;
         my $label = "shell dialect $dialect";
         ok( $body =~ /set-option -q status-position bottom/,
@@ -242,10 +283,26 @@ sub _sweep_scoping {
             "$label: the fallback snapshot of the first status row is read session-locally" );
     }
 
-    ok( index( $core, 'show-options -gqv @dd_ticket_status_default' ) < 0,
-        'shell: no path in the core script reads the saved default globally' );
-    ok( index( $core, 'set-option -gq @dd_ticket_status_default' ) < 0,
-        'shell: no path in the core script writes the saved default globally' );
+    # Delta correction, Nora F1: the absence is judged
+    # structurally over the whole core script, not by two
+    # exact-spelling index() checks - any show-options or
+    # set-option naming the default whose flag tokens carry g,
+    # under any quoting or flag spelling (bundled or split),
+    # anywhere in the script, is a global access.
+    my @global_reads;
+    my @global_writes;
+    while ( $core =~ /(show-options|set-option)([^;|&\n]*?)\@dd_ticket_status_default/g ) {
+        my ( $verb, $segment ) = ( $1, $2 );
+        next unless grep { /\A-[A-Za-z]*g/ } split /\s+/, $segment;
+        if ( $verb eq 'show-options' ) { push @global_reads,  "$verb$segment" }
+        else                           { push @global_writes, "$verb$segment" }
+    }
+    is_deeply( \@global_reads, [],
+        'shell: no path in the core script reads the saved default globally, under any flag spelling or quoting' )
+      or diag explain \@global_reads;
+    is_deeply( \@global_writes, [],
+        'shell: no path in the core script writes the saved default globally, under any flag spelling or quoting' )
+      or diag explain \@global_writes;
 }
 
 done_testing();
