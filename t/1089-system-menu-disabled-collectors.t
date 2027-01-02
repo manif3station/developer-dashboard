@@ -320,7 +320,12 @@ subtest 'a collector disabled between projection and refresh leaves on that cycl
 # Driven on hand-built structures, so each record state is exact.
 # ----------------------------------------------------------------
 
-my %BUCKET_FOR = ( ok => 'good', error => 'done', running => 'collecting' );
+# Issue 871 gave paused its own bucket: a paused entry counts as
+# paused, never as not_started, and the title model appends the
+# paused part after the not_started part. The recount below stands
+# the paused key only when a paused entry is counted, as the
+# product counts do.
+my %BUCKET_FOR = ( ok => 'good', error => 'done', running => 'collecting', paused => 'paused' );
 
 sub _title_from_counts {
     my ($counts) = @_;
@@ -335,6 +340,7 @@ sub _title_from_counts {
     push @parts, "\x{1F534}$counts->{done}"        if $counts->{done};
     push @parts, "\x{1F7E0}$counts->{collecting}"  if $counts->{collecting};
     push @parts, "\x{23F8}\x{FE0F}$counts->{not_started}" if $counts->{not_started};
+    push @parts, "\x{23F8}\x{FE0F}$counts->{paused}" if $counts->{paused};
     return join ' ', @parts;
 }
 
