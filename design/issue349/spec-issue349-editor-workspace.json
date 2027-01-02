@@ -319,7 +319,7 @@
           "head_state_text": "Missing - never seeded by Tab, add it from the list",
           "field": {
             "element": "placeholder",
-            "text": "Add a HEAD block here for the browser title and meta information. Most pages can leave it empty."
+            "text": "Add a HEAD block here for meta information and search settings. Most pages can leave it empty."
           }
         },
         {
@@ -432,7 +432,7 @@
             "font_size": "13px",
             "line_height": "1.5"
           },
-          "text": "HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list."
+          "text": "HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs meta tags or search settings, add HEAD from the section list."
         },
         {
           "order": 4,
