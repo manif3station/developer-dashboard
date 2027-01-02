@@ -355,7 +355,7 @@ sub _fixture_home {
 }
 
 subtest 'defect 4: with no helper standing, the macmenu collector is not silently invisible' => sub {
-    plan tests => 7;
+    plan tests => 15;
     my @jobs = (
         { name => 'nohelp', command => 'true', cwd => 'home', interval => 60,
           indicator => { name => 'nohelp', icon => 'H', label => 'NoHelp', macmenu => 1 } },
@@ -426,6 +426,62 @@ subtest 'defect 4: with no helper standing, the macmenu collector is not silentl
     } @items;
     ok( $prog{nohelp} || $bar_names_helper,
         'defect 4: in the top bar, the unstopped macmenu collector still shows, or the missing helper is named - it does not silently vanish' );
+
+    # The zero boundary of the same judgement (Gitar's point on
+    # PR 907, ruled inside defect 4): a lock record naming pid 0
+    # must not read as a standing helper. kill with pid 0 probes
+    # the caller's own process group and always succeeds, so a
+    # zero record would hide the collector on both surfaces
+    # while no helper stands. The records are staged through the
+    # lock-path seam into this fixture; the live-record premises
+    # first prove the staged record governs the judgement on both
+    # surfaces, so the zero cells cannot pass vacuously on an
+    # unread seam.
+    my $lock_file = File::Spec->catfile( $home, 'system-menu.lock' );
+    my $write_lock = sub {
+        my ($record) = @_;
+        open my $lfh, '>', $lock_file or die "write lock record: $!";
+        print {$lfh} $record;
+        close $lfh;
+    };
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock_file;
+
+    $write_lock->("spawning $$\n");
+    my $live_rendered = do {
+        local $ENV{HOME} = $home;
+        $prompt->render( cwd => $cwd, platform => 'macos' );
+    };
+    unlike( $live_rendered, qr/\x{2705}H/,
+        'premise: a staged record naming a live pid reads as a standing helper, and the macmenu collector leaves the prompt' );
+    my @live_items = $store->page_header_items(
+        indicators => \@records,
+        platform   => 'macos',
+    );
+    my %live_prog = map { $_->{prog} => $_ } @live_items;
+    ok( !$live_prog{nohelp},
+        'premise: a staged record naming a live pid reads as a standing helper, and the macmenu collector leaves the top bar' );
+
+    for my $spelling ( '0', 'spawning 0', '000' ) {
+        $write_lock->("$spelling\n");
+        my $zero_rendered = do {
+            local $ENV{HOME} = $home;
+            $prompt->render( cwd => $cwd, platform => 'macos' );
+        };
+        ok( $zero_rendered =~ /\x{2705}H/ || $zero_rendered =~ /helper/i,
+            "defect 4: a lock record naming pid 0 ('$spelling') does not read as a standing helper - on the prompt, the unstopped macmenu collector still shows, or the missing helper is named" );
+        my @zero_items = $store->page_header_items(
+            indicators => \@records,
+            platform   => 'macos',
+        );
+        my %zero_prog = map { $_->{prog} => $_ } @zero_items;
+        my $zero_bar_names_helper = grep {
+            ( $_->{alias} // '' ) =~ /helper/i
+              || ( $_->{status} // '' ) =~ /helper/i
+              || ( $_->{state} // '' ) =~ /helper/i
+        } @zero_items;
+        ok( $zero_prog{nohelp} || $zero_bar_names_helper,
+            "defect 4: a lock record naming pid 0 ('$spelling') does not read as a standing helper - in the top bar, the unstopped macmenu collector still shows, or the missing helper is named" );
+    }
 };
 
 # ----------------------------------------------------------------
