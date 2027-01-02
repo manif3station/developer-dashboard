@@ -59,6 +59,14 @@
 # are the boundary controls standing green today (12 hours
 # before expiry warns, 25 hours after fails).
 #
+# Correction round five (Sana's delta4 re-attack, FAULTS 2):
+# the installer variable names match case-insensitively, as
+# PowerShell reads them, last-wins over the merged stream;
+# and the darwin fakes fake the platform whole - $^O and a
+# shadowed Config carrying darwin osname and archname - so a
+# declaration keyed on $Config{osname} is judged on darwin on
+# the MYMETA arm and the cpanfile arm alike.
+#
 # Correction round four (Sana's delta3 re-attack, FAULTS 2;
 # Ryan's ruling): both faults were red-while-true. The
 # PREREQ_PM cells judge the generated MYMETA runtime
@@ -169,9 +177,42 @@ my $makefile = slurp( File::Spec->catfile( $repo, 'Makefile.PL' ) );
 # divergence closes by construction. The tree is copied to a
 # scratch directory and Makefile.PL runs there, never in the
 # checkout under test. A5 also reads a second generation
-# with $^O set to darwin, the platform the module is for, so
-# a platform-conditional declaration is judged where its own
-# platform's installer reads it.
+# with the platform faked to darwin, the platform the module
+# is for, so a platform-conditional declaration is judged
+# where its own platform's installer reads it.
+# Round five (Sana's delta4 attack): the darwin fakes fake
+# the platform WHOLE - $^O and Config alike. A declaration
+# keyed on $Config{osname} (Makefile.PL's own idiom) was
+# judged on the build machine's platform because the fakes
+# set only $^O while Config still answered linux. The shadow
+# below copies the running perl's Config.pm and
+# Config_heavy.pl with osname and archname set to darwin
+# values - the honest stand-in for a darwin perl's Config,
+# as the attack's ground-truth staging proved - and the
+# darwin generations run with it first in @INC.
+my $darwin_shadow;
+sub _darwin_shadow_inc {
+    return $darwin_shadow if defined $darwin_shadow;
+    require Config;
+    my $dir = tempdir( CLEANUP => 1 );
+    my @files = (
+        [ $INC{'Config.pm'}, 'Config.pm' ],
+        [ File::Spec->catfile( $Config::Config{archlibexp}, 'Config_heavy.pl' ), 'Config_heavy.pl' ],
+    );
+    for my $pair (@files) {
+        my ( $src, $name ) = @$pair;
+        my $text = slurp($src);
+        $text =~ s/osname\s*=>\s*'[^']*'/osname => 'darwin'/;
+        $text =~ s/archname\s*=>\s*'[^']*'/archname => 'darwin-thread-multi-2level'/;
+        $text =~ s/^osname='[^']*'/osname='darwin'/m;
+        $text =~ s/^archname='[^']*'/archname='darwin-thread-multi-2level'/m;
+        my $out = File::Spec->catfile( $dir, $name );
+        open my $fh, '>', $out or die "$out: $!";
+        print {$fh} $text;
+        close $fh or die $!;
+    }
+    return $darwin_shadow = $dir;
+}
 sub _mymeta_runtime_requires {
     my ($darwin) = @_;
     require File::Find;
@@ -214,7 +255,9 @@ EOF
     close $rfh or return {};
     my $rc = do {
         local $ENV{PERL_MM_USE_DEFAULT} = 1;
-        system( $^X, $runner, $tmp, $darwin ? 1 : 0 );
+        $darwin
+          ? system( $^X, '-I', _darwin_shadow_inc(), $runner, $tmp, 1 )
+          : system( $^X, $runner, $tmp, 0 );
     };
     return {} if $rc != 0;
     my $json_path = File::Spec->catfile( $tmp, 'MYMETA.json' );
@@ -269,7 +312,7 @@ print defined $r->requirements_for_module($mod) ? "1\n" : "0\n";
 EOF
     close $hfh or die $!;
     my ($out) = Capture::Tiny::capture(
-        sub { system( $^X, $helper, File::Spec->catfile( $repo, 'cpanfile' ), 'Mac::FSEvents' ) } );
+        sub { system( $^X, '-I', _darwin_shadow_inc(), $helper, File::Spec->catfile( $repo, 'cpanfile' ), 'Mac::FSEvents' ) } );
     ( $out // '' ) =~ /^1/m ? 1 : 0;
 };
 ok( $cpan_darwin, 'A6: cpanfile declares Mac::FSEvents' );
@@ -318,10 +361,14 @@ $ps1_nc = join "\n", map {
 # stay red, as ruled.
 my $whole_lit = qr/(?:'([^']*)'|"([^"$`]*)"|\(\s*'([^']*)'\s*\)|\(\s*"([^"$`]*)"\s*\))/;
 my ( $pin_build, $pin_msi );
-while ( $ps1_nc =~ /^\s*\$JenkinsStrawberryBuild\s*=\s*$whole_lit\s*;?\s*$/mg ) {
+# Round five, fault 1: PowerShell variable names are
+# case-insensitive, so the assignment patterns match the two
+# names case-insensitively and last-wins runs over the
+# merged stream of every spelling.
+while ( $ps1_nc =~ /^\s*\$JenkinsStrawberryBuild\s*=\s*$whole_lit\s*;?\s*$/mgi ) {
     $pin_build = $1 // $2 // $3 // $4;
 }
-while ( $ps1_nc =~ /^\s*\$JenkinsStrawberryMsiName\s*=\s*$whole_lit\s*;?\s*$/mg ) {
+while ( $ps1_nc =~ /^\s*\$JenkinsStrawberryMsiName\s*=\s*$whole_lit\s*;?\s*$/mgi ) {
     $pin_msi = $1 // $2 // $3 // $4;
 }
 ok( defined $pin_build && defined $floor_mk
