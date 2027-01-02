@@ -409,6 +409,21 @@ sub sync_collectors {
     # retire it here when the job's identity has moved to the
     # job name and the alias name is no active job's
     # configured indicator name of its own.
+    # Gitar round 2 item (a): the sweep retires by
+    # collector_name alone, so it would also delete a record
+    # whose name is itself a job's own identity when that job
+    # does not write in the same sync (disabled in the list,
+    # or absent from a partial list) - that record is the
+    # job's own indicator, not an alias, and the deletion is
+    # irreversible. The sweep therefore never retires a
+    # record whose name is any known job's name: the jobs
+    # listed in this sync and every job this store has been
+    # given in an earlier sync on this object.
+    $self->{_known_job_names} ||= {};
+    for my $job ( @{$jobs} ) {
+        next if ref($job) ne 'HASH' || !defined $job->{name} || $job->{name} eq '';
+        $self->{_known_job_names}{ $job->{name} } = 1;
+    }
     my %identity_for;
     my %configured_names;
     for my $job ( @{$jobs} ) {
@@ -433,6 +448,7 @@ sub sync_collectors {
             next if !defined $identity || $identity ne $collector_name;
             next if ( $indicator->{name} || '' ) eq $identity;
             next if $configured_names{ $indicator->{name} || '' };
+            next if $self->{_known_job_names}{ $indicator->{name} || '' };
             $self->delete_indicator( $indicator->{name}, \@indicator_roots );
             $deleted_indicator = 1;
             push @written, { %{$indicator}, deleted => 1 };

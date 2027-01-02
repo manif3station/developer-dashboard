@@ -323,6 +323,141 @@ sub _runtime_value_text {
 # Processes bookmark HTML sections through Template Toolkit.
 # Input: page document and runtime context hash.
 # Output: none; mutates page layout in place.
+
+# _strip_perl_blocks_no_eval($template)
+#
+# Issue 864, D2 and PR 879 item (h), Gitar round 2 item
+# (b): on an EVAL_PERL-off render, PERL and RAWPERL blocks
+# are stripped from the body before the service sees it -
+# a block the strip missed reaches the service and blanks
+# the whole render. The strip is a scanner, not two
+# regexes, because the bodies that blanked were structural:
+# a PERL block whose code carries an END directive (the
+# block closes early and the spilled code residue plus the
+# real END would render as text or break the parse), a
+# named TAGS preset declaring the delimiters in one word,
+# and a repeated TAGS written in the delimiters the first
+# TAGS made active. Delimiter pairs are collected
+# progressively - default pair first, then every TAGS
+# declaration found under any pair already known, two
+# argument forms and named presets alike - and blocks are
+# stripped under each pair. After a block is stripped, a
+# text run followed by an END that no open block directive
+# is waiting for is the block's own spilled residue and
+# its real close, so both go with it; an END a standing
+# block directive (FOREACH, IF and their kin) is waiting
+# for is never touched.
+my %_TT_TAG_PRESETS = (
+    default   => [ '[%',  '%]' ],
+    template  => [ '[%',  '%]' ],
+    template1 => [ '[%',  '%]' ],
+    template2 => [ '<!',  '!>' ],
+    metatext  => [ '%%',  '%%' ],
+    star      => [ '[*',  '*]' ],
+    html      => [ '<!--', '-->' ],
+    xml       => [ '<?',  '?>' ],
+    asp       => [ '<%',  '%>' ],
+    php       => [ '<?php', '?>' ],
+);
+
+sub _tt_directive_segments {
+    my ( $template, $start, $end ) = @_;
+    my ( $qs, $qe ) = ( quotemeta($start), quotemeta($end) );
+    my @segments;
+    my $pos = 0;
+    while ( $template =~ /$qs\s*[-+~=]?\s*(.*?)\s*[-+~=]?\s*$qe/gs ) {
+        my ( $whole, $inner ) = ( $&, $1 );
+        my $begin = $-[0];
+        push @segments, [ 'text', substr( $template, $pos, $begin - $pos ) ]
+          if $begin > $pos;
+        my ($word) = $inner =~ /\A\s*([A-Za-z]+)/;
+        push @segments, [ 'dir', $whole, uc( $word || '' ), $inner ];
+        $pos = $begin + length($whole);
+    }
+    push @segments, [ 'text', substr( $template, $pos ) ]
+      if $pos < length($template);
+    return @segments;
+}
+
+sub _strip_perl_blocks_no_eval {
+    my ($template) = @_;
+    return $template if !defined $template;
+
+    my @pairs = ( [ '[%', '%]' ] );
+    my %seen_pair = ( '[%\x00%]' => 1 );
+    my $changed = 1;
+    while ($changed) {
+        $changed = 0;
+        for my $pair (@pairs) {
+            my @segments = _tt_directive_segments( $template, $pair->[0], $pair->[1] );
+            for my $segment (@segments) {
+                next if $segment->[0] ne 'dir' || $segment->[2] ne 'TAGS';
+                my $args = $segment->[3];
+                $args =~ s/\A\s*TAGS\s+//i;
+                my @declared;
+                if ( $args =~ /\A(\S+)\s+(\S+)\s*\z/ ) {
+                    @declared = ( $1, $2 );
+                }
+                elsif ( $args =~ /\A(\S+)\s*\z/ && $_TT_TAG_PRESETS{ lc $1 } ) {
+                    @declared = @{ $_TT_TAG_PRESETS{ lc $1 } };
+                }
+                next if !@declared;
+                my $key = join( "\x00", @declared );
+                next if $seen_pair{$key};
+                $seen_pair{$key} = 1;
+                push @pairs, \@declared;
+                $changed = 1;
+            }
+        }
+    }
+
+    my %block_openers = map { $_ => 1 }
+      qw(IF UNLESS FOREACH WHILE BLOCK FILTER WRAPPER MACRO SWITCH);
+    for my $pair (@pairs) {
+        my @segments = _tt_directive_segments( $template, $pair->[0], $pair->[1] );
+        my @kept;
+        my @stack;
+        my $i = 0;
+        while ( $i < @segments ) {
+            my $segment = $segments[$i];
+            if ( $segment->[0] eq 'dir' && ( $segment->[2] eq 'PERL' || $segment->[2] eq 'RAWPERL' ) ) {
+                $i++;
+                while ( $i < @segments
+                    && !( $segments[$i][0] eq 'dir' && $segments[$i][2] eq 'END' ) )
+                {
+                    $i++;
+                }
+                $i++;    # the END that closes the block
+                # Spilled residue: text followed by an END
+                # no open block is waiting for is the rest
+                # of the stripped block's code and its real
+                # close; both go with the block.
+                while ( !@stack
+                    && $i + 1 < @segments
+                    && $segments[$i][0] eq 'text'
+                    && $segments[ $i + 1 ][0] eq 'dir'
+                    && $segments[ $i + 1 ][2] eq 'END' )
+                {
+                    $i += 2;
+                }
+                next;
+            }
+            if ( $segment->[0] eq 'dir' ) {
+                if ( $block_openers{ $segment->[2] } ) {
+                    push @stack, $segment->[2];
+                }
+                elsif ( $segment->[2] eq 'END' && @stack ) {
+                    pop @stack;
+                }
+            }
+            push @kept, $segment->[1];
+            $i++;
+        }
+        $template = join( '', @kept );
+    }
+    return $template;
+}
+
 sub _render_templates {
     my ( $self, %args ) = @_;
     my $page = $args{page} || die 'Missing page';
@@ -365,17 +500,16 @@ sub _render_templates {
 
     # Issue 864, PR 879 item (g): the template stash callbacks
     # (eval, func, method) are a second execution channel
-    # beside PERL blocks, so they stand under the same gate
-    # as CODE itself - live exactly when this source may
-    # execute under the flag (saved always; provider and
-    # skill only with transient URLs on), inert returning ''
-    # when it may not, so a calling template renders empty
-    # instead of executing or failing. The gate is the CODE
-    # gate, not the EVAL_PERL gate: a provider page with the
-    # flag on runs its CODE, and its template callbacks stand
-    # with it (t/1220's provider premises judge that shape).
-    my $callbacks_live = !( ( $page_source eq 'provider' || $page_source eq 'skill' )
-        && !$self->_transient_urls_allowed );
+    # beside PERL blocks. Gitar round 2 item (e): the gate is
+    # the render's own EVAL_PERL boundary - callbacks live
+    # exactly when EVAL_PERL is on for this render (saved
+    # always, skill only with transient URLs on, provider
+    # never, in either transient mode), because a provider
+    # page's body Perl never executes in any mode and the
+    # eval callback is body Perl through the template. Inert
+    # callbacks return '', so a calling template renders
+    # empty instead of executing or failing.
+    my $callbacks_live = $eval_perl ? 1 : 0;
 
     my $system = $self->_system_context(%args);
     my @tt_roots = $self->_template_include_roots($page);
@@ -385,25 +519,7 @@ sub _render_templates {
     for my $field (qw(body)) {
         $template = $layout->{$field};
         if ( !$eval_perl && !ref($template) ) {
-            # The tag forms include the chomp-flag spellings
-            # ([%- PERL -%], [%~ RAWPERL ~%], [%+ PERL %],
-            # [%= PERL =%] and their END closers): a flag the
-            # strip missed would reach the EVAL_PERL-off
-            # service and fail the whole render, so both
-            # delimiters accept the flags.
-            $template =~ s/\[\%\s*[-+~=]?\s*(?:PERL|RAWPERL)\s*[-+~=]?\s*\%\].*?\[\%\s*[-+~=]?\s*END\s*[-+~=]?\s*\%\]//gs;
-            # A body may redefine its own tag delimiters with
-            # a TAGS directive (PR 879 item (h)): strip the
-            # PERL blocks under the declared delimiters too,
-            # or the redefined block reaches the service and
-            # blanks the whole body the same way.
-            if ( $template =~ /\[\%\s*TAGS\s+(\S+)\s+(\S+)\s*\%\]/ ) {
-                my ( $tag_start, $tag_end ) = ( $1, $2 );
-                if ( $tag_start ne '[%' || $tag_end ne '%]' ) {
-                    my ( $qs, $qe ) = ( quotemeta($tag_start), quotemeta($tag_end) );
-                    $template =~ s/$qs\s*[-+~=]?\s*(?:PERL|RAWPERL)\s*[-+~=]?\s*$qe.*?$qs\s*[-+~=]?\s*END\s*[-+~=]?\s*$qe//gs;
-                }
-            }
+            $template = _strip_perl_blocks_no_eval($template);
         }
         my $rendered = '';
         my $page_data = $page->as_hash;
