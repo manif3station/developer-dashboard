@@ -17,7 +17,7 @@ my %COMMANDS = (
     },
     api => {
         usage => 'd2 api [ls|add|rm] [options]',
-        description => 'Manage the layered machine-to-machine API registry. Example: d2 api ls. Output is a table by default, json with -o json; no action means ls, and list JSON includes the stored secret digest, so do not paste it anywhere. Add needs a key plus a secret, a maybe-secret or a route, a route may be /ajax exactly, and routes for a new key need a secret first. Removing a key that does not exist reports no-change and still exits 0.',
+        description => 'Manage the layered machine-to-machine API registry. Example: d2 api ls. Output is a table by default, json with -o json; no action means ls, and no output shape ever prints the stored secret. Add needs a key plus a secret, a maybe-secret or a route, a route may be /ajax exactly, and routes for a new key need a secret first. Removing a key that does not exist reports no-change and still exits 0.',
         actions => {
             ls  => [ 'd2 api ls [--key <name>] [-o|--output json|table]', 'List registered keys and routes (the default action).' ],
             add => [ 'd2 api add --key <name> [--secret <raw>|--maybe-secret <raw>] [--route /ajax/... ]... [-o json|table]', 'Create a key or add routes to a key.' ],
