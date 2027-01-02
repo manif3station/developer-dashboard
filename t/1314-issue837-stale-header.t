@@ -63,6 +63,7 @@ my $GREEN  = '&#x1F7E2;';
 my $RED    = '&#x1F534;';
 my $ORANGE = '&#x1F7E0;';
 my $SIREN  = '&#x1F6A8;';
+my $CHECK  = '&#x2705;';   # a manual record's fresh ok glyph
 
 sub stage {
     my ( $name, %fields ) = @_;
@@ -408,7 +409,7 @@ my $stale_rec = stage( 'staleok837',
         status => 'ok', managed_by_collector => 0, updated_at => $now - 400 );
     my $item = header_item($rec);
     ok( $store->is_stale($rec) && $item->{state} eq 'stale'
-          && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $GREEN,
+          && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $CHECK,
         '837 boundary: the icon of a just-stale manual indicator (400 seconds) follows the definition beside the state, not the fresh green' )
       or diag "icon $item->{status} state $item->{state}";
 }
@@ -428,10 +429,28 @@ my $stale_rec = stage( 'staleok837',
         my $verdict = $store->is_stale($rec);
         $item = header_item($rec);
         ok( $verdict && $item->{state} eq 'stale'
-              && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $GREEN,
+              && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $CHECK,
             '837 definition-move: with is_stale redefined in-process, the manual icon follows the redefined definition beside the state - a copy keyed to this road keeps its own rule here and reds' )
           or diag "icon $item->{status} state $item->{state}";
     }
+}
+
+# The flag axis (Sana's delta attack round 4, fault 2):
+# every icon cell above stages age-based staleness, and
+# is_stale's flag leg is half its definition. A record
+# made stale by mark_stale alone, timestamp fresh, owes
+# the stale icon beside its stale state.
+{
+    $store->set_indicator( 'flagicon837',
+        status => 'ok', label => 'flagicon837',
+        managed_by_collector => 1, updated_at => $now );
+    $store->mark_stale('flagicon837');
+    my ($rec) = grep { $_->{name} eq 'flagicon837' } $store->list_indicators;
+    my $item = header_item($rec);
+    ok( $store->is_stale($rec) && $item->{state} eq 'stale'
+          && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $GREEN,
+        '837 flag axis: a flag-stale record with a fresh timestamp presents the stale icon beside its stale state, not the fresh green - an icon rule that drops the flag leg reds here' )
+      or diag "icon $item->{status} state $item->{state}";
 }
 
 # ------------------------------------------------------------------
