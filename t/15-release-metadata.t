@@ -582,6 +582,7 @@ my @operator_local_files = qw(
         CODE/src/main.cpp
         test_by_michael/Dockerfile
         t/1059-websocket-js-bridge-behaviour.t
+        t/243-system-menu-linux-indicator-api.t
         t/lib/Local/ws-bridge-driver.js
         t/1062-websocket-js-send.t
         t/lib/Local/ws-send-driver.js
