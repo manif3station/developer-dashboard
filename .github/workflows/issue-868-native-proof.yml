@@ -1,0 +1,60 @@
+name: Issue 868 native proof
+
+# Mac leg fallback for issue 868 (Ryan's word, 2 Jan 2027): the
+# Jenkins macos node is offline, so the Mac leg runs on the
+# hosted-runner pattern (macos-15) in the same pass rather than
+# waiting. A row proves only what t/1307 exercises on that
+# platform; the skip count is reported with the verdict and a
+# skip-only green is not proof.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-868-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-proof:
+    name: macOS ARM64
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Check out proof branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Set up threaded Perl 5.40
+        uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
+        with:
+          perl-version: '5.40'
+          multi-thread: true
+          enable-modules-cache: false
+
+      - name: Install declared dependencies
+        run: cpanm --installdeps --notest .
+
+      - name: Report native Perl platform
+        run: perl -V
+
+      - name: Build XS and native helper
+        run: |
+          perl Makefile.PL
+          make -j 10
+
+      - name: Run Issue 868 proof
+        shell: bash
+        run: |
+          set -o pipefail
+          prove -j 1 -b -lv t/1307-issue868-runtime-defects.t 2>&1 | tee /tmp/issue868-tap.txt
+
+      - name: Report test and skip counts
+        if: always()
+        shell: bash
+        run: |
+          total=$(grep -cE '^(ok|not ok) ' /tmp/issue868-tap.txt || true)
+          skips=$(grep -cE '^ok .*# [Ss]kip' /tmp/issue868-tap.txt || true)
+          fails=$(grep -cE '^not ok ' /tmp/issue868-tap.txt || true)
+          echo "## Issue 868 t/1307 on macOS ARM64: $total tests, $fails failed, $skips skipped" >> "$GITHUB_STEP_SUMMARY"
+          echo "A skip-only green is not proof: if skips equal the total, this row proved nothing." >> "$GITHUB_STEP_SUMMARY"
