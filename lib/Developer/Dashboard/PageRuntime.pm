@@ -358,6 +358,20 @@ sub _render_templates {
       : $page_source eq 'skill' && !$self->_transient_urls_allowed ? 0
       : 1;
 
+    # Issue 864, PR 879 item (g): the template stash callbacks
+    # (eval, func, method) are a second execution channel
+    # beside PERL blocks, so they stand under the same gate
+    # as CODE itself - live exactly when this source may
+    # execute under the flag (saved always; provider and
+    # skill only with transient URLs on), inert returning ''
+    # when it may not, so a calling template renders empty
+    # instead of executing or failing. The gate is the CODE
+    # gate, not the EVAL_PERL gate: a provider page with the
+    # flag on runs its CODE, and its template callbacks stand
+    # with it (t/1220's provider premises judge that shape).
+    my $callbacks_live = !( ( $page_source eq 'provider' || $page_source eq 'skill' )
+        && !$self->_transient_urls_allowed );
+
     my $system = $self->_system_context(%args);
     my @tt_roots = $self->_template_include_roots($page);
     my $tt = $self->_template_processor_for_roots( \@tt_roots, $eval_perl );
@@ -367,11 +381,24 @@ sub _render_templates {
         $template = $layout->{$field};
         if ( !$eval_perl && !ref($template) ) {
             # The tag forms include the chomp-flag spellings
-            # ([%- PERL -%], [%~ RAWPERL ~%], [%+ PERL %] and
-            # their END closers): a flag the strip missed would
-            # reach the EVAL_PERL-off service and fail the whole
-            # render, so both delimiters accept the flags.
-            $template =~ s/\[\%\s*[-+~]?\s*(?:PERL|RAWPERL)\s*[-+~]?\s*\%\].*?\[\%\s*[-+~]?\s*END\s*[-+~]?\s*\%\]//gs;
+            # ([%- PERL -%], [%~ RAWPERL ~%], [%+ PERL %],
+            # [%= PERL =%] and their END closers): a flag the
+            # strip missed would reach the EVAL_PERL-off
+            # service and fail the whole render, so both
+            # delimiters accept the flags.
+            $template =~ s/\[\%\s*[-+~=]?\s*(?:PERL|RAWPERL)\s*[-+~=]?\s*\%\].*?\[\%\s*[-+~=]?\s*END\s*[-+~=]?\s*\%\]//gs;
+            # A body may redefine its own tag delimiters with
+            # a TAGS directive (PR 879 item (h)): strip the
+            # PERL blocks under the declared delimiters too,
+            # or the redefined block reaches the service and
+            # blanks the whole body the same way.
+            if ( $template =~ /\[\%\s*TAGS\s+(\S+)\s+(\S+)\s*\%\]/ ) {
+                my ( $tag_start, $tag_end ) = ( $1, $2 );
+                if ( $tag_start ne '[%' || $tag_end ne '%]' ) {
+                    my ( $qs, $qe ) = ( quotemeta($tag_start), quotemeta($tag_end) );
+                    $template =~ s/$qs\s*[-+~=]?\s*(?:PERL|RAWPERL)\s*[-+~=]?\s*$qe.*?$qs\s*[-+~=]?\s*END\s*[-+~=]?\s*$qe//gs;
+                }
+            }
         }
         my $rendered = '';
         my $page_data = $page->as_hash;
@@ -402,17 +429,17 @@ sub _render_templates {
                 # a sub written to take its real arguments starting at
                 # position 0; use method() for one written as an instance/
                 # class method expecting the invocant first.
-                func => sub {
+                func => $callbacks_live ? sub {
                     my ( $class, $method, @rest ) = @_;
                     return '' if !$class || !$method || !$class->can($method);
                     return UNIVERSAL::can( $class, $method )->(@rest);
-                },
-                method => sub {
+                } : sub { return ''; },
+                method => $callbacks_live ? sub {
                     my ( $class, $method, @rest ) = @_;
                     return '' if !$class || !$method || !$class->can($method);
                     return $class->$method(@rest);
-                },
-                eval => sub {
+                } : sub { return ''; },
+                eval => $callbacks_live ? sub {
                     my ($code) = @_;
                     my $result = $self->_run_single_block(
                         code            => $code,
@@ -423,7 +450,7 @@ sub _render_templates {
                     );
                     die $result->{stderr} if $result->{stderr} ne '';
                     return $result->{stdout};
-                },
+                } : sub { return ''; },
                 %$state,
             },
             \$rendered,

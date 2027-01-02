@@ -2794,8 +2794,19 @@ sub page_edit_post_response {
         # lands under the route id, as the skill branch below
         # already forces. A route with no id keeps the posted id,
         # as before.
-        $page->{id} = $args{id}
-          if defined $args{id} && $args{id} ne '';
+        if ( defined $args{id} && $args{id} ne '' ) {
+            # The route id arrives as PATH_INFO bytes; the
+            # document's own id is the decoded character form
+            # the store files pages under. Force the decoded
+            # route id, so a non-ASCII page created from its
+            # own served editor lands at its own address
+            # (t/1251 regression in the 864 proof report),
+            # while a genuinely different posted id still
+            # never becomes the destination.
+            my $route_id = $args{id};
+            my $decoded  = eval { decode( 'UTF-8', $route_id, FB_CROAK | LEAVE_SRC ) };
+            $page->{id} = defined $decoded ? $decoded : $route_id;
+        }
         $page->{id} = $args{id} if !defined $page->{id} || $page->{id} eq '';
         my $source_kind = 'saved';
         if ( $existing_page && ( $existing_page->{meta}{source_kind} || '' ) eq 'skill' ) {
@@ -5399,7 +5410,7 @@ function ddClosingAckStands(response, text, instruction) {
       || typeof ack.id !== 'string' || ack.id === ''
       || typeof ack.play_url !== 'string' || ack.play_url === ''
       || !ddAckDestinationStands(ack)) return false;
-  const expected = ddExpectedBookmark(instruction) || ddRouteBookmark();
+  const expected = ddRouteBookmark() || ddExpectedBookmark(instruction);
   const plain = /^[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*(?:\/[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)*$/;
   return !(expected && plain.test(expected) && ack.id !== expected);
 }
@@ -7299,7 +7310,12 @@ sub _legacy_app_response {
         );
         $parsed = $self->{runtime}->prepare_page(
             page            => $parsed,
-            source          => 'saved',
+            # Issue 864, PR 879 item (f): the page's own
+            # recorded source kind governs, never a hard-coded
+            # 'saved' - a provider page loaded by this route
+            # was prepared as saved, so its CODE ran ungated
+            # and its PERL blocks executed with the flag off.
+            source          => ( $parsed->{meta} || {} )->{source_kind} || 'saved',
             # Issue 657: the request the template state already
             # merged, body over query; prepare_page strips the
             # transient keys, so saved and provider CODE sees
