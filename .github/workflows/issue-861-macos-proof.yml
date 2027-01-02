@@ -61,8 +61,12 @@ jobs:
         if: always()
         shell: bash
         run: |
-          total=$(grep -cE '^(ok|not ok) ' /tmp/issue861-tap.txt || true)
-          skips=$(grep -cE '^ok .*# [Ss]kip' /tmp/issue861-tap.txt || true)
-          fails=$(grep -cE '^not ok ' /tmp/issue861-tap.txt || true)
+          if [ ! -f /tmp/issue861-tap.txt ]; then
+            echo "## Issue 861 t/1310 on macOS 15: TAP FILE ABSENT - the deciding-file step produced no TAP output. Missing TAP is a failed run on its face, never a quiet run: total=0, failed=0, skipped=0, all by default, not by measurement." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          total=$(grep -cE '^(ok|not ok) ' /tmp/issue861-tap.txt || true); total=${total:-0}
+          skips=$(grep -cE '^ok .*# [Ss]kip' /tmp/issue861-tap.txt || true); skips=${skips:-0}
+          fails=$(grep -cE '^not ok ' /tmp/issue861-tap.txt || true); fails=${fails:-0}
           echo "## Issue 861 t/1310 on macOS 15: $total tests, $fails failed, $skips skipped" >> "$GITHUB_STEP_SUMMARY"
           echo "A skip-only green is not proof: if skips equal the total, this row proved nothing." >> "$GITHUB_STEP_SUMMARY"
