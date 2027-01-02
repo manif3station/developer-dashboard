@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 #
-# t/1309-issue837-stale-header.t
+# t/1314-issue837-stale-header.t
 #
 # Issue 837: stale collector indicators remain green in the
 # browser header. Ryan's ruling on the ticket (comment
@@ -241,7 +241,7 @@ __END__
 
 =head1 NAME
 
-t/1309-issue837-stale-header.t - stale indicator freshness in the browser page header for issue 837
+t/1314-issue837-stale-header.t - stale indicator freshness in the browser page header for issue 837
 
 =head1 PURPOSE
 
@@ -267,7 +267,7 @@ building, or the prompt indicator rendering changes.
 
 =head1 HOW TO USE
 
-  prove -lv t/1309-issue837-stale-header.t
+  prove -lv t/1314-issue837-stale-header.t
 
 =head1 WHAT USES IT
 
@@ -277,6 +277,6 @@ The repository test suite, through C<prove -lr t>.
 
 Run it together with the neighbouring indicator contracts:
 
-  prove -lv t/1309-issue837-stale-header.t
+  prove -lv t/1314-issue837-stale-header.t
 
 =cut
