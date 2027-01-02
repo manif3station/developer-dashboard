@@ -499,6 +499,157 @@ sub battery_wide_chars {
         'item1 class two-position premise: every admitted codepoint was staged exactly once' );
 }
 
+{
+    # Round eleven (Faye re-attack 10, R18-R20): the two-position
+    # cell above still enumerates positions - it stages each
+    # codepoint in only two of the shapes its family admits (the
+    # same character doubled, and a single trailing character),
+    # so three further shapes escape every cell: a mixed pair of
+    # differing wide characters before the digits, a wide
+    # character between digits, and a pair of wide characters
+    # after the digits - and her three pattern mutants, each
+    # tolerating exactly one of those shapes, green item 1 whole
+    # while those blocks still run. Her direction, adopted
+    # whole: stop enumerating positions. A staged id is CODE
+    # followed by digits only, so this cell judges the family
+    # itself - ids carrying any non-digit character in any
+    # position and any multiplicity - over the same whole
+    # admitted span, in the same aggregated shape as the
+    # standing class cells. Every admitted codepoint is driven
+    # in chunks of 8192 in five shapes beside CODE1:
+    #   mixed pair lead   CODE<sep><next>1   (two differing
+    #                     non-digit characters before the digits)
+    #   triple lead       CODE<sep><sep><sep>1
+    #   lead and trail    CODE<sep>1<sep>    (one character
+    #                     spanning both ends of the digits)
+    #   interior          CODE1<sep>2       (a character between
+    #                     digits)
+    #   trailing pair     CODE1<sep><next>  (two differing
+    #                     non-digit characters after the digits)
+    # where <next> is the next admitted character (wrapping at
+    # the end of the span), always different from <sep> itself.
+    # The same aggregate counts are asserted: zero blocks run
+    # anywhere in the span in any of the five shapes, CODE1
+    # runs in every judged chunk, and every admitted codepoint
+    # is staged exactly once. The admitted list is built on the
+    # same principles as the standing class cells (surrogates
+    # and Nd digits excluded: a digit in any position would
+    # make a genuine CODE number, judged by the order cells),
+    # so a tolerance for any non-digit character, in any
+    # position and any multiplicity, reds the aggregate - the
+    # family is judged by construction, not sampled by shape.
+    my @admitted_chars;
+    for my $cp ( 0x100 .. 0x10FFFF ) {
+        next if $cp >= 0xD800 && $cp <= 0xDFFF;
+        my $ch = chr $cp;
+        next if $ch =~ /\p{Nd}/;
+        push @admitted_chars, $ch;
+    }
+    my $admitted = scalar @admitted_chars;
+    # One worker's sweep of a slice of the span, in chunks of
+    # 8192 codepoints, each staged in all five family shapes
+    # beside CODE1, returning its aggregate counts
+    # (bad, one, chunks, staged).
+    my $sweep_slice = sub {
+        my ( $chars, $lo, $hi ) = @_;
+        my ( $bad, $one, $chunks, $staged ) = ( 0, 0, 0, 0 );
+        for ( my $i = $lo; $i <= $hi; $i += 8192 ) {
+            my $end = $i + 8191 < $hi ? $i + 8191 : $hi;
+            my @codes;
+            for my $j ( $i .. $end ) {
+                my $sep  = $chars->[$j];
+                my $next = $chars->[ $j + 1 ] // $chars->[0];
+                push @codes,
+                    { id => 'CODE' . $sep . $next . '1',
+                      body => 'print "BAD|";' },
+                    { id => 'CODE' . $sep . $sep . $sep . '1',
+                      body => 'print "BAD|";' },
+                    { id => 'CODE' . $sep . '1' . $sep,
+                      body => 'print "BAD|";' },
+                    { id => 'CODE1' . $sep . '2',
+                      body => 'print "BAD|";' },
+                    { id => 'CODE1' . $sep . $next,
+                      body => 'print "BAD|";' };
+            }
+            push @codes, { id => 'CODE1', body => 'print "ONE|";' };
+            my $page = Developer::Dashboard::PageDocument->from_hash( {
+                id    => 'prov865j',
+                title => 'Provider 865 whole-span family class',
+                meta  => { codes => \@codes },
+            } );
+            my $out = run_outputs($page);
+            $bad += () = $out =~ /BAD\|/g;
+            $one += () = $out =~ /ONE\|/g;
+            $chunks++;
+            $staged += $end - $i + 1;
+        }
+        return ( $bad, $one, $chunks, $staged );
+    };
+    # Swept by four workers in parallel where fork is
+    # available, in-process otherwise, exactly as the standing
+    # class cells above; the judgement is the aggregate over
+    # the same whole span either way.
+    my ( $bad, $one, $chunks, $staged ) = ( 0, 0, 0, 0 );
+    my $workers = $^O eq 'MSWin32' ? 1 : 4;
+    my @ranges;
+    {
+        my $per = int( ( $admitted + $workers - 1 ) / $workers );
+        for my $i ( 0 .. $workers - 1 ) {
+            my $lo = $i * $per;
+            my $hi = $lo + $per - 1 < $admitted - 1 ? $lo + $per - 1 : $admitted - 1;
+            push @ranges, [ $lo, $hi ] if $lo <= $hi;
+        }
+    }
+    if ( $workers == 1 ) {
+        ( $bad, $one, $chunks, $staged )
+            = $sweep_slice->( \@admitted_chars, $ranges[0][0], $ranges[0][1] );
+    }
+    else {
+        my @handles;
+        my $spawned = 1;
+        for my $range (@ranges) {
+            my ( $rd, $wr );
+            pipe( $rd, $wr ) or $spawned = 0, last;
+            my $pid = fork();
+            if ( !defined $pid ) { $spawned = 0; last; }
+            if ( $pid == 0 ) {
+                close $rd;
+                my @counts = $sweep_slice->( \@admitted_chars, @$range );
+                print {$wr} join( ',', @counts );
+                close $wr;
+                POSIX::_exit(0);
+            }
+            close $wr;
+            push @handles, [ $pid, $rd ];
+        }
+        if ($spawned) {
+            for my $h (@handles) {
+                my ( $pid, $rd ) = @$h;
+                my $line = do { local $/; <$rd> };
+                close $rd;
+                waitpid( $pid, 0 );
+                my @counts = split /,/, ( $line // '' );
+                $bad += $counts[0] // 0; $one += $counts[1] // 0;
+                $chunks += $counts[2] // 0; $staged += $counts[3] // 0;
+            }
+        }
+        else {
+            ( $bad, $one, $chunks, $staged ) = ( 0, 0, 0, 0 );
+            for my $range (@ranges) {
+                my @counts = $sweep_slice->( \@admitted_chars, @$range );
+                $bad += $counts[0]; $one += $counts[1];
+                $chunks += $counts[2]; $staged += $counts[3];
+            }
+        }
+    }
+    is( $bad, 0,
+        'item1 class family: zero ids carrying a non-digit character in any position or multiplicity run across the whole admitted span, judged in chunks' );
+    is( $one, $chunks,
+        'item1 class family premise: CODE1 ran in every judged chunk of the span' );
+    is( $staged, $admitted,
+        'item1 class family premise: every admitted codepoint was staged exactly once' );
+}
+
 # ---------------------------------------------------------------- item 2
 sub page_with_codes {
     my ($codes) = @_;
@@ -909,7 +1060,13 @@ codepoint can green either item again, as is her ninth
 re-attack remainder: the separator judgement now also drives
 the doubled and trailing positions over the whole admitted
 span in the same class shape, so a fix tolerating a wide
-character only in those two positions reds on the aggregate.
+character only in those two positions reds on the aggregate,
+as are her tenth re-attack remainders: the separator judgement
+now drives the whole family in the same class shape - a mixed
+pair, a triple, a lead-and-trail pair, an interior character
+and a trailing pair for every admitted codepoint - so a fix
+tolerating a non-digit character in any position or any
+multiplicity reds on the aggregate.
 
 =head1 EXAMPLES
 
