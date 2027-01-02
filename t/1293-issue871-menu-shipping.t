@@ -78,6 +78,11 @@ sub _repo_path { File::Spec->catfile( $REPO, @_ ) }
 # the project maintains in-tree excludes it: the Dist::Zilla
 # GatherDir exclusions in dist.ini and MANIFEST.SKIP. Dist::Zilla
 # itself is not run; the judgement reads the gates themselves.
+# The shipped-set judgement is a disjunction over the gates, so
+# the two helper subtests below also assert the MANIFEST.SKIP gate
+# independently for each helper: a MakeMaker distribution is
+# governed by MANIFEST.SKIP alone, and a hole in that one gate
+# must red even where dist.ini still excludes the source.
 # ----------------------------------------------------------------
 
 my $dist_ini = _slurp( _repo_path('dist.ini') );
@@ -100,7 +105,12 @@ sub _ships {
     return 1;
 }
 
-subtest 'premise: the shipped-set judgement reads both distribution gates' => sub {
+sub _manifest_skip_excludes {
+    my ($path) = @_;
+    return ( grep { $path =~ $_ } @manifest_skip ) ? 1 : 0;
+}
+
+subtest 'premise: the distribution gate files parse, and the shipped-set controls judge' => sub {
     plan tests => 4;
     ok( scalar(@exclude_filename) + scalar(@exclude_match) >= 20,
         'premise: dist.ini exclusions parsed ('
@@ -116,15 +126,19 @@ subtest 'premise: the shipped-set judgement reads both distribution gates' => su
 };
 
 subtest 'defect 1: the Windows helper does not ship unsupported' => sub {
-    plan tests => 1;
+    plan tests => 2;
     ok( !_ships('native/system_menu_helper_win.c'),
         'defect 1: native/system_menu_helper_win.c is not in the shipped distribution' );
+    ok( _manifest_skip_excludes('native/system_menu_helper_win.c'),
+        'defect 1: MANIFEST.SKIP independently excludes the Windows helper, so a MakeMaker distribution does not ship it either' );
 };
 
 subtest 'defect 2: the Linux helper does not ship unsupported' => sub {
-    plan tests => 1;
+    plan tests => 2;
     ok( !_ships('native/system_menu_helper_linux.c'),
         'defect 2: native/system_menu_helper_linux.c is not in the shipped distribution' );
+    ok( _manifest_skip_excludes('native/system_menu_helper_linux.c'),
+        'defect 2: MANIFEST.SKIP independently excludes the Linux helper, so a MakeMaker distribution does not ship it either' );
 };
 
 # ----------------------------------------------------------------
