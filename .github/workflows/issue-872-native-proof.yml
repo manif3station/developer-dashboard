@@ -1,0 +1,49 @@
+name: Issue 872 native proof
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [revolution]
+    paths:
+      - '.github/workflows/issue-872-native-proof.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS ARM64
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'machinery/issue872-actions-proof'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Check out the proof head
+        uses: actions/checkout@v4
+      - name: Set up threaded Perl 5.40
+        uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl-version: '5.40'
+      - name: Show the Perl build
+        run: |
+          perl -V:version
+          perl -V:useithreads
+      - name: Install dependencies
+        run: cpanm --installdeps --notest .
+      - name: Build the distribution
+        run: |
+          perl Makefile.PL
+          make
+      - name: Run Issue 872 proof
+        run: |
+          set +e
+          prove -j 1 -b -lv t/1316-issue872-platform-packaging.t t/176-doctor-ssl-certificate-expiry.t t/108-cpan-security-metadata.t t/109-declared-chain-advisory-closure.t t/1036-libnet-floor-form.t > /tmp/issue872-tap.txt 2>&1
+          rc=$?
+          cat /tmp/issue872-tap.txt
+          exit $rc
+      - name: Report test and skip counts
+        if: always()
+        run: |
+          total=$(grep -cE '^(ok|not ok) ' /tmp/issue872-tap.txt || true)
+          skips=$(grep -cE '# skip' /tmp/issue872-tap.txt || true)
+          echo "tests=$total skips=$skips" >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^(not ok|# +Failed)' /tmp/issue872-tap.txt >> "$GITHUB_STEP_SUMMARY" || true
