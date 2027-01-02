@@ -77,7 +77,7 @@ Developer::Dashboard::Platform::guard_serve_entry($cmd);
 # the raw _dashboard-core serve line is already a shape
 # every matcher accepts.
 $0 = join q{ }, 'developer-dashboard', $cmd, @ARGV
-  if $cmd ne 'serve' && $cmd ne 'restart';
+  if $cmd ne 'serve' && $cmd ne 'restart' && $cmd ne 'auth';
 
 # Issue 673: the auth process title carries no arguments beyond the
 # action, so a credential handed to add-user can never stand in a
