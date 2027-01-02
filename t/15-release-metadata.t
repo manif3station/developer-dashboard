@@ -248,7 +248,7 @@ PKG_CONFIG_FIXTURE
         if ( $^O eq 'linux' ) {
             unlike( $generated_makefile, qr/^build-system-menu-helper:/m,
                 'Linux Makefile omits the native helper build when pkg-config reports missing GTK/Ayatana modules' );
-            like( $configure_stdout, qr/System Menu helper.*not built.*pkg-config/is,
+            like( $configure_stdout, qr/System Menu helper.*not built.*unsupported on linux/is,
                 'Linux Makefile.PL visibly explains why the optional helper was not built' );
         }
         else {
