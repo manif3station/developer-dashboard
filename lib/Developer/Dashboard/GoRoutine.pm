@@ -524,6 +524,14 @@ my $NEXT_ROUTINE_ID = 0;
 # watchers, for one) are not registered and are not drained.
 my %PLAIN_DRAIN;
 my $PLAIN_DRAIN_SEQ = 0;
+# Set once any plain routine has been registered on the main
+# interpreter. A plain routine started by another plain routine
+# registers in that routine's cloned interpreter, whose lexical
+# table the main drain never reads (Ruth's hostile-read gap at
+# 2d357c5c), so the drain also waits on the engine itself, the
+# way wait_all does, whenever this process has plain routines of
+# its own; a process that never started one keeps the old exit.
+my $PLAIN_DRAIN_SEEN = 0;
 
 # Issue 868 (defect 2): set when the END drain's own alarm cuts a
 # callback that was holding the drain past its deadline. pump()
@@ -740,6 +748,7 @@ sub go (&;$) {
         my $drain_name = 'plain-drain:' . ++$PLAIN_DRAIN_SEQ . ':' . $$
             . ':' . int( _ev_now() * 1_000_000 );
         $PLAIN_DRAIN{$drain_name} = 1;
+        $PLAIN_DRAIN_SEEN = 1;
         my $wrapped = sub {
             my $err = do {
                 local $@;
@@ -2223,6 +2232,12 @@ END {
         # drain and are disarmed before it ends.
         local $SIG{ALRM} = sub { die "__GOROUTINE_DRAIN_DEADLINE__\n" };
         Time::HiRes::alarm(30);
+        # The loop runs in its own eval so the alarm is disarmed
+        # on every way out, including an unrelated death escaping
+        # the loop (Ruth's hostile-read observation at 2d357c5c):
+        # a live leftover alarm would otherwise fire during the
+        # remaining destruction with its handler already restored.
+        eval {
         while (1) {
             last if $_DRAIN_EXPIRED;
             my @pending = grep { $_->{state} eq 'pending' } values %ROUTINES;
@@ -2243,7 +2258,13 @@ END {
                 if ($closed) { delete $PLAIN_DRAIN{$name}; }
                 else         { $plain_left++; }
             }
-            last unless @pending || $plain_left;
+            # A plain routine started by a plain routine registers
+            # in its parent's clone, invisible above; the engine
+            # count is the only main-side witness for it, so while
+            # this process has plain routines the drain also waits
+            # for the engine to empty, as wait_all does.
+            my $eng_left = $PLAIN_DRAIN_SEEN ? _eng_active() : 0;
+            last unless @pending || $plain_left || $eng_left;
             my $remaining = $deadline - _ev_now();
             last if $remaining <= 0;
             if (@pending) {
@@ -2256,6 +2277,8 @@ END {
                 pump(0.005);
             }
         }
+        1;
+        };
         Time::HiRes::alarm(0);
         1;
     };
