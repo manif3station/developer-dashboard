@@ -471,6 +471,51 @@ my $stale_rec = stage( 'staleok837',
       or diag "icon $item->{status} state $item->{state}";
 }
 
+# The flag axis crosses every road (Sana's delta
+# attack round 6): the flag icon stood pinned on the
+# collector ok road and the manual road; an icon rule
+# dropping the flag leg on the error, running or
+# missing road passed whole. One flag icon cell per
+# remaining road.
+{
+    $store->set_indicator( 'flagerr837',
+        status => 'error', label => 'flagerr837',
+        managed_by_collector => 1, updated_at => $now );
+    $store->mark_stale('flagerr837');
+    my ($rec) = grep { $_->{name} eq 'flagerr837' } $store->list_indicators;
+    my $item = header_item($rec);
+    ok( $store->is_stale($rec) && $item->{state} eq 'stale'
+          && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $RED,
+        '837 flag axis on the error road: a flag-stale record with a fresh timestamp presents the stale icon beside its stale state, not the fresh red - an icon rule dropping the flag leg on this road reds here' )
+      or diag "icon $item->{status} state $item->{state}";
+}
+
+{
+    $store->set_indicator( 'flagrun837',
+        status => 'running', label => 'flagrun837',
+        managed_by_collector => 1, updated_at => $now );
+    $store->mark_stale('flagrun837');
+    my ($rec) = grep { $_->{name} eq 'flagrun837' } $store->list_indicators;
+    my $item = header_item($rec);
+    ok( $store->is_stale($rec) && $item->{state} eq 'stale'
+          && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $ORANGE,
+        '837 flag axis on the running road: a flag-stale record with a fresh timestamp presents the stale icon beside its stale state, not the fresh orange - an icon rule dropping the flag leg on this road reds here' )
+      or diag "icon $item->{status} state $item->{state}";
+}
+
+{
+    $store->set_indicator( 'flagmiss837',
+        status => 'missing', label => 'flagmiss837',
+        managed_by_collector => 1, updated_at => $now );
+    $store->mark_stale('flagmiss837');
+    my ($rec) = grep { $_->{name} eq 'flagmiss837' } $store->list_indicators;
+    my $item = header_item($rec);
+    ok( $store->is_stale($rec) && $item->{state} eq 'stale'
+          && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $SIREN,
+        '837 flag axis on the missing road: a flag-stale record with a fresh timestamp presents the stale icon beside its stale state, not the fresh siren - an icon rule dropping the flag leg on this road reds here' )
+      or diag "icon $item->{status} state $item->{state}";
+}
+
 # ------------------------------------------------------------------
 # Requirement 2: rendering stale changes nothing stored.
 # ------------------------------------------------------------------
