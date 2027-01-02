@@ -656,8 +656,13 @@ if ( $script_bin && $^O ne 'MSWin32' ) {
 }
 
 # run_tty_dialogue(%args) - drive d2 under script(1). Each step waits
-# until $step->{wait_for} has appeared in the session output, then
-# sends $step->{send}. With close_after_prompt, the input is closed
+# until $step->{wait_for} has appeared in the session output SINCE
+# the previous step's match (a scan offset is kept across steps), then
+# sends $step->{send}. The offset matters: two steps waiting for the
+# same prompt shape (password, then confirmation) must each be
+# satisfied by a fresh printing of the prompt - text already in the
+# buffer from the first prompt cannot satisfy the second step.
+# With close_after_prompt, the input is closed
 # as soon as the first prompt appears (the EOF cell). A caller may
 # pass command_line to run a wrapped command in the pty instead of
 # the bare d2 invocation (the echo cells do, see below).
@@ -685,6 +690,7 @@ sub run_tty_dialogue {
     my $sel = IO::Select->new( $out, $err );
     my @steps = @{ $args{steps} || [] };
     my $closed = 0;
+    my $scan_from = 0;
     while (1) {
         if ( time() > $deadline ) { $timed_out = 1; kill 9, $pid; last; }
         my @ready = $sel->can_read(0.2);
@@ -695,7 +701,10 @@ sub run_tty_dialogue {
             if ( fileno($fh) == fileno($out) ) { $output .= $chunk; }
             else                              { $errbuf .= $chunk; }
         }
-        if ( !$closed && @steps && $output =~ $steps[0]{wait_for} ) {
+        if ( !$closed && @steps
+            && substr( $output, $scan_from ) =~ $steps[0]{wait_for} )
+        {
+            $scan_from += $+[0];
             my $step = shift @steps;
             if ( $step->{send} ) {
                 print {$in} $step->{send};
