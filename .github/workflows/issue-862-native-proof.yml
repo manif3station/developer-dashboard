@@ -28,16 +28,16 @@ jobs:
     timeout-minutes: 90
 
     steps:
-      - name: Check out exact PR 877 head 5c0aafb10
+      - name: Check out exact PR 877 head c4af86f09
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 5c0aafb109272479059f37dbba0798fc853e273c
+          ref: c4af86f0918091b04cc06d2359a10631f5b0f561
 
       - name: Verify checked-out head is the pinned sha
         run: |
           head_sha=$(git rev-parse HEAD)
           echo "checked out $head_sha"
-          test "$head_sha" = "5c0aafb109272479059f37dbba0798fc853e273c"
+          test "$head_sha" = "c4af86f0918091b04cc06d2359a10631f5b0f561"
           echo "## Issue 862 macOS proof at $head_sha" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up threaded Perl 5.40
