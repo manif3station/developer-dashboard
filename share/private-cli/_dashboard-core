@@ -976,14 +976,14 @@ elsif ( $cmd eq 'auth' ) {
         die "Usage: d2 auth add-user <username> <password>\n" if !$username || !$password;
         die "Usage: d2 auth add-user <username> <password> (exactly two arguments, no extra arguments)\n"
           if @ARGV > 2;
-        my $existing = $auth->get_user($username);
-        my $printed  = $public_user->(
-            $auth->add_user(
-                username => $username,
-                password => $password,
-            )
+        my $existing = eval { $auth->get_user($username) };
+        $existing = 1 if $@;
+        my ( $user, $replaced ) = $auth->add_user(
+            username => $username,
+            password => $password,
         );
-        $printed->{replaced} = 1 if $existing;
+        my $printed = $public_user->($user);
+        $printed->{replaced} = 1 if $replaced;
         print json_encode($printed);
         exit 0;
     }
