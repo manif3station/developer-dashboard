@@ -5,6 +5,7 @@ use warnings;
 use utf8;
 
 use Test::More;
+use POSIX ();
 use File::Temp qw(tempdir);
 use File::Spec;
 use File::Path qw(make_path);
@@ -46,7 +47,7 @@ use lib 'lib';
 # likewise judged by shape - this seat's source is procfs
 # and the table, never 'none'.
 #
-# At master the file runs 16 tests with exactly 4 reds:
+# At master the file runs 15 tests with exactly 4 reds:
 # A1, A3, C1, C2 - the token-mismatch and zombie cells.
 # Every other cell is a control that must stay green.
 
@@ -70,10 +71,14 @@ sub judge_record {
 }
 
 # A live, unrelated process: a sleeper that is not a helper.
+# The fork children leave by POSIX::_exit, never exit: an
+# exiting child would run this file's END block with the
+# parent's $sleeper in scope and kill the live sleeper
+# before the live-pid cells judge it (Iris's attack, F1).
 my $sleeper = fork();
-if ( defined $sleeper && $sleeper == 0 ) { sleep 60; exit 0; }
+if ( defined $sleeper && $sleeper == 0 ) { sleep 60; POSIX::_exit(0); }
 die 'fork failed' if !defined $sleeper;
-END { kill 9, $sleeper if $sleeper; waitpid $sleeper, 0 if $sleeper; }
+END { local $?; kill 9, $sleeper if $sleeper; waitpid $sleeper, 0 if $sleeper; }
 
 # Its real start token, from the table the claim judgement
 # reads, cross-checked against the procfs source.
@@ -90,7 +95,7 @@ my $wrong_token = defined $real_token ? $real_token + 111111 : 999999999;
 
 # A dead pid: a child lived and was reaped.
 my $dead = fork();
-if ( defined $dead && $dead == 0 ) { exit 0; }
+if ( defined $dead && $dead == 0 ) { POSIX::_exit(0); }
 die 'fork failed' if !defined $dead;
 waitpid $dead, 0;
 
@@ -117,7 +122,7 @@ is( judge_record("$dead $wrong_token\n"), 0,
 # --- C: the zombie state (AC6) ---
 
 my $zombie = fork();
-if ( defined $zombie && $zombie == 0 ) { exit 0; }
+if ( defined $zombie && $zombie == 0 ) { POSIX::_exit(0); }
 die 'fork failed' if !defined $zombie;
 my $zombie_token =
   Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($zombie);
