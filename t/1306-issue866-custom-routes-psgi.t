@@ -43,7 +43,11 @@ use Test::More;
 #      claim counts against another alias claim as well (Faye
 #      delta re-attack R2 on 24bbe13be): the same path in the
 #      aliases lists of typed entries in two layers must die on
-#      it, not resolve silently to a winner.
+#      it, not resolve silently to a winner. A duplication split
+#      across three layers dies as well (Faye round-three
+#      re-attack R3 on d09500f80): a claims loop counting only
+#      the first two files must not let a claim whose second
+#      sits in the third layer resolve silently.
 # F1 - Gitar finding 1 on PR 891, under Ryan's ruling: the runtime
 #      duplicate death is scoped to the duplicated path's own
 #      resolution - unaffected roads, built-in and custom alike,
@@ -383,6 +387,44 @@ EOF
         'D4/897: a path claimed through the aliases lists of typed entries in two layers dies instead of silently serving a winner' );
     like( $err, qr/duplicate/i, 'D4/897: the alias-versus-alias death names itself a duplicate' );
     like( $err, qr{both897},    'D4/897: the alias-versus-alias death names the duplicated path' );
+}
+{
+    # Issue 897, Faye round-three re-attack R3 on d09500f80: every
+    # D4 staging above uses exactly two layers. A claims loop that
+    # counts only the first two files would let a duplication whose
+    # second claim sits in the third layer resolve silently to a
+    # winner. The competing claims below are split across layers 1
+    # and 3 - an aliases-list claim in layer 1, a canonical claim
+    # in layer 3 - with an unrelated layer between, and the death
+    # must still fire on them.
+    my $l1 = runtime_layer( 'dupdeep-layer1', <<'EOF' );
+{
+   "version" : 1,
+   "app" : {
+      "deepa897" : { "path" : "/deepa897", "aliases" : ["/deep897"] }
+   }
+}
+EOF
+    my $l2 = runtime_layer( 'dupdeep-layer2', <<'EOF' );
+{
+   "/mid897" : "/app/mid897"
+}
+EOF
+    my $l3 = runtime_layer( 'dupdeep-layer3', <<'EOF' );
+{
+   "/deep897" : "/app/deepother897"
+}
+EOF
+    my $d = runtime_dispatcher( $l1, $l2, $l3 );
+    my $premise = eval { $d->resolve_custom_route_path('/deepa897') };
+    is( $premise && $premise->{route_id}, 'deepa897',
+        'premise: the first-layer canonical path answers - its aliases claim is staged' );
+    my $spec = eval { $d->resolve_custom_route_path('/deep897') };
+    my $err = $@;
+    ok( !defined $spec && $err ne '',
+        'D4/897: a path claimed through an aliases list in the first layer and canonically in the third dies instead of silently serving a winner' );
+    like( $err, qr/duplicate/i, 'D4/897: the three-layer death names itself a duplicate' );
+    like( $err, qr{deep897},    'D4/897: the three-layer death names the duplicated path' );
 }
 {
     # Issue 897 (Ryan's ruling on Gitar's PR 893 point): the target
