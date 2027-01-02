@@ -32,6 +32,22 @@ use lib "$Bin/../lib";
 # the editor's whole logged line. The collector status scope question is
 # answered in 867-pins.md: the status branch runs no option parser at
 # all, so nothing is staged for it.
+# Delta correction round, Ryan 2 Jan 2027 06:28 GMT, from Iris's delta
+# re-attack (FAULTS 3, all bounded; her baseline reproduced the 105/56
+# shape exact and all five first corrections stand, two of them proven
+# against real product mutants): D1 the F2 help-first form
+# (help <table> zzz867) is now staged on the collector, serve, auth and
+# doctor tables as well as files; D2 one staging of the
+# option-token-before-the-action form in a trailing-help invocation
+# (files --bogus867 zzz867 help), which on master exits 0 printing the
+# files root help and naming nothing; D3 the runner pair is staged
+# with a hardlink beside the symlink, since the same file under a
+# hardlink pair executes three times on master and escapes a
+# symlink-shaped fix. On her wider-die-class observation Ryan ruled:
+# stop, log, config, which, init and version die at the same help site
+# and are covered by construction - no extra tables staged - and the
+# D3 header below is re-trued to name what is staged and what the
+# shared site covers.
 # Every run is a real bin/d2 subprocess in a throwaway HOME, following the
 # t/1279 staging shape. Controls stand first in each family: a defect cell
 # only judges once its premise control is green in the same run.
@@ -48,7 +64,7 @@ delete $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
 delete $ENV{RESULT};
 chdir $home or die "Unable to chdir to $home: $!";
 
-plan tests => 105;
+plan tests => 131;
 
 # run_d2(%args)
 # Runs bin/d2 once with the given argv and optional stdin text, capturing
@@ -259,11 +275,19 @@ my $fake_editor = write_file(
 # D3 - the help road falls back instead of dying: an unknown action before
 # or after help prints the command's root help, names the unknown action,
 # and exits 1, matching the top-level road's softened behaviour (control).
-# The die is one site in the help module, so the fallback is staged on
-# every subcommand table that dies there - files first, then collector,
-# serve, auth and doctor (Iris attack F1) - plus two further forms that
-# carry help and an unknown action (F2): help before a known command with
-# an unknown action, and help with a trailing extra token after it.
+# The fallback is staged on the five subcommand tables the ticket's
+# families name - files, collector, serve, auth and doctor: the
+# before/after form on all five (Iris attack F1), and the help-first
+# form on all five (delta attack D1). The other tables that die at the
+# same help site - stop, log, config, which, init and version - are
+# NOT staged: the die is one site in the help module and a fix there is
+# generic, so those tables are covered by construction, not by cells
+# (Ryan's ruling on Iris's observation, delta round). Two further
+# staged forms carry help and an unknown action (F2): help before a
+# known command with an unknown action, and help with a trailing extra
+# token after it; and one staging carries an option token before the
+# unknown action in a trailing-help invocation (delta attack D2), a
+# form that never reaches either die site on master.
 # ---------------------------------------------------------------------------
 {
     my $files_help = run_d2( args => [ 'files', 'help' ] );
@@ -337,15 +361,60 @@ my $fake_editor = write_file(
     is( $trailing->{exit}, 1, 'D3: d2 files zzz867 help extra867 exits 1 instead of dying' );
     like( $trailing->{stdout}, qr/^Usage: d2 files /m, 'D3: d2 files zzz867 help extra867 prints the files root help' );
     like( $trailing->{stdout} . $trailing->{stderr}, qr/zzz867|extra867/, 'D3: d2 files zzz867 help extra867 names the unknown action' );
+
+    # Delta D1: the F2 help-first form staged on the other four
+    # tables. On master each dies as an unknown help target (exit
+    # 255, nothing on stdout); the ruled shape is the one the files
+    # form already pins - the general help, the unknown action named,
+    # exit 1. Each table's help-first premise stands first: help
+    # <table> exits 0 and prints that table's own root help, so the
+    # road the form rides is proven standing before its defect cells
+    # judge it.
+    my @help_first_roads = (
+        [ 'collector', qr/^Usage: d2 collector /m ],
+        [ 'serve',     qr/^Usage: d2 serve /m ],
+        [ 'auth',      qr/^Usage: d2 auth /m ],
+        [ 'doctor',    qr/^Usage: d2 doctor /m ],
+    );
+    for my $road (@help_first_roads) {
+        my ( $command, $root_help ) = @$road;
+
+        my $known = run_d2( args => [ 'help', $command ] );
+        is( $known->{exit}, 0, "D3 control: d2 help $command exits 0" );
+        like( $known->{stdout}, $root_help, "D3 control: d2 help $command prints the $command root help" );
+
+        my $help_first_table = run_d2( args => [ 'help', $command, 'zzz867' ] );
+        is( $help_first_table->{exit}, 1, "D3: d2 help $command zzz867 exits 1 instead of dying" );
+        like( $help_first_table->{stdout}, qr/d2 help \[command/, "D3: d2 help $command zzz867 prints the general help" );
+        like( $help_first_table->{stdout} . $help_first_table->{stderr}, qr/zzz867/, "D3: d2 help $command zzz867 names the unknown action" );
+    }
+
+    # Delta D2: an option token before the unknown action in a
+    # trailing-help invocation. On master this form never reaches a
+    # die site: the leading-action path stops at the option token, the
+    # path comes back empty, and the invocation exits 0 printing the
+    # files root help and naming nothing (the collector mirror of the
+    # form behaves identically on master; files is the staged road).
+    # The ruled shape is the trailing-help shape: the command's root
+    # help on stdout, the unknown action named, exit 1 - so on master
+    # the root-help cell stands green and the exit and naming cells
+    # carry the red.
+    my $option_first = run_d2( args => [ 'files', '--bogus867', 'zzz867', 'help' ] );
+    is( $option_first->{exit}, 1, 'D3: d2 files --bogus867 zzz867 help exits 1 instead of dropping the action' );
+    like( $option_first->{stdout}, qr/^Usage: d2 files /m, 'D3: d2 files --bogus867 zzz867 help prints the files root help' );
+    like( $option_first->{stdout} . $option_first->{stderr}, qr/zzz867/, 'D3: d2 files --bogus867 zzz867 help names the unknown action' );
 }
 
 # ---------------------------------------------------------------------------
 # D4 - a directory command's own runner executes once, as the command: the
 # hook chain skips the runner file whatever its name (run.pl and run.sh
 # pinned), the plain run name is the standing control, and a separate hook
-# in the same directory still runs exactly once. The last staging is the
-# symlink pair (Iris attack F4): run.sh as a symlink to run.pl gives one
-# file two runner names, and on master the file executes three times.
+# in the same directory still runs exactly once. The last stagings are
+# the runner pairs: run.sh as a symlink to run.pl (Iris attack F4) and
+# run.sh as a hardlink to run.pl (delta attack D3) each give one file
+# two runner names, and on master the file executes three times under
+# either link type - the defect is the runner file answering to two
+# names in its directory, not the link type.
 # ---------------------------------------------------------------------------
 {
     my $cli_root = File::Spec->catdir( $home, '.developer-dashboard', 'cli' );
@@ -410,6 +479,20 @@ my $fake_editor = write_file(
     is( $pair->{exit}, 0, 'D4: the symlink-pair directory command exits 0' );
     is( count_lines($pair_counter), 1, 'D4: run.pl with a run.sh symlink to it executes exactly once' );
     is( count_occurrences( $pair->{stdout}, 'PAIRMARK867' ), 1, 'D4: the symlink pair output prints exactly once' );
+
+    my $hard_counter = File::Spec->catfile( $home, 'd4-hard.count' );
+    my $hard_runner  = File::Spec->catfile( $cli_root, 'probe867hard', 'run.pl' );
+    write_file(
+        $hard_runner,
+        "#!$^X\nuse strict;\nuse warnings;\nopen my \$f, '>>', '$hard_counter' or die;\nprint \$f \"ran\\n\";\nclose \$f;\nprint \"HARDMARK867\\n\";\n",
+        0755,
+    );
+    link( $hard_runner, File::Spec->catfile( $cli_root, 'probe867hard', 'run.sh' ) )
+      or die "Unable to hardlink the runner pair: $!";
+    my $hard = run_d2( args => [ 'probe867hard', 'hello' ] );
+    is( $hard->{exit}, 0, 'D4: the hardlink-pair directory command exits 0' );
+    is( count_lines($hard_counter), 1, 'D4: run.pl with a run.sh hardlink to it executes exactly once' );
+    is( count_occurrences( $hard->{stdout}, 'HARDMARK867' ), 1, 'D4: the hardlink pair output prints exactly once' );
 }
 
 # ---------------------------------------------------------------------------
@@ -477,11 +560,16 @@ starting the service, and collector restart, which shares the
 collector lifecycle parser with collector stop, refuses the same way.
 D3: an unknown action before or after help
 prints the command's root help, names the unknown action and exits 1,
-matching the top-level road, on every subcommand table (files,
-collector, serve, auth and doctor) and in the two further help forms
-(help files zzz867; files zzz867 help extra867). D4: a directory command's own runner
+matching the top-level road, on the five subcommand tables the
+ticket's families name (files, collector, serve, auth and doctor), in
+the help-first form on all five, in the two further help forms
+(help files zzz867; files zzz867 help extra867), and in the
+option-token trailing-help form (files --bogus867 zzz867 help). The
+remaining tables that die at the same help site (stop, log, config,
+which, init, version) are covered by construction - the die is one
+site and a fix there is generic - and are not staged. D4: a directory command's own runner
 executes once, as the command, whatever its name, including when a
-second runner name is a symlink to it. D5 residual: the
+second runner name is a symlink or a hardlink to it. D5 residual: the
 doctor process exit follows its report, non-zero when ok is 0.
 
 =head1 WHY IT EXISTS
@@ -511,7 +599,7 @@ Run C<prove -Ilib t/1318-issue867-cli-defects.t> from the repository
 root. The test builds no state outside its throwaway HOMEs: directory
 commands, hooks, a fake editor and doctor fixtures are all staged under
 File::Temp directories and removed on cleanup. On master ddab0eaee the
-designed shape is 56 red cells (the defect cells) against 49 green
+designed shape is 68 red cells (the defect cells) against 63 green
 controls and premises; after the ruled fixes every cell is green. The
 serve cells stage unique web and companion ports in the throwaway
 home's config and stop every service they start in the same home.
