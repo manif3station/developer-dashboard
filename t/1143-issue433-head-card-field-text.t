@@ -138,23 +138,49 @@ is( $code_field,
 ok( index( $html, 'Missing - never seeded by Tab, add it from the list' ) >= 0,
     'the HEAD state line stands as built' );
 
-# Normalised claim judging (issue 883 correction round
-# two, on June's delta re-attack): whitespace runs
-# collapse to one space before matching, and the claim
-# pattern carries the possessive beside the spaced and
-# hyphenated forms. JSON values reach these helpers
-# decoded, their escapes already resolved by the decode.
+# Fully normalised claim judging (issue 883 correction
+# round three, on June's second delta re-attack): the
+# claim is judged on text as a reader reads it.
+# _normalised folds the curly apostrophe and the
+# non-breaking space to their plain forms - in both the
+# decoded character form the JSON values arrive in and
+# the UTF-8 byte form the MD is read in - and collapses
+# any run of whitespace or hyphens to one separator.
+# _carries_claim then judges sentence by sentence, so a
+# full stop severs the claim - "browser. Title" is two
+# sentences, not the claim (June's G6, ruled out) -
+# while a claim wrapped across the lines of one
+# sentence is judged whole. An optional "tab" between
+# the words is the same claim in these files (June's
+# G7, ruled in): every such phrase here is guidance
+# about this field. JSON values reach these helpers
+# decoded, their escapes already resolved by the
+# decode, and each value is judged on its own:
+# fragments split across nodes state the claim to no
+# reader and are not judged.
 sub _normalised {
     my ($text) = @_;
-    $text =~ s/\s+/ /g;
+    $text = defined $text ? $text : '';
+    $text =~ s/(?:\x{2019}|\xe2\x80\x99)/'/g;
+    $text =~ s/(?:\x{a0}|\xc2\xa0)/ /g;
+    $text =~ s/[\s-]+/ /g;
     return $text;
+}
+
+sub _carries_claim {
+    my ($text) = @_;
+    $text = _normalised($text);
+    for my $sentence ( split /(?<=[.!?]) /, $text ) {
+        return 1 if $sentence =~ /browser(?:'s)? (?:tab )?title/i;
+    }
+    return 0;
 }
 
 sub _json_carries_claim {
     my ($node) = @_;
     if ( ref $node eq "HASH" ) {
         for my $key ( keys %{$node} ) {
-            return 1 if _normalised($key) =~ /browser(?:'s)?[ -]title/i;
+            return 1 if _carries_claim($key);
             return 1 if _json_carries_claim( $node->{$key} );
         }
     }
@@ -164,15 +190,19 @@ sub _json_carries_claim {
         }
     }
     elsif ( defined $node && !ref $node ) {
-        return 1 if _normalised($node) =~ /browser(?:'s)?[ -]title/i;
+        return 1 if _carries_claim($node);
     }
     return 0;
 }
 
 sub _md_carries_claim {
     my ($text) = @_;
-    for my $line ( split /\n/, $text ) {
-        return 1 if _normalised($line) =~ /browser(?:'s)?[ -]title/i;
+    # Lines within a paragraph are one text to a reader,
+    # so the paragraph is judged whole; paragraphs and
+    # sections stay apart, so scattered fragments are
+    # never combined into the claim.
+    for my $paragraph ( split /\n[ \t]*\n/, $text ) {
+        return 1 if _carries_claim($paragraph);
     }
     return 0;
 }
@@ -194,19 +224,22 @@ ok( index( $json_text, $old_clause ) < 0,
     'the specification JSON carries the design clause nowhere' );
 # The nowhere guards judge the claim itself, not one
 # verbatim string (issue 883 correction, on June's pin
-# attack), and judge it on normalised text (correction
-# round two, on June's delta re-attack): the JSON is
-# judged decoded, escapes resolved, and whitespace runs
-# collapse to one space in both forms, so the claim reds
-# in any shape a reader would read as the claim. After
-# the true fix the claim stands nowhere in either form -
-# it occurs only in the two before texts - so no
-# corrected line can false-red: the after texts and the
-# "Browser and search settings" lines never put "browser"
-# beside "title", and TITLE's own entries never use the
-# phrase in these files. Each value and each line is
-# judged on its own: fragments split across nodes state
-# the claim to no reader and are not judged.
+# attack), on fully normalised text (correction rounds
+# two and three, on June's delta re-attacks): escapes
+# resolved, separators and apostrophes folded to their
+# plain forms, paragraphs and sentences judged as a
+# reader meets them - see _normalised and
+# _carries_claim above. The boundary is named both
+# ways: a claim split by a full stop into two sentences
+# is not the claim and never reds (G6, ruled out); a
+# claim wrapped inside one sentence, or carrying the
+# word "tab" between its words, is the claim and reds
+# (G7, ruled in). After the true fix the claim stands
+# nowhere in either form - it occurs only in the two
+# before texts - so no corrected line can false-red:
+# the after texts and the "Browser and search settings"
+# lines never put "browser" beside "title", and TITLE's
+# own entries never use the phrase in these files.
 ok( !_json_carries_claim($spec),
     'the specification JSON carries the browser-title claim nowhere' );
 
