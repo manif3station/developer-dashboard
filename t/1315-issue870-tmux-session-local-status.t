@@ -321,55 +321,332 @@ sub _sweep_scoping {
     # lists, read or write unknowable from the text (E3).
     # Comment lines are excluded from the scanned text: prose
     # naming the old global commands is not a command (E6).
-    my $scanned = $core;
-    $scanned =~ s/\\\r?\n//g;
-    $scanned =~ s/^[ \t]*#[^\n]*(?:\n|\z)//mg;
+    # Delta correction round four, Nora FAULTS 5: the scan
+    # tokenises the script as the shell does, not as text.
+    # Comments are resolved while the text is read, before
+    # continuations are joined, because a comment ends at
+    # its newline and a backslash inside it is comment text,
+    # never a continuation (F1). A verb is judged only in
+    # command position: at the start of a segment, or as the
+    # word a tmux invocation names once its client flags are
+    # skipped, with a quoted command name normalised - so an
+    # expansion verb behind client flags is reached, and
+    # prose in a trailing comment or a quoted argument is
+    # never a command (F2, F4). A redirection fused to a
+    # flag bundle is split at the metacharacter, the head
+    # judged as the token and the tail as a redirection
+    # (F3). And the g test is scoped to the flag region -
+    # the flag bundles the target walk itself consumes
+    # before it reaches the target - so a g-shaped token at
+    # or after the target, in the command's value or its
+    # trailing prose, is not its flag (F5). Every proven
+    # global in rounds one to three carries its g in that
+    # region, and the faithful fix carries none, so the
+    # narrower, shell-true scan loses no proven catch and
+    # cannot false-positive on the faithful shapes.
+    my $read_command_text = sub {
+        my ($text) = @_;
+        my $out        = '';
+        my $state      = 'normal';
+        my $word_start = 1;
+        my $i          = 0;
+        my $n          = length $text;
+        while ( $i < $n ) {
+            my $ch = substr( $text, $i, 1 );
+            if ( $state eq 'comment' ) {
+                if ( $ch eq "\n" ) {
+                    $out .= "\n";
+                    $state      = 'normal';
+                    $word_start = 1;
+                }
+                $i++;
+                next;
+            }
+            if ( $state eq 'sq' ) {
+                $out .= $ch;
+                $state = 'normal' if $ch eq q{'};
+                $i++;
+                next;
+            }
+            if ( $state eq 'dq' ) {
+                if (   $ch eq "\\"
+                    && $i + 1 < $n
+                    && substr( $text, $i + 1, 1 ) eq "\n" )
+                {
+                    $i += 2;
+                    next;
+                }
+                $out .= $ch;
+                $state = 'normal' if $ch eq q{"};
+                $i++;
+                next;
+            }
+            if (   $ch eq "\\"
+                && $i + 1 < $n
+                && substr( $text, $i + 1, 1 ) eq "\n" )
+            {
+                $i += 2;
+                next;
+            }
+            if ( $ch eq q{'} ) { $state = 'sq'; $out .= $ch; $word_start = 0; $i++; next; }
+            if ( $ch eq q{"} ) { $state = 'dq'; $out .= $ch; $word_start = 0; $i++; next; }
+            if ( $ch eq '#' && $word_start ) { $state = 'comment'; $i++; next; }
+            $out .= $ch;
+            $word_start = ( $ch =~ /\s/ || $ch =~ /[;|&()]/ ) ? 1 : 0;
+            $i++;
+        }
+        return $out;
+    };
+    my $split_segments = sub {
+        my ($text) = @_;
+        my @segments;
+        my @stack;
+        my $cur   = '';
+        my $state = 'normal';
+        my $i     = 0;
+        my $n     = length $text;
+        while ( $i < $n ) {
+            my $ch = substr( $text, $i, 1 );
+            if ( $state eq 'sq' ) {
+                $cur .= $ch;
+                $state = 'normal' if $ch eq q{'};
+                $i++;
+                next;
+            }
+            if ( $state eq 'dq' ) {
+                if (   $ch eq '$'
+                    && $i + 1 < $n
+                    && substr( $text, $i + 1, 1 ) eq '(' )
+                {
+                    push @stack, 'dq';
+                    push @segments, $cur;
+                    $cur   = '';
+                    $state = 'normal';
+                    $i += 2;
+                    next;
+                }
+                if (   $ch eq "\\"
+                    && $i + 1 < $n
+                    && substr( $text, $i + 1, 1 ) =~ /\A[\$`"\\\n]\z/ )
+                {
+                    $cur .= $ch . substr( $text, $i + 1, 1 );
+                    $i += 2;
+                    next;
+                }
+                $cur .= $ch;
+                $state = 'normal' if $ch eq q{"};
+                $i++;
+                next;
+            }
+            if ( $ch eq q{'} ) { $state = 'sq'; $cur .= $ch; $i++; next; }
+            if ( $ch eq q{"} ) { $state = 'dq'; $cur .= $ch; $i++; next; }
+            if ( $ch eq "\\" && $i + 1 < $n ) {
+                $cur .= $ch . substr( $text, $i + 1, 1 );
+                $i += 2;
+                next;
+            }
+            if ( $ch eq ')' && @stack && $stack[-1] eq 'dq' ) {
+                pop @stack;
+                push @segments, $cur;
+                $cur   = '';
+                $state = 'dq';
+                $i++;
+                next;
+            }
+            if ( $ch =~ /[;|&()`\n]/ ) {
+                push @segments, $cur;
+                $cur = '';
+                $i++;
+                next;
+            }
+            $cur .= $ch;
+            $i++;
+        }
+        push @segments, $cur;
+        return @segments;
+    };
+    my $tokenise = sub {
+        my ($segment) = @_;
+        my @tokens;
+        my $buf     = '';
+        my $started = 0;
+        my $state   = 'normal';
+        my $i       = 0;
+        my $n       = length $segment;
+        my $flush   = sub {
+            if ($started) {
+                push @tokens, { text => $buf };
+                $buf     = '';
+                $started = 0;
+            }
+        };
+        while ( $i < $n ) {
+            my $ch = substr( $segment, $i, 1 );
+            if ( $state eq 'sq' ) {
+                if ( $ch eq q{'} ) { $state = 'normal' }
+                else               { $buf .= $ch }
+                $i++;
+                next;
+            }
+            if ( $state eq 'dq' ) {
+                if ( $ch eq q{"} ) { $state = 'normal'; $i++; next; }
+                if (   $ch eq "\\"
+                    && $i + 1 < $n
+                    && substr( $segment, $i + 1, 1 ) =~ /\A[\$`"\\\n]\z/ )
+                {
+                    my $nx = substr( $segment, $i + 1, 1 );
+                    $buf .= $nx unless $nx eq "\n";
+                    $i += 2;
+                    next;
+                }
+                $buf .= $ch;
+                $i++;
+                next;
+            }
+            if ( $ch =~ /\s/ ) { $flush->(); $i++; next; }
+            if ( $ch eq q{'} ) { $state = 'sq'; $started = 1; $i++; next; }
+            if ( $ch eq q{"} ) { $state = 'dq'; $started = 1; $i++; next; }
+            if ( $ch eq "\\" && $i + 1 < $n ) {
+                $buf .= substr( $segment, $i + 1, 1 );
+                $started = 1;
+                $i += 2;
+                next;
+            }
+            if ( $ch eq '<' || $ch eq '>' ) {
+                my $fd = '';
+                if ( $started && $buf =~ /\A\d+\z/ ) {
+                    $fd      = $buf;
+                    $buf     = '';
+                    $started = 0;
+                }
+                else { $flush->(); }
+                my $op = $ch;
+                $i++;
+                if ( $i < $n ) {
+                    my $nx = substr( $segment, $i, 1 );
+                    if ( $nx eq $ch || $nx eq '&' || ( $ch eq '<' && $nx eq '>' ) ) {
+                        $op .= $nx;
+                        $i++;
+                    }
+                }
+                if ( $i < $n && substr( $segment, $i, 1 ) !~ /\s/ ) {
+                    my $tstate = 'normal';
+                    while ( $i < $n ) {
+                        my $tc = substr( $segment, $i, 1 );
+                        if ( $tstate eq 'sq' ) {
+                            $tstate = 'normal' if $tc eq q{'};
+                            $i++;
+                            next;
+                        }
+                        if ( $tstate eq 'dq' ) {
+                            if ( $tc eq "\\" && $i + 1 < $n ) { $i += 2; next; }
+                            $tstate = 'normal' if $tc eq q{"};
+                            $i++;
+                            next;
+                        }
+                        last if $tc =~ /\s/ || $tc eq '<' || $tc eq '>';
+                        if ( $tc eq q{'} ) { $tstate = 'sq'; $i++; next; }
+                        if ( $tc eq q{"} ) { $tstate = 'dq'; $i++; next; }
+                        if ( $tc eq "\\" && $i + 1 < $n ) { $i += 2; next; }
+                        $i++;
+                    }
+                    push @tokens, { text => $fd . $op, redir => 1, fused => 1 };
+                }
+                else {
+                    push @tokens, { text => $fd . $op, redir => 1, bare => 1 };
+                }
+                next;
+            }
+            $buf .= $ch;
+            $started = 1;
+            $i++;
+        }
+        $flush->();
+        return @tokens;
+    };
     my @global_reads;
     my @global_writes;
-    my $norm_token = sub {
-        my $token = shift;
-        $token =~ s/\\(.)/$1/g;
-        $token =~ s/['"]//g;
-        return $token;
-    };
-    my $judge_segment = sub {
-        my ( $verb, $segment, $expansion ) = @_;
-        my @tokens = grep { length } split /\s+/, $segment;
-        return unless grep { $norm_token->($_) =~ /\A-[A-Za-z]*g/ } @tokens;
+    my $judge_command = sub {
+        my ( $verb, $rest, $expansion ) = @_;
+        my @tokens = @$rest;
+        my $g      = 0;
         my $target;
         while (@tokens) {
-            my $token = $norm_token->( shift @tokens );
-            if ( $token =~ /\A-[A-Za-z]+\z/ ) {
-                shift @tokens if $token =~ /t\z/;
+            my $token = shift @tokens;
+            if ( $token->{redir} ) {
+                shift @tokens if $token->{bare} && @tokens;
                 next;
             }
-            if ( $token =~ /\A\d*[<>]/ ) {
-                shift @tokens
-                  if $token =~ /\A\d*(?:>>?|<<<?|>&|<&)\z/;
+            my $text = $token->{text};
+            if ( $text =~ /\A-[A-Za-z]+\z/ ) {
+                $g = 1 if $text =~ /\A-[A-Za-z]*g/;
+                shift @tokens if $text =~ /t\z/ && @tokens;
                 next;
             }
-            $target = $token;
+            $target = $text;
             last;
         }
         return unless defined $target;
+        return unless $g;
         return unless $target =~ /\@dd_ticket_status/ || $target =~ /\$/;
         if ($expansion) {
-            push @global_reads,  "expansion-verb$segment";
-            push @global_writes, "expansion-verb$segment";
+            push @global_reads,  "expansion-verb $verb $target";
+            push @global_writes, "expansion-verb $verb $target";
         }
-        elsif ( $verb =~ /\Ashow/ ) { push @global_reads,  "$verb$segment" }
-        else                        { push @global_writes, "$verb$segment" }
+        elsif ( $verb =~ /\Ashow/ ) { push @global_reads, "$verb $target" }
+        else                        { push @global_writes, "$verb $target" }
         return;
     };
-    my $literal_scan = $scanned;
-    while ( $literal_scan =~ /\b(show-options|show|set-option|set)\b([^;|&\n]*)/g ) {
-        $judge_segment->( $1, $2, 0 );
-    }
-    my $expansion_scan = $scanned;
-    while ( $expansion_scan =~ /\btmux\s+(\S+)\s+([^;|&\n]*)/g ) {
-        my ( $raw_verb, $segment ) = ( $1, $2 );
-        next unless $norm_token->($raw_verb) =~ /\$/;
-        $judge_segment->( undef, $segment, 1 );
+    my %verb_alias = map { $_ => 1 } qw(show-options show set-option set);
+    my %keyword    = map { $_ => 1 }
+      qw(if then else elif do while until for in ! time command builtin exec);
+    for my $segment ( $split_segments->( $read_command_text->($core) ) ) {
+        my @tokens = $tokenise->($segment);
+        my $command;
+        while (@tokens) {
+            my $token = shift @tokens;
+            if ( $token->{redir} ) {
+                shift @tokens if $token->{bare} && @tokens;
+                next;
+            }
+            my $text = $token->{text};
+            next if $text =~ /\A[A-Za-z_][A-Za-z0-9_]*=/;
+            next if $keyword{$text};
+            $command = $token;
+            last;
+        }
+        next unless $command;
+        my $word = $command->{text};
+        if ( $word eq 'tmux' ) {
+            my $verb_token;
+            while (@tokens) {
+                my $token = shift @tokens;
+                if ( $token->{redir} ) {
+                    shift @tokens if $token->{bare} && @tokens;
+                    next;
+                }
+                my $text = $token->{text};
+                if ( $text =~ /\A-/ ) {
+                    if ( $text =~ /\A-[A-Za-z]*[LSfTc]\z/ ) {
+                        shift @tokens if @tokens;
+                    }
+                    next;
+                }
+                $verb_token = $token;
+                last;
+            }
+            next unless $verb_token;
+            my $verb = $verb_token->{text};
+            if ( $verb =~ /\$/ ) {
+                $judge_command->( $verb, \@tokens, 1 );
+            }
+            elsif ( $verb_alias{$verb} ) {
+                $judge_command->( $verb, \@tokens, 0 );
+            }
+        }
+        elsif ( $verb_alias{$word} ) {
+            $judge_command->( $word, \@tokens, 0 );
+        }
     }
     is_deeply( \@global_reads, [],
         'shell: no path in the core script reads the saved default globally, under any verb, flag or name spelling' )
