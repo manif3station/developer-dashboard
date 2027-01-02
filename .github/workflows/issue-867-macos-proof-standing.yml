@@ -1,0 +1,46 @@
+name: Issue 867 macOS fallback proof
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [revolution]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-867-macos-proof-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: macOS ARM64
+    if: github.event_name != 'pull_request' || github.head_ref == 'proof/issue867-macos-fallback'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Check out the proof head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: proof/issue867-macos-fallback
+      - name: Set up threaded Perl 5.40
+        uses: shogo82148/actions-setup-perl@b61fd6db748050f91bedd4d72ad5e404b5177cc0
+        with:
+          perl-version: '5.40'
+          distribution: strawberry
+      - name: Show the Perl build
+        run: |
+          perl -V:version
+          perl -V:useithreads
+      - name: Install dependencies
+        run: cpanm --installdeps --notest .
+      - name: Build
+        run: |
+          perl Makefile.PL
+          make
+      - name: Run the deciding test
+        run: prove -Iblib/lib -Ilib t/1318-issue867-cli-defects.t
+      - name: Counts
+        if: always()
+        run: |
+          echo "Issue 867 macOS fallback proof - deciding file t/1318-issue867-cli-defects.t only. A skip-only green is not proof; judge by the prove step above." >> "$GITHUB_STEP_SUMMARY"
