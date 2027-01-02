@@ -103,20 +103,6 @@ sub _run_configure {
     return ( ( $stdout // q{} ) . ( $stderr // q{} ), $exit, $fixture );
 }
 
-# Whether this leg's pkg-config probe finds the Linux helper toolchain, the
-# same probe t/242 uses: the supported-OS control's expectation depends on
-# it, because today's Linux behaviour differs by toolchain presence.
-sub _linux_toolchain_present {
-    my ($pkg_config) = grep { -f $_ && -x $_ }
-      map { File::Spec->catfile( $_, 'pkg-config' ) }
-      grep { defined $_ && $_ ne q{} } File::Spec->path;
-    return 0 if !defined $pkg_config;
-    my $status = system { $pkg_config } $pkg_config, '--exists',
-      'ayatana-appindicator3-0.1', 'gtk+-3.0';
-    return 0 if $status == -1 || ( $status & 127 );
-    return ( $status >> 8 ) == 0;
-}
-
 # Pin 1: an unsupported OS, default case - configure proceeds, the helper is
 # skipped with a notice, and no helper rules reach the Makefile. The notice
 # assertions read the notice line itself, and the run must not have taken
@@ -164,29 +150,24 @@ sub _linux_toolchain_present {
         'unsupported OS, helper required: the message names the operating system' );
 }
 
-# Pin 3: supported-OS control - today's Linux behaviour is unchanged:
-# configure proceeds, and the helper rules or the existing optional notice
-# appear exactly as the toolchain probe dictates today.
+# Pin 3: Linux control - since issue 871 the Linux helper is not a
+# supported menu (the supported system menu is macOS only), so a Linux
+# configure takes the unsupported path regardless of the toolchain:
+# configure proceeds, the unsupported-on-linux notice stands, and the
+# generated Makefile carries no helper rules.
 SKIP: {
-    skip 'supported-OS control is staged for the Linux leg', 4
+    skip 'Linux control is staged for the Linux leg', 4
       if $^O ne 'linux';
     my ( $output, $exit, $fixture ) = _run_configure();
-    is( $exit, 0, 'supported OS control: configure exits 0' );
+    is( $exit, 0, 'Linux control: configure exits 0' );
     my $makefile = File::Spec->catfile( $fixture, 'Makefile' );
-    ok( -f $makefile, 'supported OS control: a Makefile is generated' );
+    ok( -f $makefile, 'Linux control: a Makefile is generated' );
     my $generated = -f $makefile ? _slurp($makefile) : q{};
-    if ( _linux_toolchain_present() ) {
-        like( $generated, qr/build-system-menu-helper/,
-            'supported OS control: helper rules present when the toolchain is' );
-        unlike( $output, qr/Optional Linux System Menu helper was not built/,
-            'supported OS control: no optional notice when the toolchain is' );
-    }
-    else {
-        like( $output, qr/Optional Linux System Menu helper was not built/,
-            'supported OS control: the existing Linux optional notice stands' );
-        unlike( $generated, qr/build-system-menu-helper/,
-            'supported OS control: no helper rules without the toolchain' );
-    }
+    like( $output,
+        qr/Optional System Menu native helper was not built: the helper is unsupported on linux/,
+        'Linux control: the unsupported-on-linux notice stands' );
+    unlike( $generated, qr/build-system-menu-helper/,
+        'Linux control: no helper rules on Linux' );
 }
 
 done_testing;
@@ -205,7 +186,9 @@ distribution must not stop at the configure step. Configure skips the
 helper with an optional notice and installs the rest of the distribution;
 when the installer explicitly requires the helper there, configure still
 fails, with a message naming that the helper is required but unsupported
-on that OS. On a supported OS, configure behaves exactly as today.
+on that OS. On a supported OS, configure behaves exactly as today. Since
+issue 871 the helper's supported set is macOS alone, so Linux takes the
+same unsupported path; the Linux control pin holds that shape.
 
 =head1 WHY IT EXISTS
 
@@ -213,7 +196,7 @@ CPAN Testers reports on release 6.58 were NA across whole platform
 families (NetBSD, Solaris, GNU and others) from this one cause:
 Makefile.PL's postamble died on any $^O outside the supported set, so no
 test ever ran on those machines. The same sub already degrades gracefully
-when the Linux toolchain is missing - notice, no helper rules, configure
+when the helper cannot be built - notice, no helper rules, configure
 proceeds - and the fix routes the unsupported-OS case through that same
 form. These pins hold the configure seam to that ruling.
 
@@ -235,8 +218,8 @@ Run it with prove from the repository root:
 Each scenario builds a fresh minimal fixture distribution (the t/24
 shape), runs its Makefile.PL as a child process, and asserts on the exit
 code, the combined configure output, and the generated Makefile. The
-supported-OS control computes its expectation from the same pkg-config
-probe t/242 uses, so it holds with or without the GTK/Ayatana toolchain.
+Linux control holds the issue 871 shape - the unsupported-on-linux
+notice and no helper rules - with or without the GTK/Ayatana toolchain.
 
 =head1 WHAT USES IT
 
@@ -254,6 +237,7 @@ prints the optional-helper notice, and generates a Makefile with no
 build-system-menu-helper rules. The same run with
 DD_REQUIRE_SYSTEM_MENU_HELPER=1 in the environment exits non-zero, its
 message naming the helper as required but unsupported on netbsd. A run
-with no simulation on this Linux leg prints the existing "Optional Linux
-System Menu helper was not built" notice when the GTK/Ayatana toolchain
-is absent, exactly as configure does today.
+with no simulation on this Linux leg prints the "Optional System Menu
+native helper was not built: the helper is unsupported on linux."
+notice and generates a Makefile with no helper rules, with or without
+the GTK/Ayatana toolchain (issue 871).

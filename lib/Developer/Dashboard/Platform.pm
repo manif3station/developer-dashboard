@@ -31,6 +31,7 @@ our @EXPORT_OK = qw(
   passwd_user_name
   passwd_home_directory
   system_menu_instance_lock_path
+  system_menu_helper_standing
   is_real_windows
   effective_mode_octal
   windows_acl_is_owner_only
@@ -240,6 +241,50 @@ sub system_menu_instance_lock_path {
     return File::Spec->catfile( $home, '.developer-dashboard-system-menu.lock' )
       if defined $home && $home ne '';
     return File::Spec->catfile( '/tmp', ".developer-dashboard-system-menu-$uid.lock" );
+}
+
+# system_menu_helper_standing()
+# Reports whether a system menu helper currently stands, judged
+# from the instance record the menu's own claim maintains at
+# system_menu_instance_lock_path: the record names the standing
+# worker's process (a spawning marker names the claiming process
+# while its worker stands up), and the helper stands exactly
+# when that named process is still running. No record, an
+# unreadable or unparseable record, or a record whose process
+# has ended all read as no helper standing, and the judgement
+# never dies. This is the display judgement the prompt and the
+# page top bar read before moving a macmenu collector into the
+# menu (issue 871): it is deliberately lighter than the runner's
+# claim judgement, which also matches the record's start token
+# before letting a start take the instance over - a surface
+# deciding only whether a collector may leave it reads the
+# record's process liveness alone, and never takes anything over.
+# Input: none.
+# Output: 1 when a menu helper stands, otherwise 0.
+sub system_menu_helper_standing {
+    my $path = system_menu_instance_lock_path($>);
+    return 0 if !defined $path || !-f $path;
+    open my $fh, '<', $path or return 0;
+    my $buffer = '';
+    my $read   = read( $fh, $buffer, 256 );
+    close $fh;
+    return 0 if !$read;
+    my ($line) = split /\n/, $buffer, 2;
+    return 0 if !defined $line;
+    my @fields = split /\s+/, $line;
+    shift @fields if @fields && $fields[0] eq 'spawning';
+    my ($pid) = @fields;
+    return 0 if !defined $pid || $pid !~ /\A[0-9]+\z/;
+    # A pid of 0 is not a helper: kill with pid 0 probes the
+    # caller's own process group, which always reads as alive.
+    return 0 if $pid == 0;
+    # A pid past INT_MAX is not a pid this platform can hold:
+    # numifying an oversized token truncates it onto an unrelated
+    # pid (or -1), whose probe reads as alive for a helper that
+    # does not stand. The bound stands before the probe, as in
+    # GoRoutineProcess.xs (pid == 0 || pid > (UV)INT_MAX).
+    return 0 if $pid > 2147483647;
+    return kill( 0, $pid + 0 ) ? 1 : 0;
 }
 
 # _capture($code)
@@ -1658,6 +1703,23 @@ first and wins over the passwd home and the fallback alike, so two starts
 handed different seam values, or one handed a seam and one not, contend on
 different locks. Apart from that seam, the fallback never derives from
 the caller's temp directory, which two starts may differ in.
+
+=head2 system_menu_helper_standing
+
+Reports whether a system menu helper currently stands, judged from
+the instance record the menu's own claim maintains at the path
+C<system_menu_instance_lock_path> resolves for the current account:
+the record names the standing worker's process (a spawning marker
+names the claiming process while its worker stands up), and the
+helper stands exactly when that named process is still running. No
+record, an unreadable or unparseable record, or a record whose
+process has ended all read as no helper standing. The prompt and the
+page top bar read this judgement before moving a macmenu collector
+into the menu, so a collector is never moved into a menu no helper
+is standing to show. It is deliberately lighter than the runner's
+claim judgement, which also matches the record's start token before
+letting a start take the instance over; this judgement takes
+nothing over and reads the record's process liveness alone.
 
 =head2 serve_fork_safety_guard, guard_serve_entry
 

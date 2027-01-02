@@ -6,9 +6,11 @@ use utf8;
 # prompt rule for indicators moved to the system menu. Under issue
 # 293 a macmenu-true collector leaves the prompt only where a system
 # menu renders its indicator - on macOS - and renders on the prompt
-# everywhere else. The top bar must do the same: absent from the bar
-# exactly where it is absent from the prompt, present exactly where
-# the prompt renders it, under one shared rule.
+# everywhere else. Issue 871 narrowed the move: the collector leaves
+# only where a system menu helper actually stands, so on macOS with
+# no helper standing it stays. The top bar must do the same: absent
+# from the bar exactly where it is absent from the prompt, present
+# exactly where the prompt renders it, under one shared rule.
 #
 # Every path that puts an indicator on the bar - the server render's
 # summary, the live repaint's full snapshot, the live repaint's
@@ -39,6 +41,7 @@ require Developer::Dashboard::PathRegistry;
 require Developer::Dashboard::Config;
 require Developer::Dashboard::Collector;
 require Developer::Dashboard::IndicatorStore;
+require Developer::Dashboard::Platform;
 
 my @JOBS = (
     {   name      => 'macprobe',
@@ -93,6 +96,17 @@ my @records = $store->list_indicators;
 my $mac_rec = $store->get_indicator('macprobe');
 ok( $mac_rec && $mac_rec->{macmenu}, 'premise: the synced record carries macmenu true' );
 
+# The helper record the standing judgement reads, staged through
+# the lock seam: the file's own pid is a live process, so a record
+# naming it reads as a helper standing.
+my $lock_path = File::Spec->catfile( $home, 'system-menu-helper.lock' );
+
+sub _stage_helper_record {
+    open my $fh, '>', $lock_path or die "cannot stage helper record $lock_path: $!";
+    print {$fh} "$$\n";
+    close $fh or die "cannot close helper record $lock_path: $!";
+}
+
 sub _progs {
     my ($payload) = @_;
     return map { $_->{prog} } @{ $payload->{array} || [] };
@@ -103,10 +117,14 @@ sub _payload {
     return $store->page_header_payload( indicators => [@records], %args );
 }
 
-# macOS: the opted-in collector is on neither the prompt nor the
-# bar. The plain collector and the user-stopped collector stand
-# exactly as they do today.
+# macOS with a helper standing: the opted-in collector is on
+# neither the prompt nor the bar. The plain collector and the
+# user-stopped collector stand exactly as they do today.
 {
+    _stage_helper_record();
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock_path;
+    ok( Developer::Dashboard::Platform::system_menu_helper_standing(),
+        'premise: the staged record reads as a helper standing' );
     my $payload = _payload( platform => 'macos' );
     my @progs = _progs($payload);
     ok( !( grep { $_ eq 'macprobe' } @progs ),
@@ -119,6 +137,26 @@ sub _payload {
         'top bar (macos): the user-stopped collector stands as today' );
     ok( $payload->{status} && ref( $payload->{status} ) eq 'HASH',
         'top bar (macos): the payload status map is intact' );
+}
+
+# macOS with no helper standing: nothing renders the collector in
+# a system menu, so it stays on the bar exactly as the prompt keeps
+# it (issue 871).
+{
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} =
+      File::Spec->catfile( $home, 'no-helper-record.lock' );
+    ok( !Developer::Dashboard::Platform::system_menu_helper_standing(),
+        'premise: no record staged reads as no helper standing' );
+    my $payload = _payload( platform => 'macos' );
+    my @progs = _progs($payload);
+    ok( ( grep { $_ eq 'macprobe' } @progs ),
+        'top bar (macos, no helper standing): the macmenu collector renders in the payload array' );
+    ok( $payload->{hash}{macprobe},
+        'top bar (macos, no helper standing): the macmenu collector renders in the payload hash (the row path)' );
+    ok( ( grep { $_ eq 'plainprobe' } @progs ),
+        'top bar (macos, no helper standing): the plain collector renders' );
+    ok( ( grep { $_ eq 'stopprobe' } @progs ),
+        'top bar (macos, no helper standing): the user-stopped collector stands as today' );
 }
 
 # Every other platform supply, and no supply at all: the opted-in
@@ -152,10 +190,12 @@ t/1105-topbar-macmenu-rule.t - the browser top bar follows the prompt rule for i
 =head1 PURPOSE
 
 Pins issue 294: the browser dashboard's top indicator bar applies
-the same rule as the d2 ps1 prompt, as settled by issue 293 - a
-macmenu-true collector is absent from the bar exactly where it is
-absent from the prompt (macOS, where a system menu renders it) and
-present exactly where the prompt renders it (every other platform).
+the same rule as the d2 ps1 prompt, as settled by issue 293 and
+narrowed by issue 871 - a macmenu-true collector is absent from
+the bar exactly where it is absent from the prompt (macOS with a
+system menu helper standing) and present exactly where the prompt
+renders it (every other platform, and macOS with no helper
+standing).
 
 =head1 WHY IT EXISTS
 
@@ -197,9 +237,10 @@ t/1090, t/1060, t/1071) cover the adjacent surfaces.
 
 =head1 EXAMPLES
 
-Example: under platform 'macos' the payload carries no macprobe
-row in either its array or its hash, while under 'ubuntu' the same
-payload carries macprobe alongside the plain and stopped
-collectors, exactly as the prompt renders them.
+Example: under platform 'macos' with a helper record staged the
+payload carries no macprobe row in either its array or its hash,
+while under 'macos' with no record staged, and under 'ubuntu',
+the same payload carries macprobe alongside the plain and
+stopped collectors, exactly as the prompt renders them.
 
 =cut

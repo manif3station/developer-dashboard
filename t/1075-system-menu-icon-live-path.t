@@ -222,10 +222,18 @@ SKIP: {
 }
 
 # -------------------------------------------------------------------
-# Case 4: the ps1 move - macmenu-true leaves ps1 on macOS only.
+# Case 4: the ps1 move - macmenu-true leaves ps1 on macOS only, and
+# only while a system menu helper stands; this staging stands none,
+# so the collector stays (issue 871).
 # -------------------------------------------------------------------
 my $home2 = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home2;
+# This case stands no helper, judged on its own record state: the
+# lock seam points at a path inside the fixture home where no
+# record stands, so a helper record on the account running the
+# suite cannot reach the renders (issue 871).
+local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} =
+  File::Spec->catfile( $home2, 'no-helper-standing.lock' );
 chdir $home2 or die "Unable to chdir to $home2: $!";
 my $paths2 = Developer::Dashboard::PathRegistry->new(
     home            => $home2,
@@ -245,8 +253,8 @@ for my $name (qw(mv.status stay.status bare.status)) {
 my $prompt2 = Developer::Dashboard::Prompt->new( indicators => $store2, paths => $paths2 );
 
 my @mac_parts = $prompt2->_indicator_parts( mode => 'extended', platform => 'macos' );
-ok( !grep { index( $_, 'Moved' ) >= 0 } @mac_parts,
-    'ps1 move: on macOS the prompt parts omit the macmenu-true collector' );
+ok( scalar grep { index( $_, 'Moved' ) >= 0 } @mac_parts,
+    'ps1 move: on macOS the prompt parts keep the macmenu-true collector while no helper stands' );
 ok( scalar grep { index( $_, 'Stay' ) >= 0 } @mac_parts,
     'ps1 move: on macOS a macmenu-false collector stays in the prompt' );
 ok( scalar grep { index( $_, 'Bare' ) >= 0 } @mac_parts,
@@ -257,7 +265,7 @@ ok( scalar grep { index( $_, 'Bare' ) >= 0 } @mac_parts,
 # built from the same store and is NOT filtered, on any platform.
 my @header_items = $store2->page_header_items;
 ok( ( grep { $_->{prog} eq 'mv.status' } @header_items ),
-    'ps1 move: the browser-shell status still carries the macmenu-true collector while ps1 omits it on macOS' );
+    'ps1 move: the browser-shell status still carries the macmenu-true collector, as ps1 does while no helper stands' );
 
 my @win_parts = $prompt2->_indicator_parts( mode => 'extended', platform => 'windows' );
 ok( scalar grep { index( $_, 'Moved' ) >= 0 } @win_parts,
@@ -395,8 +403,8 @@ is( _entry( $cycle1, 'never.status' )->{status}, 'missing',
     'membership: a never-started collector reads missing, distinct from timer pause' );
 SKIP: {
     skip 'no POSIX-capable shell present on this Windows host: the successful-run premise cannot be staged (issue 494)', 1 if !$posix_shell_present;
-    is( $cycle1->{title}, "\N{U+1F649} ${GREEN}2 ${PAUSE}2",
-        'membership: the title counts the two paused apart from the two good' );
+    is( $cycle1->{title}, "\N{U+1F649} ${GREEN}2 ${PAUSE}1 ${PAUSE}1",
+        'membership: the title counts the paused and the never-run apart from the two good' );
 }
 
 # Stop removes, on the refresh cycle and in ps1 on every platform.
