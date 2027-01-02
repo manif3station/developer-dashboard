@@ -7,6 +7,9 @@ name: Issue 868 native proof
 # platform; the skip count is reported with the verdict and a
 # skip-only green is not proof.
 on:
+  pull_request:
+    branches:
+      - revolution
   workflow_dispatch:
 
 permissions:
@@ -19,6 +22,7 @@ concurrency:
 jobs:
   native-proof:
     name: macOS ARM64
+    if: github.event_name != 'pull_request' || github.head_ref == 'machinery/issue868-actions-proof'
     runs-on: macos-15
     timeout-minutes: 60
     steps:
