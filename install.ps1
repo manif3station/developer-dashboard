@@ -1020,7 +1020,7 @@ for my $key (qw(PATH PERL5LIB PERL_LOCAL_LIB_ROOT PERL_MB_OPT PERL_MM_OPT)) {
 # for the piped form, which cannot take a switch).
 #
 # Takes a Windows machine to a working test node: Strawberry Perl
-# 5.38.2.2 at C:\Strawberry, Java 21, the pinned distributions from
+# 5.40.0.1 at C:\Strawberry, Java 21, the pinned distributions from
 # share\jenkins installed in list order with Strawberry's own cpanm, the
 # own tests of the compiled ones, the agent root, and a final check. It
 # does not install the dashboard and does not edit any PowerShell
