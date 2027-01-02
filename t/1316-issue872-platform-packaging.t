@@ -59,6 +59,20 @@
 # are the boundary controls standing green today (12 hours
 # before expiry warns, 25 hours after fails).
 #
+# Correction round two (Sana's delta re-attack, FAULTS 3,
+# 2 Jan 2027): the same family one level deeper - the cells
+# judged text where the interpreter reads structure. The
+# PREREQ_PM strip now cuts from the first # on EVERY line
+# (a trailing comment naming both modules greened A2/A5);
+# the cpanfile cells exclude phase blocks structurally by
+# brace tracking (an unindented requires inside an on-block
+# greened A3); the installer strip now removes PowerShell
+# block comments as well as line comments (a <# ... #> span
+# carrying good pins greened B2/B3). Ground truth in each
+# case is the surface the installer actually reads: the
+# generated MYMETA, the CPANfile runtime phase, the
+# effective assignments.
+#
 # Correction round (Sana's pin attack, FAULTS 6, 2 Jan 2027):
 # F1 comment lines are stripped from the PREREQ_PM block
 # before matching. F2 the cpanfile cells judge only top-level
@@ -116,21 +130,44 @@ like( $server_pm, qr/^use IO::Socket::SSL \(\);/m,
 my $makefile = slurp( File::Spec->catfile( $repo, 'Makefile.PL' ) );
 my ($prereq_block) = $makefile =~ /PREREQ_PM\s*=>\s*\{(.*?)\n    \}/s;
 $prereq_block //= '';
-# Sana fault 1: comment lines inside the block are stripped
-# before matching - no installer reads a comment, so a
-# commented-out entry must not green the cell.
-$prereq_block =~ s/^\s*#.*$//mg;
+# Sana fault 1, widened by her delta attack: everything from
+# the first # on each line of the block is stripped before
+# matching - whole-line comments and trailing comments alike,
+# because Perl reads both as comment and no installer ever
+# sees the names inside them. Entries carry no # inside
+# their quoted names, so the strip cannot eat a real entry.
+$prereq_block =~ s/#.*$//mg;
 like( $prereq_block, qr/'IO::Socket::SSL'\s*=>/,
     'A2: Makefile.PL PREREQ_PM declares IO::Socket::SSL' );
 
 my $cpanfile = slurp( File::Spec->catfile( $repo, 'cpanfile' ) );
-# Sana fault 2: only top-level runtime-phase requires lines
-# judge - a declaration inside an on 'test' or on 'develop'
-# block never reaches a runtime install. Top-level lines in
-# this cpanfile start at column 0; phase-block bodies are
-# indented, and comment lines start with #.
-my $cpan_top = join '', grep { /^requires\s/ } split /^/m, $cpanfile;
-like( $cpan_top, qr/^requires\s+'IO::Socket::SSL'/m,
+# Sana fault 2, widened by her delta attack: only
+# runtime-phase requires lines judge - a declaration inside
+# an on 'test' or on 'develop' block never reaches a runtime
+# install. Phase blocks are excluded STRUCTURALLY, by
+# tracking each on-block's braces, not by column: a requires
+# written at column 0 inside a block body is still a
+# phase-phase requirement, because a cpanfile is Perl code
+# and indentation is only this file's convention.
+my $cpan_top = do {
+    my @kept;
+    my $depth = 0;
+    for my $line ( split /^/m, $cpanfile ) {
+        if ( !$depth && $line =~ /^\s*on\s+'/ ) {
+            $depth = ( $line =~ tr/{// ) - ( $line =~ tr/}// );
+            $depth = 0 if $depth < 0;
+            next;
+        }
+        if ($depth) {
+            $depth += ( $line =~ tr/{// ) - ( $line =~ tr/}// );
+            $depth = 0 if $depth < 0;
+            next;
+        }
+        push @kept, $line if $line =~ /^\s*requires\s/;
+    }
+    join '', @kept;
+};
+like( $cpan_top, qr/^\s*requires\s+'IO::Socket::SSL'/m,
     'A3: cpanfile declares IO::Socket::SSL' );
 
 my $distini = slurp( File::Spec->catfile( $repo, 'dist.ini' ) );
@@ -141,7 +178,7 @@ like( $dist_prereqs, qr/^IO::Socket::SSL\s*=/m,
 
 like( $prereq_block, qr/'Mac::FSEvents'\s*=>/,
     'A5: Makefile.PL PREREQ_PM declares Mac::FSEvents' );
-like( $cpan_top, qr/^requires\s+'Mac::FSEvents'/m,
+like( $cpan_top, qr/^\s*requires\s+'Mac::FSEvents'/m,
     'A6: cpanfile declares Mac::FSEvents' );
 like( $dist_prereqs, qr/^Mac::FSEvents\s*=/m,
     'A7: dist.ini [Prereqs] declares Mac::FSEvents' );
@@ -157,11 +194,14 @@ ok( defined $floor_mk && defined $floor_cp && defined $floor_di
     'B1 premise: the three floor surfaces agree on the Perl floor' );
 
 my $install_ps1 = slurp( File::Spec->catfile( $repo, 'install.ps1' ) );
-# Sana fault 3: judge the EFFECTIVE assignment - comment lines
-# stripped, and the last assignment wins, as PowerShell runs
-# it; a commented pin naming a good build must not green the
-# cell while the real assignment stands below the floor.
+# Sana fault 3, widened by her delta attack: judge the
+# EFFECTIVE assignment - PowerShell block comments (<# ... #>)
+# and line comments stripped, and the last assignment wins,
+# as PowerShell runs it; a commented pin naming a good build
+# must not green the cell while the real assignment stands
+# below the floor.
 my $ps1_nc = $install_ps1;
+$ps1_nc =~ s/<#.*?#>/ /sg;
 $ps1_nc =~ s/^\s*#.*$//mg;
 my @builds = $ps1_nc =~ /\$JenkinsStrawberryBuild\s*=\s*'([0-9.]+)'/g;
 my @msis   = $ps1_nc =~ /\$JenkinsStrawberryMsiName\s*=\s*'([^']+)'/g;
