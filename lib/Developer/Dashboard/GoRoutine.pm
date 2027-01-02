@@ -515,26 +515,23 @@ my $NEXT_ROUTINE_ID = 0;
 
 # Issue 868 (defect 1): plain go() routines run on engine threads
 # and never enter %ROUTINES, so the END drain used to abandon any
-# plain routine still running at exit. Each plain routine started
-# on this interpreter is registered here under a unique engine
-# channel name; its wrapper closes that channel when the callback
-# finishes, and the END drain waits (inside the same 30 second
-# bound as triggered routines) for every registered channel to
-# close. Engine threads started for other purposes (context
-# watchers, for one) are not registered and are not drained.
-my %PLAIN_DRAIN;
-my $PLAIN_DRAIN_SEQ = 0;
-# Registrations also travel on a process-global engine channel,
-# the plain-drain registry: a plain routine started by another
-# plain routine registers in that routine's cloned interpreter,
-# whose lexical table the main drain never reads (Ruth's
-# hostile-read gap at 2d357c5c), but the registry channel is
-# shared by every interpreter in the process, so the END drain
-# collects nested registrations from it directly. Standing
-# engine threads that are not plain routines - a context
-# watcher is the standing example - never register, so the
-# drain never waits for them (Ruth's PR 890 watcher premise).
-my $PLAIN_DRAIN_REGISTRY = 'plain-drain-registry:';
+# plain routine still running at exit. The drain's accounting is
+# a process-global engine waitgroup counter: go() moves it up
+# before the start (and back down on either failure road), the
+# routine's wrapper moves it down when the callback finishes,
+# and the END drain waits (inside the same 30 second bound as
+# triggered routines) for the counter to reach zero. A counter
+# is shared by every interpreter in the process, so a plain
+# routine started by another plain routine is accounted in its
+# parent's clone exactly as on the main interpreter (Ruth's
+# hostile-read gap at 2d357c5c); it has no capacity and no send
+# for a caller to park in, and its moves are checked at the
+# call, so a registration cannot be lost in silence (Ruth's
+# registry-capacity verdict at 1de514c2). Standing engine
+# threads that are not plain routines - a context watcher is
+# the standing example - never move the counter, so the drain
+# never waits for them (Ruth's PR 890 watcher premise).
+my $PLAIN_DRAIN_WG = 'plain-drain-wg:';
 # While the END drain runs, this holds its deadline: pump()
 # clamps every wait it is asked for to what is left of the
 # bound, so a deadline falling inside a nested pump's wait is
@@ -755,40 +752,36 @@ sub go (&;$) {
     # pid) are services: they keep the main-thread dispatch below,
     # which is also what the product's one go() call site uses.
     if ( !$triggered_call ) {
-        my $drain_name = 'plain-drain:' . ++$PLAIN_DRAIN_SEQ . ':' . $$
-            . ':' . int( _ev_now() * 1_000_000 );
+        my $wg = $PLAIN_DRAIN_WG . $$;
+        # The counter moves up before the start and back down on
+        # either failure road - the designed rc failure and an
+        # _eng_go throw (Ruth's premise judgement on PR 887) - so
+        # it counts exactly the plain routines that are running,
+        # and a failed registration dies at the call rather than
+        # dropping a routine from the drain's accounting.
+        my ( $wrc, undef ) = _eng_wg_add( $wg, 1 );
+        die "go() could not register a plain routine "
+            . "for the exit drain"
+            if $wrc != 0;
         my $wrapped = sub {
             my $err = do {
                 local $@;
                 eval { $code->(); 1 } ? undef : $@;
             };
-            _eng_chan_close($drain_name);
+            _eng_wg_add( $wg, -1 );
             die $err if defined $err && length $err;
         };
-        # Registration stands only once the routine has actually
-        # started (Ruth's premise judgement on PR 887): a failed
-        # start - the designed rc failure or an _eng_go throw -
-        # must leave nothing behind for the END drain to wait on,
-        # or the process stalls the full drain bound on a channel
-        # close that can never come. A wrapper that finishes
-        # before the registration lands is safe: its close already
-        # stands in the channel registry, so the drain reads the
-        # name as finished and drops it.
         my $rc = eval { _eng_go($wrapped) };
-        die $@ if $@;
-        die "go() could not start an engine thread "
-            . "(this perl may have been built without interpreter threads)"
-            if $rc != 0;
-        $PLAIN_DRAIN{$drain_name} = 1;
-        # The registry carries the registration to the END drain
-        # even when this go() ran in a cloned interpreter (a
-        # plain routine starting another plain routine), where
-        # the lexical table above is the clone's own.
-        _eng_chan_slot( $PLAIN_DRAIN_REGISTRY . $$, 4096 );
-        my $sent = _eng_chan_try_send( $PLAIN_DRAIN_REGISTRY . $$,
-            $drain_name );
-        _eng_chan_send( $PLAIN_DRAIN_REGISTRY . $$, $drain_name )
-            if $sent != 0;
+        if ($@) {
+            my $err = $@;
+            _eng_wg_add( $wg, -1 );
+            die $err;
+        }
+        if ( $rc != 0 ) {
+            _eng_wg_add( $wg, -1 );
+            die "go() could not start an engine thread "
+                . "(this perl may have been built without interpreter threads)";
+        }
         return;
     }
 
@@ -2292,37 +2285,13 @@ END {
             }
             @pending = grep { $_->{state} eq 'pending' } values %ROUTINES;
             # Issue 868 (defect 1): plain routines are drained too.
-            # A registered plain routine is finished once its
-            # wrapper has closed its drain channel. Registrations
-            # are collected from the process-global registry first:
-            # a nested plain routine's registration was sent from
-            # its parent's clone before the parent's wrapper closed
-            # the parent's channel, so once every known channel
-            # reads closed, one more collection and scan settles
-            # whether a nested registration stands behind them.
-            my $collect = sub {
-                while (1) {
-                    my ( $rc, $name ) = _eng_chan_try_receive(
-                        $PLAIN_DRAIN_REGISTRY . $$ );
-                    last if $rc != 0 || !defined $name;
-                    $PLAIN_DRAIN{$name} = 1;
-                }
-            };
-            my $scan = sub {
-                my $left = 0;
-                for my $name (keys %PLAIN_DRAIN) {
-                    my (undef, $closed) = _eng_chan_snapshot($name);
-                    if ($closed) { delete $PLAIN_DRAIN{$name}; }
-                    else         { $left++; }
-                }
-                return $left;
-            };
-            $collect->();
-            my $plain_left = $scan->();
-            if ( !$plain_left && !@pending ) {
-                $collect->();
-                $plain_left = $scan->();
-            }
+            # The waitgroup counter is the whole witness: a zero
+            # move reads it without changing it, and it counts
+            # plain routines on every interpreter in the process,
+            # nested ones included, and nothing else.
+            my ( undef, $plain_left ) = _eng_wg_add(
+                $PLAIN_DRAIN_WG . $$, 0 );
+            $plain_left = 0 if !defined $plain_left || $plain_left < 0;
             last unless @pending || $plain_left;
             my $remaining = $deadline - _ev_now();
             last if $remaining <= 0;
