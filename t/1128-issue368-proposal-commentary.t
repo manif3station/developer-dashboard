@@ -233,12 +233,40 @@ is( $alert,
 # accent was folded on: _normalised folds U+2032
 # with the apostrophe class. The &colon; entity
 # stays out, with the dot and comma family.
+# Round eight (June's round-seven delta re-attack,
+# FAULTS 6): the construction itself is verified -
+# the map is exact and no straddle exists - and
+# every fault sits at a class edge, closed here as
+# class corrections on Ryan's rulings, the map
+# rebuilt from the corrected classes by the same
+# construction. The invisible format family is
+# completed in the space class: U+200E, U+200F,
+# U+2061, U+2063 and U+180E, the Cf companions of
+# the zero-width family the U+2000 range had cut in
+# half; and U+2028 and U+2029 join it, Unicode's
+# own line and paragraph separators, the same
+# family as U+202F (neither carries a WHATWG named
+# reference, so those two red in character, byte
+# and escape form only). The apostrophe families
+# are completed under the standing family ruling:
+# the modifier twins U+02CA and U+02B9, the opening
+# curly quote U+2018, and the double prime U+2033.
+# The slash family is completed as the dash family
+# was: U+2044 and U+2215. And the lookup defect is
+# corrected: WHATWG reference names are
+# case-sensitive, so the map is built and read
+# under each name's own case - &prime; resolves to
+# U+2032 and &Prime; to U+2033, the double prime
+# redding on its own ground, ruled in as the prime
+# family's completion, not by collision with
+# U+2032.
 sub _normalised {
     my ($text) = @_;
     $text = defined $text ? $text : '';
-    $text =~ s/(?:\x{2019}|\xe2\x80\x99|\x{2bc}|\xca\xbc|\x{2fc}|\xcb\xbc|\x{2cb}|\xcb\x8b|\x{b4}|\xc2\xb4|\x{60}|\x{2032}|\xe2\x80\xb2)/'/g;
+    $text =~ s/(?:\x{2019}|\xe2\x80\x99|\x{2018}|\xe2\x80\x98|\x{2bc}|\xca\xbc|\x{2fc}|\xcb\xbc|\x{2cb}|\xcb\x8b|\x{2ca}|\xcb\x8a|\x{2b9}|\xca\xb9|\x{b4}|\xc2\xb4|\x{60}|\x{2032}|\xe2\x80\xb2|\x{2033}|\xe2\x80\xb3)/'/g;
     $text =~ s/(?:[\x{2010}-\x{2015}\x{2212}]|\xe2\x80[\x90-\x95]|\xe2\x88\x92)/-/g;
-    $text =~ s/(?:[\x{a0}\x{1680}\x{2000}-\x{200d}\x{202f}\x{205f}\x{2060}\x{3000}\x{feff}\x{301}\x{ad}]|\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8d\xaf]|\xe2\x81[\x9f\xa0]|\xe3\x80\x80|\xef\xbb\xbf|\xcc\x81|\xc2\xad)/ /g;
+    $text =~ s/(?:[\x{2044}\x{2215}]|\xe2\x81\x84|\xe2\x88\x95)/\//g;
+    $text =~ s/(?:[\x{a0}\x{1680}\x{180e}\x{2000}-\x{200f}\x{2028}\x{2029}\x{202f}\x{205f}\x{2060}\x{2061}\x{2063}\x{3000}\x{feff}\x{301}\x{ad}]|\xc2\xa0|\xe1\x9a\x80|\xe1\xa0\x8e|\xe2\x80[\x80-\x8f\xa8\xa9\xaf]|\xe2\x81[\x9f\xa0\xa1\xa3]|\xe3\x80\x80|\xef\xbb\xbf|\xcc\x81|\xc2\xad)/ /g;
     $text =~ s/[\s\-\/]+/ /g;
     return $text;
 }
@@ -560,17 +588,30 @@ zfr=1d537 zhcy=436 zigrarr=21dd zopf=1d56b zscr=1d4cf zwj=200d zwnj=200c
 HTML5_NAMED_ENTITIES
     my %class_char = map { $_ => 1 } (
         # The apostrophe class, as _normalised folds
-        # it (round seven adds the prime, U+2032).
-        0x27, 0x60, 0xb4, 0x2019, 0x2bc, 0x2fc, 0x2cb, 0x2032,
+        # it (round seven adds the prime, U+2032;
+        # round eight completes the families: the
+        # modifier twins U+02CA and U+02B9, the
+        # opening curly quote U+2018, partner to
+        # U+2019, and the double prime U+2033).
+        0x27, 0x60, 0xb4, 0x2018, 0x2019, 0x2bc, 0x2fc,
+        0x2cb, 0x2ca, 0x2b9, 0x2032, 0x2033,
         # The dash class, as _normalised folds it,
-        # and the slash.
+        # and the slash class (round eight completes
+        # it as the dash family was completed before:
+        # the fraction slash U+2044 and the division
+        # slash U+2215 join the ASCII slash).
         0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015,
-        0x2212, 0x2f,
+        0x2212, 0x2f, 0x2044, 0x2215,
         # The space class, as _normalised folds it
         # (round seven adds the zero-width joiner
-        # controls, U+200C and U+200D).
-        0x09, 0x0a, 0xa0, 0xad, 0x301, 0x1680,
-        0x2000 .. 0x200d, 0x202f, 0x205f, 0x2060,
+        # controls, U+200C and U+200D; round eight
+        # completes the invisible format family -
+        # U+200E, U+200F, U+2061, U+2063 and U+180E -
+        # and adds Unicode's own break separators,
+        # U+2028 and U+2029).
+        0x09, 0x0a, 0xa0, 0xad, 0x301, 0x1680, 0x180e,
+        0x2000 .. 0x200f, 0x2028, 0x2029, 0x202f,
+        0x205f, 0x2060, 0x2061, 0x2063,
         0x3000, 0xfeff,
     );
     my %named;
@@ -578,7 +619,7 @@ HTML5_NAMED_ENTITIES
         my ( $name, $points ) = split /=/, $entry;
         my @codes = map { hex } split /,/, $points;
         next if grep { !$class_char{$_} } @codes;
-        $named{ lc $name }
+        $named{$name}
             = join '', map { _entity_bytes($_) } @codes;
     }
     # One alias stands outside the table, named
@@ -597,7 +638,7 @@ sub _md_entities {
     my %named = _class_named_entities();
     $text =~ s/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z][a-zA-Z0-9]*));/
         do { my ( $dec, $hex, $name ) = ( $1, $2, $3 );
-             my $hit = defined $name ? $named{ lc $name } : undef;
+             my $hit = defined $name ? $named{$name} : undef;
              defined $dec ? _entity_bytes($dec)
            : defined $hex ? _entity_bytes( hex $hex )
            : defined $hit ? $hit
