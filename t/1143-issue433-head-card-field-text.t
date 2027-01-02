@@ -261,13 +261,191 @@ ok( index( $html, 'Missing - never seeded by Tab, add it from the list' ) >= 0,
 # redding on its own ground, ruled in as the prime
 # family's completion, not by collision with
 # U+2032.
+# Round nine (June's round-eight delta re-attack,
+# FAULTS 4): every fault is again a family edge -
+# the invisible operators U+2062 and U+2064, the
+# prime family beyond the double prime, the reversed
+# single quote U+201B, the fullwidth twins - and
+# Ryan's rulings complete the families whole, with a
+# shape instruction: the classes are defined by
+# their Unicode families as data, in
+# _class_membership, the folds and the entity map
+# consuming the one membership, so the map is
+# complete by construction and no unnamed member is
+# left to accrete.
+sub _class_membership {
+    # Each class is defined by its Unicode family and
+    # carries the family's full membership, taken
+    # from the Unicode data itself (Unicode 16.0:
+    # general categories, blocks and character
+    # names), generated once and carried as data
+    # here. _normalised folds by this membership and
+    # _class_named_entities filters by it, so a
+    # member the family covers is covered in every
+    # written form - character, UTF-8 bytes, JSON
+    # escape, named entity - by construction.
+    #
+    # The apostrophe class (folds to '), 27 members:
+    # the APOSTROPHE names of the Latin and
+    # punctuation blocks (Basic Latin, Latin-1
+    # Supplement, Spacing Modifier Letters, General
+    # Punctuation, Halfwidth and Fullwidth Forms):
+    # U+0027, U+02BC, U+02EE and U+FF07, the fullwidth
+    # twin entering with its ASCII member (a
+    # character ruled in carries its fullwidth form,
+    # Ryan's ruling this round). The Armenian
+    # apostrophe U+055A stands outside the blocks
+    # named, as June's boundary has it.
+    # The PRIME names of the General Punctuation and
+    # Spacing Modifier Letters blocks: U+02B9, U+02BA,
+    # U+2032-U+2037 and U+2057 - the prime family
+    # completed whole (the triple, reversed and
+    # quadruple primes and the modifier double prime
+    # join U+2032 and U+2033). The CJK prime quotation
+    # marks U+301D-U+301F stand outside the blocks
+    # named, quotation marks as the double quotes are.
+    # The single quotation marks of the General
+    # Punctuation block, by their names: U+2018,
+    # U+2019 and U+201B (the reversed form, ruled in).
+    # The LOW-9 form U+201A is excluded by its own
+    # name - it sits in the comma's place, and the
+    # comma stands ruled out - and the ANGLE forms
+    # U+2039 and U+203A by theirs (guillemets, June's
+    # boundary).
+    # The accent family: every name ending ACUTE
+    # ACCENT or GRAVE ACCENT in the Basic Latin,
+    # Latin-1 Supplement and Spacing Modifier Letters
+    # blocks: U+0060, U+00B4, U+02CA, U+02CB and,
+    # swept in by the family definition and named
+    # here, the low, middle and double accent letters
+    # U+02CE, U+02CF, U+02DD, U+02F4, U+02F5, U+02F6
+    # (U+02DD is the double acute June named beside
+    # the prime family in round eight).
+    # One ruled member is carried by name: U+02FC,
+    # ruled in at round six as the modifier twin of
+    # U+02BC; its Unicode name (MODIFIER LETTER END
+    # LOW TONE) names no apostrophe family, so it
+    # stands here on Ryan's ruling, not on a pattern.
+    #
+    # The dash class (folds to -), 28 members: the
+    # whole of general category Pd (dash punctuation)
+    # - U+002D, U+058A, U+05BE, U+1400, U+1806,
+    # U+2010-U+2015, U+2E17, U+2E1A, U+2E3A, U+2E3B,
+    # U+2E40, U+2E5D, U+301C, U+3030, U+30A0, U+FE31,
+    # U+FE32, U+FE58, U+FE63, U+FF0D (the fullwidth
+    # twin, ruled in) and the astral U+10D6E and
+    # U+10EAD; the members beyond the U+2010-U+2015
+    # heartland are swept in by the family definition
+    # and named here - plus U+2212, the MINUS SIGN,
+    # folded with the dashes since round four. No Pd
+    # member is the underscore (Pc) or the dot,
+    # comma, full stop or colon (Po): the ruled-out
+    # family stands outside the definition.
+    #
+    # The slash class (folds to /), 4 members: the
+    # codepoints whose Unicode names name the plain
+    # text slash itself - SOLIDUS (U+002F), FRACTION
+    # SLASH (U+2044), DIVISION SLASH (U+2215) and
+    # FULLWIDTH SOLIDUS (U+FF0F, the fullwidth twin,
+    # ruled in). The decorated and reversed forms
+    # (BIG SOLIDUS, SOLIDUS WITH OVERBAR, the REVERSE
+    # SOLIDUS family) are excluded by their own
+    # names: mathematical symbols, and the backslash
+    # that was never a ruled separator - June's
+    # boundary.
+    #
+    # The separator class (folds to a space), 51
+    # members: the Z family whole (general categories
+    # Zs, Zl and Zp): U+0020, U+00A0, U+1680,
+    # U+2000-U+200A, U+2028, U+2029, U+202F, U+205F,
+    # U+3000 - 19 members.
+    # The invisible format family: general category
+    # Cf in the Latin-1 Supplement and General
+    # Punctuation blocks: U+00AD, U+200B-U+200F,
+    # U+202A-U+202E, U+2060-U+2064 and U+2066-U+206F
+    # - 26 members. The block line completes the
+    # invisible-operator block U+2061-U+2064 (U+2062
+    # and U+2064 ruled in this round) and sweeps in,
+    # named here, the bidi embeddings and overrides
+    # U+202A-U+202E and the isolates U+2066-U+206F -
+    # the same category in the same block as every
+    # ruled invisible, invisible between the words in
+    # the same manner; the script-bound and astral Cf
+    # families stand outside the blocks named. Two
+    # ruled members stand outside the blocks and are
+    # carried by name: U+180E and U+FEFF (round
+    # eight).
+    # The combining twins of the spacing accents:
+    # COMBINING GRAVE ACCENT U+0300 and COMBINING
+    # ACUTE ACCENT U+0301 (category Mn), folded with
+    # the separators as the combining acute was ruled
+    # in at round five; U+0300 is swept in as its
+    # twin and named here.
+    # The ASCII whitespace TAB and LF (U+0009,
+    # U+000A), carried for the entity map (&Tab; and
+    # &NewLine;), as since round five.
+    my %member = (
+        ( map { $_ => q{'} } (
+            0x27, 0x60, 0xb4, 0x2b9, 0x2ba, 0x2bc, 0x2ca,
+            0x2cb, 0x2ce, 0x2cf, 0x2dd, 0x2ee, 0x2f4,
+            0x2f5, 0x2f6, 0x2fc, 0x2018, 0x2019, 0x201b,
+            0x2032 .. 0x2037, 0x2057, 0xff07,
+        ) ),
+        ( map { $_ => q{-} } (
+            0x2d, 0x58a, 0x5be, 0x1400, 0x1806,
+            0x2010 .. 0x2015, 0x2212, 0x2e17, 0x2e1a,
+            0x2e3a, 0x2e3b, 0x2e40, 0x2e5d, 0x301c,
+            0x3030, 0x30a0, 0xfe31, 0xfe32, 0xfe58,
+            0xfe63, 0xff0d, 0x10d6e, 0x10ead,
+        ) ),
+        ( map { $_ => q{/} } ( 0x2f, 0x2044, 0x2215, 0xff0f ) ),
+        ( map { $_ => q{ } } (
+            0x09, 0x0a, 0x20, 0xa0, 0xad, 0x300, 0x301,
+            0x1680, 0x180e, 0x2000 .. 0x200f,
+            0x2028 .. 0x202f, 0x205f, 0x2060 .. 0x2064,
+            0x2066 .. 0x206f, 0x3000, 0xfeff,
+        ) ),
+    );
+    return \%member;
+}
+
+my $_fold_patterns;
+
+sub _fold_patterns {
+    # The fold pattern for each class target, built
+    # once from the membership: the character form as
+    # a character class, the byte form as the exact
+    # UTF-8 bytes of every member - generated from
+    # the codepoints, so the byte form can carry no
+    # wrong-bytes fault of the kind round five
+    # corrected by hand.
+    return $_fold_patterns if $_fold_patterns;
+    my $member = _class_membership();
+    my %points;
+    push @{ $points{ $member->{$_} } }, $_ for keys %{$member};
+    my %pattern;
+    for my $target ( keys %points ) {
+        my @sorted = sort { $a <=> $b } @{ $points{$target} };
+        my $chars = join '', map { sprintf '\\x{%x}', $_ } @sorted;
+        my $bytes = join '|', map {
+            my $raw = _entity_bytes($_);
+            join '', map { sprintf '\\x%02x', ord } split //, $raw;
+        } @sorted;
+        $pattern{$target} = qr/(?:[$chars]|$bytes)/;
+    }
+    return $_fold_patterns = \%pattern;
+}
+
 sub _normalised {
     my ($text) = @_;
     $text = defined $text ? $text : '';
-    $text =~ s/(?:\x{2019}|\xe2\x80\x99|\x{2018}|\xe2\x80\x98|\x{2bc}|\xca\xbc|\x{2fc}|\xcb\xbc|\x{2cb}|\xcb\x8b|\x{2ca}|\xcb\x8a|\x{2b9}|\xca\xb9|\x{b4}|\xc2\xb4|\x{60}|\x{2032}|\xe2\x80\xb2|\x{2033}|\xe2\x80\xb3)/'/g;
-    $text =~ s/(?:[\x{2010}-\x{2015}\x{2212}]|\xe2\x80[\x90-\x95]|\xe2\x88\x92)/-/g;
-    $text =~ s/(?:[\x{2044}\x{2215}]|\xe2\x81\x84|\xe2\x88\x95)/\//g;
-    $text =~ s/(?:[\x{a0}\x{1680}\x{180e}\x{2000}-\x{200f}\x{2028}\x{2029}\x{202f}\x{205f}\x{2060}\x{2061}\x{2063}\x{3000}\x{feff}\x{301}\x{ad}]|\xc2\xa0|\xe1\x9a\x80|\xe1\xa0\x8e|\xe2\x80[\x80-\x8f\xa8\xa9\xaf]|\xe2\x81[\x9f\xa0\xa1\xa3]|\xe3\x80\x80|\xef\xbb\xbf|\xcc\x81|\xc2\xad)/ /g;
+    my $pattern = _fold_patterns();
+    my ( $apos, $dash, $slash, $sep )
+        = @{$pattern}{ "'", '-', '/', ' ' };
+    $text =~ s/$apos/'/g;
+    $text =~ s/$dash/-/g;
+    $text =~ s/$slash/\//g;
+    $text =~ s/$sep/ /g;
     $text =~ s/[\s\-\/]+/ /g;
     return $text;
 }
@@ -326,7 +504,8 @@ sub _class_named_entities {
     # codepoints in hex) and filtered at build time
     # to the references whose codepoints lie wholly
     # inside a ruled-in class, as the classes stand
-    # in _normalised. A name the classes cover
+    # in _class_membership (round nine). A name the
+    # classes cover
     # resolves by construction; the semicolon-less
     # legacy forms are not in the table, as the
     # lookup below has never resolved them.
@@ -587,34 +766,11 @@ xsqcup=2a06 xuplus=2a04 xutri=25b3 xvee=22c1 xwedge=22c0 yacute=fd yacy=44f ycir
 yicy=457 yopf=1d56a yscr=1d4ce yucy=44e yuml=ff zacute=17a zcaron=17e zcy=437 zdot=17c zeetrf=2128 zeta=3b6
 zfr=1d537 zhcy=436 zigrarr=21dd zopf=1d56b zscr=1d4cf zwj=200d zwnj=200c
 HTML5_NAMED_ENTITIES
-    my %class_char = map { $_ => 1 } (
-        # The apostrophe class, as _normalised folds
-        # it (round seven adds the prime, U+2032;
-        # round eight completes the families: the
-        # modifier twins U+02CA and U+02B9, the
-        # opening curly quote U+2018, partner to
-        # U+2019, and the double prime U+2033).
-        0x27, 0x60, 0xb4, 0x2018, 0x2019, 0x2bc, 0x2fc,
-        0x2cb, 0x2ca, 0x2b9, 0x2032, 0x2033,
-        # The dash class, as _normalised folds it,
-        # and the slash class (round eight completes
-        # it as the dash family was completed before:
-        # the fraction slash U+2044 and the division
-        # slash U+2215 join the ASCII slash).
-        0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015,
-        0x2212, 0x2f, 0x2044, 0x2215,
-        # The space class, as _normalised folds it
-        # (round seven adds the zero-width joiner
-        # controls, U+200C and U+200D; round eight
-        # completes the invisible format family -
-        # U+200E, U+200F, U+2061, U+2063 and U+180E -
-        # and adds Unicode's own break separators,
-        # U+2028 and U+2029).
-        0x09, 0x0a, 0xa0, 0xad, 0x301, 0x1680, 0x180e,
-        0x2000 .. 0x200f, 0x2028, 0x2029, 0x202f,
-        0x205f, 0x2060, 0x2061, 0x2063,
-        0x3000, 0xfeff,
-    );
+    # The classes as one membership (round nine):
+    # _class_membership defines each class by its
+    # Unicode family, and the folds and this filter
+    # consume the same membership.
+    my %class_char = map { $_ => 1 } keys %{ _class_membership() };
     my %named;
     for my $entry ( split /\s+/, $table ) {
         my ( $name, $points ) = split /=/, $entry;
