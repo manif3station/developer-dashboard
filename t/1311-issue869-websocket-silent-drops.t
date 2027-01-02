@@ -18,7 +18,7 @@ use Local::WebSocketProbe;
 use Capture::Tiny qw(capture);
 use JSON::XS ();
 use IO::Socket::INET ();
-use Socket qw(AF_UNIX SOCK_STREAM PF_UNSPEC);
+use Socket qw(AF_UNIX SOCK_STREAM PF_UNSPEC SO_SNDBUF SO_RCVBUF);
 
 # Issue 869, seated part (d): silent drops. Ryan's scope ruling
 # on the ticket (comment 8281030809, 1 Jan 2027), on Amara's
@@ -58,6 +58,19 @@ use Socket qw(AF_UNIX SOCK_STREAM PF_UNSPEC);
 # socketpair (the t/1177 shape). Before the fix it reds: the
 # wire close is 1002 and the latched 4002 is lost.
 #
+# A second combination cell stands after it, for the fourth
+# seat Hugo's scan of PR 894 found at the combination head
+# (58f3ee08, NOT ALL CLEAN, one low): the fragmentation-state
+# protocol error in _consume_frames (a continuation frame with
+# no message in progress, or a new data frame while a
+# fragmented message is incomplete) begins its draining close
+# directly - it never reads the overflow latch, and it lands
+# no counted line at all. Its latch is tripped inside the
+# same pass, the road the scan staged: routed or pong output
+# fills the out-buffer, _queue_frame refuses a frame whole
+# and sets the latch, and the stray continuation in the same
+# buffer meets the seat with the latch standing.
+#
 # Seated part (e), the missing WebSocket benchmark, is pinned
 # at the foot of this file on the problem-48 bench pattern.
 #
@@ -88,6 +101,17 @@ sub conn {
     return $sock;
 }
 sub sendf { Local::WebSocketProbe::ws_send_frame(@_) }
+
+# A masked client frame with a short payload, as the strict
+# parser requires of a peer (the in-process cells below feed
+# _consume_frames directly, below the handshake).
+sub client_frame {
+    my ( $fin, $op, $payload ) = @_;
+    my $key    = "\x11\x22\x33\x44";
+    my $len    = length $payload;
+    my $masked = substr( $payload ^ ( $key x int( ( $len + 3 ) / 4 ) ), 0, $len );
+    return pack( 'CC', ( $fin ? 0x80 : 0 ) | $op, 0x80 | $len ) . $key . $masked;
+}
 
 # Every frame until a close, the socket ending, or the window.
 sub drain {
@@ -298,6 +322,56 @@ for my $opcode ( 3, 11 ) {
     close $sock_b;
 }
 
+
+# ---- The latched-overflow combination, fourth seat (Hugo) ---
+{
+    # The fragmentation-state seat, with the latch tripped
+    # inside the pass: the out-buffer stands one frame short
+    # of the cap as one whole backlog frame, a ping's pong is
+    # refused whole by _queue_frame and sets the latch, and
+    # the stray continuation in the same buffer then meets the
+    # seat. The pong's absence from the wire is the staging's
+    # own proof the latch tripped - with room in the buffer
+    # the same ping queues its pong (premise probe, ARM2).
+    # Before the fix it reds: the wire close is an ordinary
+    # 1002 with no reason and no priority, and no counted
+    # frame-error line lands.
+    my ( $sock_a, $sock_b ) = IO::Socket::INET->socketpair( AF_UNIX, SOCK_STREAM, PF_UNSPEC )
+      or die "socketpair: $!";
+    $sock_a->blocking(0);
+    $sock_b->blocking(0);
+    $sock_a->sockopt( SO_SNDBUF, 4 * 1024 * 1024 );
+    $sock_b->sockopt( SO_RCVBUF, 4 * 1024 * 1024 );
+    my $backlog = Developer::Dashboard::WebSocket::_frame_bytes( 1, 'x' x ( 1_048_576 - 110 ) );
+    my $client  = {
+        fd => 99, sock => $sock_a, out => $backlog,
+        in       => client_frame( 1, 9, 'p' x 125 ) . client_frame( 1, 0, 'zz' ),
+        phase    => 'open', subs => {}, frag_opcode => undef, frag_data => '',
+        overflow => 0,
+    };
+    my $state = { clients => { 99 => $client }, cfg => { liveness_seconds => 45 } };
+    my @warned;
+    {
+        local $SIG{__WARN__} = sub { push @warned, @_ };
+        Developer::Dashboard::WebSocket::_consume_frames( {}, $state, $client, undef, undef, undef );
+    }
+    my $f = drain( $sock_b, 5 );
+    is( close_code($f), 4002, 'latched overflow, fragmentation seat: the close keeps the latched 4002, not 1002' )
+      or diag show($f);
+    my ($close_frame) = grep { $_->[0] == 8 } @$f;
+    is( $close_frame ? substr( $close_frame->[1], 2 ) : undef, 'd2-overflow',
+        'latched overflow, fragmentation seat: the close carries the d2-overflow reason' );
+    ok( !grep( { $_->[0] == 10 } @$f ) && @$f == 2 && $f->[1][0] == 8,
+        'latched overflow, fragmentation seat: the pong was refused at the latch, nothing is routed from the stray frame, the close follows the backlog' )
+      or diag show($f);
+    ok( ( grep { /^websocket serving: a frame-layer protocol error ended the connection: .* \(count 1\)$/ } @warned )
+          && ( $state->{frame_errors} // 0 ) == 1,
+        'latched overflow, fragmentation seat: the counted frame-error line still lands' )
+      or diag join( "\n", @warned );
+    close $sock_a;
+    close $sock_b;
+}
+
 eval { $server->stop } if $server;
 open STDERR, '>&', $saved_err or die "restore STDERR: $!";
 
@@ -366,7 +440,9 @@ the connection closes, nothing is routed, and the drop is
 logged with a running count on the counted-drop pattern, and
 that a frame-layer error meeting a latched output overflow
 keeps the latched 4002 d2-overflow close while the counted
-line still lands. Prove also that a runnable benchmark measuring the WebSocket frame
+line still lands, at the parser-refusal seat and at the
+fragmentation-state seat alike, the second cell tripping the
+latch inside the same pass before the stray continuation. Prove also that a runnable benchmark measuring the WebSocket frame
 path stands in the tree on the problem-48 bench pattern.
 
 =head1 WHY IT EXISTS
