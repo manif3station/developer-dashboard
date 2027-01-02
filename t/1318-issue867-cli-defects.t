@@ -75,6 +75,31 @@ use lib "$Bin/../lib";
 # exact and unambiguously abbreviated spellings, never a skip
 # after a boolean option. Both arms stand red at 27935dfa until
 # that fix lands behind these pins.
+# CodeRabbit round, 2 Jan 2027 (review of PR 917 at aa391d997, judged by
+# Maya at the rebased head a65ac19de): six findings stood on staging and
+# are pinned at the end of this file, in their families. D3: the version
+# command's own help path in bin/d2 bypasses help_request_text, so an
+# unknown action for version dies at exit 255 with no help - the wider
+# die class Ryan ruled covered by construction is not covered on this
+# path. D3: an unknown action containing an apostrophe (files don't
+# help) defeats the fallback's exception-text match and dies the same
+# way. D3: the recovery's spelling resolution knows neither the
+# parser's case-insensitive spellings (--OUTPUT) nor its single-dash
+# long form (-output), both of which the real files parser accepts, so
+# their values are taken as the action. D3: the middle-help claim also
+# steals data commands (ask, of), whose first positional is data, not
+# an action. D4: the runner-identity skip suppresses the single hook
+# execution of a run.pl filed under a built-in command (version),
+# which dispatch never executes as a custom target. D1: a real file
+# named with the stdin label as its first segment, addressed by its
+# relative name, is parsed back as the stdin label instead of the
+# file. Two further findings from the same review are not pinned:
+# the editor receiving the (standard input) label is the ruled D1
+# shape itself, and the stale doctor, serve and version help texts
+# are prose, judged in Maya's re-verification record. The same round
+# localises VISUAL beside EDITOR in the D1 editor staging:
+# _default_editor prefers VISUAL, so an inherited VISUAL would have
+# silently replaced the fake editor on another seat.
 # Every run is a real bin/d2 subprocess in a throwaway HOME, following the
 # t/1279 staging shape. Controls stand first in each family: a defect cell
 # only judges once its premise control is green in the same run.
@@ -91,7 +116,7 @@ delete $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
 delete $ENV{RESULT};
 chdir $home or die "Unable to chdir to $home: $!";
 
-plan tests => 152;
+plan tests => 183;
 
 # run_d2(%args)
 # Runs bin/d2 once with the given argv and optional stdin text, capturing
@@ -200,6 +225,7 @@ my $fake_editor = write_file(
     my $opened;
     {
         local $ENV{EDITOR} = $fake_editor;
+        local $ENV{VISUAL} = $fake_editor;
         $opened = run_d2( args => [ 'of', 'grep', 'needle' ], stdin => $stdin_text );
     }
     is( $opened->{exit}, 0, 'D1: piped stdin grep on the open road exits 0' );
@@ -632,6 +658,97 @@ my $fake_editor = write_file(
 
     chdir $home or die "Unable to chdir back to $home: $!";
 }
+# ---------------------------------------------------------------------------
+# CodeRabbit round - six standing findings from the PR 917 review, pinned
+# in their families against the rebased implementation head a65ac19de.
+# Felix's product fixes land behind these pins. Controls stand first in
+# each staging.
+# ---------------------------------------------------------------------------
+{
+    # D3, version table: the clean help forms stand first (premise: the
+    # version help road itself works at this head).
+    my $version_help = run_d2( args => [ 'version', 'help' ] );
+    is( $version_help->{exit}, 0, 'CR-D3 control: d2 version help exits 0' );
+    like( $version_help->{stdout}, qr/^Usage: d2 version$/m, 'CR-D3 control: d2 version help prints the version root help' );
+
+    my $version_mid = run_d2( args => [ 'version', 'zzz867', 'help' ] );
+    is( $version_mid->{exit}, 1, 'CR-D3: d2 version zzz867 help falls back with exit 1, not a die' );
+    like( $version_mid->{stdout}, qr/^Usage: d2 version$/m, 'CR-D3: d2 version zzz867 help prints the version root help' );
+    like( $version_mid->{stderr}, qr/Unknown action 'zzz867' for d2 command 'version'/, 'CR-D3: d2 version zzz867 help names the unknown action' );
+
+    my $version_flag = run_d2( args => [ 'version', 'zzz867', '--help' ] );
+    is( $version_flag->{exit}, 1, 'CR-D3: d2 version zzz867 --help falls back with exit 1, not a die' );
+    like( $version_flag->{stdout}, qr/^Usage: d2 version$/m, 'CR-D3: d2 version zzz867 --help prints the version root help' );
+    like( $version_flag->{stderr}, qr/Unknown action 'zzz867' for d2 command 'version'/, 'CR-D3: d2 version zzz867 --help names the unknown action' );
+
+    # D3, apostrophe action: the fallback must judge the action unknown
+    # without parsing its name out of the exception text.
+    my $apos = run_d2( args => [ 'files', "don't", 'help' ] );
+    is( $apos->{exit}, 1, "CR-D3: d2 files don't help falls back with exit 1, not a die" );
+    like( $apos->{stdout}, qr/^Usage: d2 files /m, "CR-D3: d2 files don't help prints the files root help" );
+    like( $apos->{stderr}, qr/Unknown action 'don't' for d2 command 'files'/, "CR-D3: d2 files don't help names the unknown action" );
+
+    # D3, parser spellings: --OUTPUT and -output are spellings the real
+    # files parser accepts for --output (probed on the real road in
+    # Maya's re-verification record), so their values are values.
+    my $upper = run_d2( args => [ 'files', '--bogus', '--OUTPUT', 'json', 'help' ] );
+    is( $upper->{exit}, 0, 'CR-D3: files --bogus --OUTPUT json help recovers no action and exits 0' );
+    like( $upper->{stdout}, qr/^Usage: d2 files /m, 'CR-D3: files --bogus --OUTPUT json help prints the files root help' );
+    unlike( $upper->{stderr}, qr/Unknown action 'json'/, 'CR-D3: files --bogus --OUTPUT json help does not name the value as the action' );
+
+    my $single = run_d2( args => [ 'files', '--bogus', '-output', 'json', 'help' ] );
+    is( $single->{exit}, 0, 'CR-D3: files --bogus -output json help recovers no action and exits 0' );
+    like( $single->{stdout}, qr/^Usage: d2 files /m, 'CR-D3: files --bogus -output json help prints the files root help' );
+    unlike( $single->{stderr}, qr/Unknown action 'json'/, 'CR-D3: files --bogus -output json help does not name the value as the action' );
+
+    my $upper_action = run_d2( args => [ 'files', '--bogus', '--OUTPUT', 'json', 'zzz867', 'help' ] );
+    is( $upper_action->{exit}, 1, 'CR-D3: files --bogus --OUTPUT json zzz867 help falls back with exit 1' );
+    like( $upper_action->{stdout}, qr/^Usage: d2 files /m, 'CR-D3: files --bogus --OUTPUT json zzz867 help prints the files root help' );
+    like( $upper_action->{stderr}, qr/Unknown action 'zzz867' for d2 command 'files'/, 'CR-D3: files --bogus --OUTPUT json zzz867 help names the real positional' );
+    unlike( $upper_action->{stderr}, qr/Unknown action 'json'/, 'CR-D3: files --bogus --OUTPUT json zzz867 help does not name the value as the action' );
+
+    # D3, data commands: the middle-help claim must not steal a command
+    # whose first positional is data. The cells judge the negative
+    # shape - the fallback's own sentence and rendered root help stay
+    # out of the run; what the command itself then does is its own
+    # road's business.
+    my $ask_mid = run_d2( args => [ 'ask', 'zzz867', 'help', 'extra867' ] );
+    unlike( $ask_mid->{stderr}, qr/Unknown action 'zzz867' for d2 command 'ask'/, 'CR-D3: d2 ask zzz867 help extra867 is not claimed by the help fallback' );
+    ok( !( $ask_mid->{exit} == 1 && $ask_mid->{stdout} =~ /^Usage: d2 ask /m ), 'CR-D3: d2 ask zzz867 help extra867 does not render the ask root help as a fallback' );
+
+    my $of_mid = run_d2( args => [ 'of', 'zzz867', 'help', 'extra867' ] );
+    unlike( $of_mid->{stderr}, qr/Unknown action 'zzz867' for d2 command 'of'/, 'CR-D3: d2 of zzz867 help extra867 is not claimed by the help fallback' );
+    ok( !( $of_mid->{exit} == 1 && $of_mid->{stdout} =~ /^Usage: d2 of /m ), 'CR-D3: d2 of zzz867 help extra867 does not render the of root help as a fallback' );
+
+    # D4, built-in command: a run.pl filed under a built-in command's
+    # directory is a hook, never the command's runner - dispatch owns
+    # version and never executes it as a custom target - so the hook
+    # chain must not skip it.
+    my $version_counter = File::Spec->catfile( $home, 'cr-version.count' );
+    write_file(
+        File::Spec->catfile( $home, '.developer-dashboard', 'cli', 'version', 'run.pl' ),
+        "#!$^X\nuse strict;\nuse warnings;\nopen my \$f, '>>', '$version_counter' or die;\nprint \$f \"ran\\n\";\nclose \$f;\n",
+        0755,
+    );
+    my $version_run = run_d2( args => ['version'] );
+    is( $version_run->{exit}, 0, 'CR-D4: d2 version with a run.pl in its cli directory exits 0' );
+    like( $version_run->{stdout}, qr/^\d+\.\d+/m, 'CR-D4: d2 version still prints the version' );
+    is( count_lines($version_counter), 1, 'CR-D4: the run.pl under a built-in command executes exactly once, as a hook' );
+
+    # D1, label-named file: a real file whose relative name begins with
+    # the stdin label segment parses to the full filename, not the
+    # label. Staged from inside the fixture directory so grep's output
+    # line begins with the label segment itself.
+    my $label_dir = File::Spec->catdir( $home, 'cr-label' );
+    make_path($label_dir);
+    write_file( File::Spec->catfile( $label_dir, '(standard input):12:file' ), "needle here\n" );
+    chdir $label_dir or die "Unable to chdir to $label_dir: $!";
+    my $labelled = run_d2( args => [ 'of', '--print', 'grep', 'needle', '(standard input):12:file' ] );
+    chdir $home or die "Unable to chdir back to $home: $!";
+    is( $labelled->{exit}, 0, 'CR-D1: grep on the label-named file by its relative name exits 0' );
+    is( $labelled->{stdout}, "(standard input):12:file\n", 'CR-D1: the returned match is the full filename, not the stdin label' );
+    unlike( $labelled->{stdout}, qr/\A\(standard input\)\n?\z/, 'CR-D1: the stdin label alone is not returned for a real file' );
+}
 
 __END__
 
@@ -717,6 +834,15 @@ of the new cells stand red at that head - the boolean arm's exit
 and naming cells, the abbreviated value form's exit and naming
 cells, and the abbreviated value-then-action naming cell - until
 the value-taking-spec fix lands behind them.
+The thirty-one cells added in the CodeRabbit round are judged
+against the rebased implementation head a65ac19de, not master:
+19 of them stand red at that head - the version fallback's exit
+and help cells in both forms, the apostrophe action's exit and
+help cells, the two parser-spelling forms' exit and naming cells
+and the value-then-action form's naming cells, both data-command
+claims, the built-in hook counter cell, and the label-named
+file's filename cells - until Felix's product fixes land behind
+them.
 
 =head1 WHAT USES IT
 
