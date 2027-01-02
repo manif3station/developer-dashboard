@@ -453,6 +453,24 @@ my $stale_rec = stage( 'staleok837',
       or diag "icon $item->{status} state $item->{state}";
 }
 
+# The crossing (Sana's delta attack round 5): the flag
+# axis was pinned on a collector record and the manual
+# road on age - an icon rule dropping the flag leg for
+# manual records only passed whole. A flag-stale manual
+# record carries the stale icon too.
+{
+    $store->set_indicator( 'flagman837',
+        status => 'ok', label => 'flagman837',
+        managed_by_collector => 0, updated_at => $now );
+    $store->mark_stale('flagman837');
+    my ($rec) = grep { $_->{name} eq 'flagman837' } $store->list_indicators;
+    my $item = header_item($rec);
+    ok( $store->is_stale($rec) && $item->{state} eq 'stale'
+          && defined $item->{status} && $item->{status} ne '' && $item->{status} ne $CHECK,
+        '837 crossing: a flag-stale manual record with a fresh timestamp presents the stale icon beside its stale state, not the fresh check mark - an icon rule dropping the flag leg on the manual road reds here' )
+      or diag "icon $item->{status} state $item->{state}";
+}
+
 # ------------------------------------------------------------------
 # Requirement 2: rendering stale changes nothing stored.
 # ------------------------------------------------------------------
