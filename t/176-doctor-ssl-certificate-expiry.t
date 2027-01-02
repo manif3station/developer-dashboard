@@ -193,8 +193,21 @@ SKIP: {
 # from something >= 10, never below it). Falsified: a deliberate sleep(2)
 # between make_cert() and the assertion (removed afterward) still passed
 # with this fix, reproducing the exact suite-load-delay condition.
-my $soon_now = time;
+# Issue 872 (PR 912 premise 2, judged standing): the
+# before-generation sample above also inverts under the new
+# not-yet-valid check - a sampled now that precedes the
+# certificate's notBefore by a second-boundary crossing
+# returns the not-yet-valid FAILURE where AC-1 expects its
+# warning (staged deterministically with a 2-second gap).
+# The reference is now derived from the certificate itself:
+# its own notBefore, exact at both boundaries - the warning
+# is judged from the first valid instant, and the day count
+# is exactly 10 there.
 make_cert(10);
+my $soon_now =
+  Developer::Dashboard::Doctor::_ssl_parse_startdate(
+    scalar `openssl x509 -in $cert_file -noout -startdate` )
+  // die 'AC-1 fixture: could not read the certificate start date';
 my $soon_report = $doctor->run( fix => 0, now => $soon_now );
 my @soon = ssl_issues($soon_report);
 is( scalar @soon, 1, 'AC-1 a certificate expiring in 10 days raises exactly one issue' );
@@ -290,15 +303,34 @@ SKIP: {
     print {$ac8_fh} "#!/bin/sh\nprintf 'notAfter=Foo 12 00:00:00 2030 GMT\n'\nexit 0\n";
     close $ac8_fh or die $!;
     chmod 0755, $ac8_fake or die $!;
-    my @unparseable_enddate = do {
+    # PR 912 premise 5, judged standing: on a platform where
+    # the staged fake cannot execute (Windows), the doctor's
+    # missing-binary branch returns the same one-issue
+    # unknown shape, and the cell would pass without the
+    # malformed date ever being read. The premise proves the
+    # fake answers, and the assertions skip where it cannot.
+    my $ac8_premise = do {
         local $ENV{PATH} = $ac8_fakebin;
-        grep { ( $_->{kind} || '' ) =~ /certificate/i }
-          $doctor->_ssl_certificate_issues;
+        my ( $o, undef, $x ) = capture {
+            system( 'openssl', 'x509', '-in', $cert_file, '-noout', '-enddate' );
+        };
+        $x == 0 && ( $o // '' ) =~ /^notAfter=Foo /m ? 1 : 0;
     };
-    is( scalar @unparseable_enddate, 1,
-        'AC-8 an enddate openssl printed but the parser cannot read raises a cannot-look issue, not silence' );
-    is( $unparseable_enddate[0]{severity} // '', 'unknown',
-        'AC-8 the unreadable-enddate report is cannot-look (severity unknown)' );
+    ok( $ac8_premise,
+        'AC-8 premise: the staged fake openssl answers the enddate call with the unreadable line' );
+  SKIP: {
+        skip 'the staged fake openssl cannot execute on this platform, so the date branch cannot be proven here', 2
+          if !$ac8_premise;
+        my @unparseable_enddate = do {
+            local $ENV{PATH} = $ac8_fakebin;
+            grep { ( $_->{kind} || '' ) =~ /certificate/i }
+              $doctor->_ssl_certificate_issues;
+        };
+        is( scalar @unparseable_enddate, 1,
+            'AC-8 an enddate openssl printed but the parser cannot read raises a cannot-look issue, not silence' );
+        is( $unparseable_enddate[0]{severity} // '', 'unknown',
+            'AC-8 the unreadable-enddate report is cannot-look (severity unknown)' );
+    }
 }
 
 # AC-9 (coverage closure): _ssl_parse_enddate's own two failure branches,

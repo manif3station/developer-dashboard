@@ -59,6 +59,16 @@
 # are the boundary controls standing green today (12 hours
 # before expiry warns, 25 hours after fails).
 #
+# PR 912 fix round (reviewer premises judged standing,
+# 2 Jan 2027): A7 is re-shaped to the true dist.ini contract
+# - Mac::FSEvents declared in a darwin OSPrereqs section and
+# not in the unconditional [Prereqs] (Gitar) - and the
+# openssl availability check mirrors t/176's extension-aware
+# helper so openssl.exe reads present on Windows (HeyDeer).
+# A7 reds at the implementation head until the dist.ini fix
+# lands in this round; that is the pins-first order, not a
+# regression.
+#
 # Correction round five (Sana's delta4 re-attack, FAULTS 2):
 # the installer variable names match case-insensitively, as
 # PowerShell reads them, last-wins over the merged stream;
@@ -316,8 +326,16 @@ EOF
     ( $out // '' ) =~ /^1/m ? 1 : 0;
 };
 ok( $cpan_darwin, 'A6: cpanfile declares Mac::FSEvents' );
-like( $dist_prereqs, qr/^Mac::FSEvents\s*=/m,
-    'A7: dist.ini [Prereqs] declares Mac::FSEvents' );
+# PR 912 fix round (Gitar's premise, judged standing): the
+# declaration must be darwin-scoped in dist.ini too - an
+# unconditional [Prereqs] entry makes a dzil-built release
+# require the macOS-only module on every platform. A7 judges
+# the true contract: declared in a darwin OSPrereqs section,
+# and NOT in the unconditional [Prereqs].
+my ($dist_os_darwin) = $distini =~ /\[OSPrereqs\s*\/\s*darwin\]\s*\n(.*?)(?:\n\[|\z)/s;
+$dist_os_darwin //= '';
+ok( $dist_os_darwin =~ /^Mac::FSEvents\s*=/m && $dist_prereqs !~ /^Mac::FSEvents\s*=/m,
+    'A7: dist.ini declares Mac::FSEvents for darwin only (OSPrereqs), not for every platform' );
 
 # ------------------------------------------------------------------
 # Part B - the Strawberry pin against the floor (seat 4)
@@ -380,11 +398,21 @@ ok( defined $pin_build && defined $pin_msi && index( $pin_msi, $pin_build ) >= 0
 # ------------------------------------------------------------------
 # Parts C and D - doctor and the openssl binary (seats 2 and 5)
 # ------------------------------------------------------------------
+# PR 912 fix round (HeyDeer's premise 4, judged standing):
+# the availability check mirrors t/176's extension-aware
+# helper - on Windows a command is found under its PATHEXT
+# extensions and existence suffices, so openssl.exe present
+# no longer reads absent and skips the whole block.
 sub _command_available {
     my ($name) = @_;
+    my @extensions = $^O eq 'MSWin32'
+      ? split( /;/, $ENV{PATHEXT} || '.EXE;.BAT;.CMD' )
+      : ('');
     for my $directory ( File::Spec->path ) {
-        my $candidate = File::Spec->catfile( $directory, $name );
-        return 1 if -f $candidate && -x $candidate;
+        for my $extension (@extensions) {
+            my $candidate = File::Spec->catfile( $directory, $name . $extension );
+            return 1 if -f $candidate && ( $^O eq 'MSWin32' || -x $candidate );
+        }
     }
     return 0;
 }
