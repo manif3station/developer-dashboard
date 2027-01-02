@@ -307,28 +307,69 @@ sub _sweep_scoping {
     # (D3). The faithful fix carries no g-flagged option
     # command for any option at all, so the wider net cannot
     # false-positive on it.
+    # Delta correction round three, Nora FAULTS 6: the scan
+    # judges the command as the shell joins it. Tokens and
+    # targets are normalised the way the shell joins a word -
+    # backslash escapes removed, quote characters stripped -
+    # before the g test, the walk and the fragment test, so a
+    # quoted flag bundle, an escaped character inside the
+    # name and a quote splice inside the fragment all present
+    # whole (E2, E4, E5). The target walk skips redirection
+    # tokens the way it skips flag bundles (E1). A verb that
+    # arrives by variable expansion after tmux is judged with
+    # the same walk and counts as a global command on both
+    # lists, read or write unknowable from the text (E3).
+    # Comment lines are excluded from the scanned text: prose
+    # naming the old global commands is not a command (E6).
     my $scanned = $core;
     $scanned =~ s/\\\r?\n//g;
+    $scanned =~ s/^[ \t]*#[^\n]*(?:\n|\z)//mg;
     my @global_reads;
     my @global_writes;
-    while ( $scanned =~ /\b(show-options|show|set-option|set)\b([^;|&\n]*)/g ) {
-        my ( $verb, $segment ) = ( $1, $2 );
+    my $norm_token = sub {
+        my $token = shift;
+        $token =~ s/\\(.)/$1/g;
+        $token =~ s/['"]//g;
+        return $token;
+    };
+    my $judge_segment = sub {
+        my ( $verb, $segment, $expansion ) = @_;
         my @tokens = grep { length } split /\s+/, $segment;
-        next unless grep { /\A-[A-Za-z]*g/ } @tokens;
+        return unless grep { $norm_token->($_) =~ /\A-[A-Za-z]*g/ } @tokens;
         my $target;
         while (@tokens) {
-            my $token = shift @tokens;
+            my $token = $norm_token->( shift @tokens );
             if ( $token =~ /\A-[A-Za-z]+\z/ ) {
                 shift @tokens if $token =~ /t\z/;
+                next;
+            }
+            if ( $token =~ /\A\d*[<>]/ ) {
+                shift @tokens
+                  if $token =~ /\A\d*(?:>>?|<<<?|>&|<&)\z/;
                 next;
             }
             $target = $token;
             last;
         }
-        next unless defined $target;
-        next unless $target =~ /\@dd_ticket_status/ || $target =~ /\$/;
-        if ( $verb =~ /\Ashow/ ) { push @global_reads,  "$verb$segment" }
-        else                    { push @global_writes, "$verb$segment" }
+        return unless defined $target;
+        return unless $target =~ /\@dd_ticket_status/ || $target =~ /\$/;
+        if ($expansion) {
+            push @global_reads,  "expansion-verb$segment";
+            push @global_writes, "expansion-verb$segment";
+        }
+        elsif ( $verb =~ /\Ashow/ ) { push @global_reads,  "$verb$segment" }
+        else                        { push @global_writes, "$verb$segment" }
+        return;
+    };
+    my $literal_scan = $scanned;
+    while ( $literal_scan =~ /\b(show-options|show|set-option|set)\b([^;|&\n]*)/g ) {
+        $judge_segment->( $1, $2, 0 );
+    }
+    my $expansion_scan = $scanned;
+    while ( $expansion_scan =~ /\btmux\s+(\S+)\s+([^;|&\n]*)/g ) {
+        my ( $raw_verb, $segment ) = ( $1, $2 );
+        next unless $norm_token->($raw_verb) =~ /\$/;
+        $judge_segment->( undef, $segment, 1 );
     }
     is_deeply( \@global_reads, [],
         'shell: no path in the core script reads the saved default globally, under any verb, flag or name spelling' )
