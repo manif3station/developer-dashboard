@@ -151,7 +151,13 @@ my $spec = JSON::PP->new->decode($json_text);
 is( $spec->{regions}{right_guidance_panel}{elements}[2]{text},
     'HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs meta tags or search settings, add HEAD from the section list.',
     'the specification JSON carries the corrected alert' );
-ok( index( $json_text, 'browser title or meta tags' ) < 0,
+# The nowhere guards judge the claim itself, not one
+# verbatim string (issue 883 correction, on June's pin
+# attack): after the true fix the words "browser title"
+# stand nowhere in either spec form, so a shortened,
+# reworded or planted survival of the claim reds, in any
+# node or line, and no corrected line can false-red.
+ok( $json_text !~ /browser[ -]title/i,
     'the specification JSON carries the browser-title alert claim nowhere' );
 my $md_text = do {
     open my $fh, '<', "$spec_dir/spec-issue349-editor-workspace.md"
@@ -159,10 +165,17 @@ my $md_text = do {
     local $/;
     <$fh>;
 };
-ok( index( $md_text,
-        'If your page needs meta tags or search settings, add HEAD from the section list.' ) >= 0,
-    'the specification MD carries the corrected alert' );
-ok( index( $md_text, 'browser title or meta tags' ) < 0,
+# The MD alert cell judges the alert's own line, not a
+# string found anywhere in the file (same correction):
+# the warning box line's Text is extracted from that line
+# alone and judged word for word, as the JSON node is
+# judged above. A moved or missing line extracts undef
+# and fails the is().
+my ($md_alert) = $md_text =~ /The warning box \(\.alert\):[^\n]*Text: "([^"]*)"/;
+is( $md_alert,
+    'HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs meta tags or search settings, add HEAD from the section list.',
+    'the specification MD carries the corrected alert on the warning box line' );
+ok( $md_text !~ /browser[ -]title/i,
     'the specification MD carries the browser-title alert claim nowhere' );
 
 # The alert's guidance fact still holds against the built page:

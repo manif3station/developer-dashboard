@@ -153,8 +153,15 @@ is( $spec->{regions}{centre_column}{blocks}[1]{field}{text},
     'the specification JSON carries the field text in its shortened form' );
 ok( index( $json_text, $old_clause ) < 0,
     'the specification JSON carries the design clause nowhere' );
-ok( index( $json_text, $before_text ) < 0,
-    'the specification JSON carries the browser-title field text nowhere' );
+# The nowhere guards judge the claim itself, not one
+# verbatim string (issue 883 correction, on June's pin
+# attack): after the true fix the words "browser title"
+# stand nowhere in either spec form - they occur only in
+# the two before texts - so a shortened, reworded or
+# planted survival of the claim reds, and no corrected
+# line can false-red.
+ok( $json_text !~ /browser[ -]title/i,
+    'the specification JSON carries the browser-title claim nowhere' );
 
 my $md_text = do {
     open my $fh, '<', "$spec_dir/spec-issue349-editor-workspace.md"
@@ -162,12 +169,19 @@ my $md_text = do {
     local $/;
     <$fh>;
 };
-ok( index( $md_text, $new_text ) >= 0,
-    'the specification MD carries the shortened field text' );
+# The MD field cell judges the field's own line, not a
+# string found anywhere in the file (same correction):
+# the HEAD bullet's placeholder text is extracted from
+# that line alone and judged word for word, as the JSON
+# node is judged above. A moved or missing line extracts
+# undef and fails the is().
+my ($md_field) = $md_text =~ /- HEAD, head state text [^\n]*Field: placeholder text "([^"]*)"/;
+is( $md_field, $new_text,
+    'the specification MD carries the shortened field text on the HEAD field line' );
 ok( index( $md_text, $old_clause ) < 0,
     'the specification MD carries the design clause nowhere' );
-ok( index( $md_text, $before_text ) < 0,
-    'the specification MD carries the browser-title field text nowhere' );
+ok( $md_text !~ /browser[ -]title/i,
+    'the specification MD carries the browser-title claim nowhere' );
 
 done_testing();
 
