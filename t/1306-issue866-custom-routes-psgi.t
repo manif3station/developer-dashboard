@@ -47,7 +47,12 @@ use Test::More;
 #      across three layers dies as well (Faye round-three
 #      re-attack R3 on d09500f80): a claims loop counting only
 #      the first two files must not let a claim whose second
-#      sits in the third layer resolve silently.
+#      sits in the third layer resolve silently. The depth
+#      ladder has no top, so the depth cells are generated
+#      instead (Faye round-four re-attack R4 on 80c1e9401):
+#      the second claim is placed at each depth from 2 to 8
+#      with generated unrelated layers between, and a claims
+#      loop bounded at any depth inside the sweep must red.
 # F1 - Gitar finding 1 on PR 891, under Ryan's ruling: the runtime
 #      duplicate death is scoped to the duplicated path's own
 #      resolution - unaffected roads, built-in and custom alike,
@@ -425,6 +430,50 @@ EOF
         'D4/897: a path claimed through an aliases list in the first layer and canonically in the third dies instead of silently serving a winner' );
     like( $err, qr/duplicate/i, 'D4/897: the three-layer death names itself a duplicate' );
     like( $err, qr{deep897},    'D4/897: the three-layer death names the duplicated path' );
+}
+{
+    # Issue 897, Faye round-four re-attack R4 on 80c1e9401: the
+    # depth ladder has no natural top. Round three closed the
+    # first-two-files claims loop with a fixed three-layer cell,
+    # and a loop counting only the first three files greens all
+    # 75 while a duplication whose second claim sits in the
+    # fourth layer resolves silently - one more rung would only
+    # invite the next. This family therefore generates its
+    # layers instead of staging a fixed depth: the first layer
+    # always carries the aliases-list claim, the second claim is
+    # placed at each depth from 2 to 8 in turn, and the layers
+    # between are generated unrelated layers. The death and its
+    # naming are asserted at every depth, beside the premise
+    # that the first-layer canonical path answers. A fix bounded
+    # at any depth inside the sweep reds; only a claims loop
+    # with no depth constant passes whole.
+    for my $depth ( 2 .. 8 ) {
+        my @layers;
+        push @layers, runtime_layer( "sweep$depth-layer1", <<'EOF' );
+{
+   "version" : 1,
+   "app" : {
+      "sweepa897" : { "path" : "/sweepa897", "aliases" : ["/sweep897"] }
+   }
+}
+EOF
+        for my $i ( 2 .. $depth - 1 ) {
+            push @layers, runtime_layer( "sweep$depth-layer$i",
+                "{\n   \"/filler${depth}x$i\" : \"/app/filler${depth}x$i\"\n}\n" );
+        }
+        push @layers, runtime_layer( "sweep$depth-layer$depth",
+            "{\n   \"/sweep897\" : \"/app/sweepother897\"\n}\n" );
+        my $d = runtime_dispatcher(@layers);
+        my $premise = eval { $d->resolve_custom_route_path('/sweepa897') };
+        is( $premise && $premise->{route_id}, 'sweepa897',
+            "premise: the first-layer canonical path answers with the second claim at depth $depth - its aliases claim is staged" );
+        my $spec = eval { $d->resolve_custom_route_path('/sweep897') };
+        my $err = $@;
+        ok( !defined $spec && $err ne '',
+            "D4/897: a duplication whose second claim sits in layer $depth dies instead of silently serving a winner" );
+        like( $err, qr/duplicate/i, "D4/897: the depth $depth death names itself a duplicate" );
+        like( $err, qr{sweep897},    "D4/897: the depth $depth death names the duplicated path" );
+    }
 }
 {
     # Issue 897 (Ryan's ruling on Gitar's PR 893 point): the target
