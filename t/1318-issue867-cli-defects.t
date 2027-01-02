@@ -59,6 +59,22 @@ use lib "$Bin/../lib";
 # and the second recovers the real positional. Judged against the
 # implementation head: the pin stands red there until Felix's
 # product fix lands behind it.
+# Hugo round, 2 Jan 2027 (delta scan of PR 917 at 27935dfa, one low
+# finding inside scope): Felix's fix for the Gitar point skips one
+# token after every known option spelling, but the spelling list
+# carries no value-taking information. Two arms are pinned at the
+# D3 family end. Boolean arm: many commands' options are booleans
+# (doctor --fix is 'fix!'), and the flat skip eats the real unknown
+# action as the flag's value - doctor --bogus --fix zzz help exits
+# 0 naming nothing at 27935dfa, where the certified head recovered
+# zzz and exited 1. Abbreviated arm: the real parsers accept
+# unambiguous abbreviations (Getopt::Long auto_abbrev), so files
+# --bogus --out json zzz867 help still names the abbreviated
+# option's value 'json' as the action at 27935dfa. The fix shape
+# Hugo names: the skip driven by a per-command value-taking spec,
+# exact and unambiguously abbreviated spellings, never a skip
+# after a boolean option. Both arms stand red at 27935dfa until
+# that fix lands behind these pins.
 # Every run is a real bin/d2 subprocess in a throwaway HOME, following the
 # t/1279 staging shape. Controls stand first in each family: a defect cell
 # only judges once its premise control is green in the same run.
@@ -75,7 +91,7 @@ delete $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
 delete $ENV{RESULT};
 chdir $home or die "Unable to chdir to $home: $!";
 
-plan tests => 139;
+plan tests => 152;
 
 # run_d2(%args)
 # Runs bin/d2 once with the given argv and optional stdin text, capturing
@@ -437,6 +453,50 @@ my $fake_editor = write_file(
     my $eq_value = run_d2( args => [ 'files', '--bogus', '--output=json', 'help' ] );
     is( $eq_value->{exit}, 0, 'D3 control: d2 files --bogus --output=json help exits 0' );
     unlike( $eq_value->{stdout} . $eq_value->{stderr}, qr/Unknown action/, 'D3 control: d2 files --bogus --output=json help names no unknown action' );
+
+    # Hugo round, arm 1 - a known boolean option takes no value, so
+    # the token after it is a positional, never a value to skip.
+    # Doctor's --fix is a boolean ('fix!' in the doctor branch's own
+    # spec) and stands in the flat known-spelling list Felix's skip
+    # walks: at 27935dfa the walk eats zzz as the flag's value and
+    # the invocation exits 0 naming nothing, weakening the certified
+    # D3 ground (at the certified head the walk recovered zzz and
+    # exited 1 naming it). The ruled shape is the trailing-help
+    # shape: the doctor root help, the unknown action named, exit 1.
+    # The no-positional control stands first in the same shape the
+    # files controls prove: no action in the invocation, exit 0,
+    # nothing named - a fix that skips nothing after a boolean must
+    # still not invent an action there.
+    my $bool_no_action = run_d2( args => [ 'doctor', '--bogus', '--fix', 'help' ] );
+    is( $bool_no_action->{exit}, 0, 'D3 control: d2 doctor --bogus --fix help exits 0 - no action stands in the invocation to name' );
+    unlike( $bool_no_action->{stdout} . $bool_no_action->{stderr}, qr/Unknown action/, 'D3 control: d2 doctor --bogus --fix help names no unknown action' );
+
+    my $bool_flag = run_d2( args => [ 'doctor', '--bogus', '--fix', 'zzz', 'help' ] );
+    is( $bool_flag->{exit}, 1, 'D3: d2 doctor --bogus --fix zzz help exits 1 - the token after a boolean flag is the unknown action, not its value' );
+    like( $bool_flag->{stdout}, qr/^Usage: d2 doctor /m, 'D3: d2 doctor --bogus --fix zzz help prints the doctor root help' );
+    like( $bool_flag->{stdout} . $bool_flag->{stderr}, qr/zzz/, 'D3: d2 doctor --bogus --fix zzz help names the unknown action zzz' );
+
+    # Hugo round, arm 2 - the parsers accept unambiguous
+    # abbreviations of known options (Getopt::Long auto_abbrev is
+    # in force), so the recovery's skip must know the abbreviated
+    # spelling too: --out is --output abbreviated, its value is a
+    # value, never an action. At 27935dfa the walk does not know
+    # --out, skips nothing, and names 'json' in both forms below.
+    # The attached --out=json control proves the abbreviation
+    # itself is accepted with its value on the same token.
+    my $abbrev_eq = run_d2( args => [ 'files', '--bogus', '--out=json', 'zzz867', 'help' ] );
+    is( $abbrev_eq->{exit}, 1, 'D3 control: d2 files --bogus --out=json zzz867 help exits 1' );
+    like( $abbrev_eq->{stdout} . $abbrev_eq->{stderr}, qr/zzz867/, 'D3 control: d2 files --bogus --out=json zzz867 help names the unknown action zzz867' );
+
+    my $abbrev_value = run_d2( args => [ 'files', '--bogus', '--out', 'json', 'help' ] );
+    is( $abbrev_value->{exit}, 0, 'D3: d2 files --bogus --out json help exits 0 - the abbreviated option value is a value, no action stands to name' );
+    like( $abbrev_value->{stdout}, qr/^Usage: d2 files /m, 'D3: d2 files --bogus --out json help prints the files root help' );
+    unlike( $abbrev_value->{stdout} . $abbrev_value->{stderr}, qr/Unknown action 'json'/, 'D3: d2 files --bogus --out json help does not name the abbreviated option value as the action' );
+
+    my $abbrev_then_action = run_d2( args => [ 'files', '--bogus', '--out', 'json', 'zzz867', 'help' ] );
+    is( $abbrev_then_action->{exit}, 1, 'D3: d2 files --bogus --out json zzz867 help exits 1' );
+    like( $abbrev_then_action->{stdout}, qr/^Usage: d2 files /m, 'D3: d2 files --bogus --out json zzz867 help prints the files root help' );
+    like( $abbrev_then_action->{stdout} . $abbrev_then_action->{stderr}, qr/zzz867/, 'D3: d2 files --bogus --out json zzz867 help names the unknown action zzz867, not the abbreviated option value' );
 }
 
 # ---------------------------------------------------------------------------
@@ -600,7 +660,14 @@ the help-first form on all five, in the two further help forms
 (help files zzz867; files zzz867 help extra867), and in the
 option-token trailing-help form (files --bogus867 zzz867 help), and
 the recovery-value form (files --bogus --output json help), where the
-recovery must not take a known option's value as the action. The
+recovery must not take a known option's value as the action, and the
+two Hugo-round arms of that same form: the boolean arm
+(doctor --bogus --fix zzz help), where the token after a known
+boolean option is the unknown action and must be named, never
+skipped as the flag's value, and the abbreviated arm
+(files --bogus --out json zzz867 help), where an unambiguously
+abbreviated known option's value is likewise a value, never the
+action. The
 remaining tables that die at the same help site (stop, log, config,
 which, init, version) are covered by construction - the die is one
 site and a fix there is generic - and are not staged. D4: a directory command's own runner
@@ -643,6 +710,13 @@ The eight recovery-value cells added in the Gitar round are judged
 against the implementation head, not master: 3 of them stand red
 there (the no-action exit cell and both naming cells) until the
 product fix for the recovery lands behind the pin.
+The thirteen cells added in the Hugo round are judged against the
+implementation head 27935dfa, not master: Felix's flat-spelling
+skip fix already greens the Gitar round's three reds there, and 5
+of the new cells stand red at that head - the boolean arm's exit
+and naming cells, the abbreviated value form's exit and naming
+cells, and the abbreviated value-then-action naming cell - until
+the value-taking-spec fix lands behind them.
 
 =head1 WHAT USES IT
 
