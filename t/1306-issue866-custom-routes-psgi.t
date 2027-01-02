@@ -35,7 +35,11 @@ use Test::More;
 #      targets die on the same shapes. Re-shaped under issue 897:
 #      the target death is scoped to duplicate PATH claims, so the
 #      D4 target cells judge same-path duplication, and a shared
-#      target across distinct paths is a legitimate alias.
+#      target across distinct paths is a legitimate alias. A path
+#      claim arriving through a typed entry aliases list counts as
+#      a claim too (Faye pin attack F1 on the 897 pins): a
+#      canonical-only claims loop must not let a cross-layer
+#      duplication through an aliases list resolve.
 # F1 - Gitar finding 1 on PR 891, under Ryan's ruling: the runtime
 #      duplicate death is scoped to the duplicated path's own
 #      resolution - unaffected roads, built-in and custom alike,
@@ -309,6 +313,37 @@ EOF
         'D4: a runtime path declared in two layers dies instead of silently serving a winner' );
     like( $err, qr/duplicate/i, 'D4: the duplicate-path death names itself a duplicate' );
     like( $err, qr{dup866},     'D4: the duplicate-path death names the duplicated path' );
+}
+{
+    # Issue 897, Faye pin attack F1 on c01cec832: a path claim can
+    # also arrive through a typed entry aliases list. A claims loop
+    # rebuilt on canonical paths only would miss that claim entirely,
+    # so the cross-layer duplication below must still die: /dup897 is
+    # claimed canonically by the flat layer and through the typed
+    # entry aliases list in the other layer.
+    my $l1 = runtime_layer( 'dupalias-layer1', <<'EOF' );
+{
+   "version" : 1,
+   "app" : {
+      "canon897" : { "path" : "/canon897", "aliases" : ["/dup897"] }
+   }
+}
+EOF
+    my $l2 = runtime_layer( 'dupalias-layer2', <<'EOF' );
+{
+   "/dup897" : "/app/other897"
+}
+EOF
+    my $d = runtime_dispatcher( $l1, $l2 );
+    my $premise = eval { $d->resolve_custom_route_path('/canon897') };
+    is( $premise && $premise->{route_id}, 'canon897',
+        'premise: the typed entry canonical path answers - its aliases claim is staged' );
+    my $spec = eval { $d->resolve_custom_route_path('/dup897') };
+    my $err = $@;
+    ok( !defined $spec && $err ne '',
+        'D4/897: a path claimed canonically in one layer and through a typed entry aliases list in another dies instead of silently serving a winner' );
+    like( $err, qr/duplicate/i, 'D4/897: the aliases-claim death names itself a duplicate' );
+    like( $err, qr{dup897},     'D4/897: the aliases-claim death names the duplicated path' );
 }
 {
     # Issue 897 (Ryan's ruling on Gitar's PR 893 point): the target
