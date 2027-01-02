@@ -46,6 +46,10 @@ requires 'XML::Parser', '2.48';
 # off MSWin32 neither is ever asked for.
 requires 'Win32::API' if $^O eq 'MSWin32';
 requires 'Win32API::File' if $^O eq 'MSWin32';
+# Issue 872: Web::Server compiles IO::Socket::SSL unconditionally,
+# and the macOS watcher backend reads Mac::FSEvents on darwin.
+requires 'IO::Socket::SSL';
+requires 'Mac::FSEvents' if $^O eq 'darwin';
 
 on 'test' => sub {
     # Windows development installs retain an optional coverage dependency.

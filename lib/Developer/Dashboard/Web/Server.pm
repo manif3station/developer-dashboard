@@ -1999,6 +1999,15 @@ sub _ssl_cert_has_expected_profile {
     my @expected_subject_alt_names = _ssl_expected_subject_alt_names(
         hosts => $args{hosts},
     );
+    # Issue 872 (seat 2): openssl is a hard runtime dependency
+    # of this check; probe the binary first and name it in this
+    # check's own words when it is missing or cannot be run,
+    # rather than letting the interpreter's exec warning speak.
+    my ( undef, undef, $probe_exit ) = capture {
+        system( 'openssl', 'version' );
+    };
+    die "openssl is required to inspect SSL certificate $cert_file, but the openssl binary is missing or could not be run"
+      if $probe_exit != 0;
     my ( $stdout, $stderr, $exit ) = capture {
         system( 'openssl', 'x509', '-in', $cert_file, '-noout', '-text' );
     };

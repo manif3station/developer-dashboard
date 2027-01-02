@@ -99,6 +99,7 @@ WriteMakefile(
         'Compress::Raw::Zlib'   => '2.220',
         'IO::Compress::Gzip'    => '2.220',
         'IO::Uncompress::Gunzip'=> '2.220',
+        'IO::Socket::SSL'       => 0,
         'Dancer2'               => '2.3.0',
         'Plack'                 => '1.0057',
         'Pod::Text'             => '6.1.1',
@@ -113,6 +114,8 @@ WriteMakefile(
         'POSIX'                 => 0,
         # Issue 628: runtime on MSWin32 only (link count / reparse).
         ( $^O eq 'MSWin32' ? ( 'Win32::API' => 0, 'Win32API::File' => 0 ) : () ),
+        # Issue 872: runtime on darwin only (the macOS watcher backend).
+        ( $^O eq 'darwin' ? ( 'Mac::FSEvents' => 0 ) : () ),
     },
     LICENSE      => 'mit',
     CONFIGURE_REQUIRES => {

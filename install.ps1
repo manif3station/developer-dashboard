@@ -1028,10 +1028,10 @@ for my $key (qw(PATH PERL5LIB PERL_LOCAL_LIB_ROOT PERL_MB_OPT PERL_MM_OPT)) {
 # the switch and without the variable the installer goes on exactly as
 # it did before this route existed.
 $JenkinsStrawberryRoot = 'C:\Strawberry'
-$JenkinsPerlNumber = '5.038002'
-$JenkinsPerlShort = '5.38.2'
-$JenkinsStrawberryBuild = '5.38.2.2'
-$JenkinsStrawberryMsiName = 'strawberry-perl-5.38.2.2-64bit.msi'
+$JenkinsPerlNumber = '5.040000'
+$JenkinsPerlShort = '5.40.0'
+$JenkinsStrawberryBuild = '5.40.0.1'
+$JenkinsStrawberryMsiName = 'strawberry-perl-5.40.0.1-64bit.msi'
 $JenkinsCpanmVersion = '1.7049'
 $JenkinsGitVersionFull = '2.56.1.windows.1'
 $JenkinsGitInstallerName = 'Git-2.56.1-64-bit.exe'
