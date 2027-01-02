@@ -272,22 +272,33 @@ SKIP: {
         'AC-7 the SAME certificate warns once an explicit warn_days moves past it' );
 }
 
-# AC-8 (coverage closure): a certificate openssl parses successfully (exit 0)
-# but whose -enddate output _ssl_parse_enddate cannot itself parse is reported
-# as cannot-look, exactly like AC-4b's outright-unparseable file - this is a
-# SEPARATE code path (past the exit-code check, inside the enddate-parse
-# branch) that no real openssl output can be made to exercise, since openssl's
-# -enddate format is fixed. Overridden the same way t/02 and t/08 already
-# override a sub for one test: a local typeglob swap, restored automatically
-# when the block ends.
+# AC-8 (re-trued for issue 872, whose seat supersedes the original
+# assertion): a certificate openssl parses successfully (exit 0) but whose
+# -enddate output the enddate parser cannot read is reported as
+# cannot-look, exactly like AC-4b's outright-unparseable file - a checker
+# that cannot look must not report clean. The original AC-8 pinned the
+# opposite (silence) through a typeglob override of _ssl_parse_enddate;
+# the staging is now the real-output shape t/1316 uses for the same seat:
+# a fake openssl on PATH answering the -enddate call with exit 0 and a
+# line the parser cannot read, so the product's own openssl invocation,
+# exit-code check and parse branch all run for real.
 {
     make_cert(10);
-    no warnings 'redefine';
-    local *Developer::Dashboard::Doctor::_ssl_parse_enddate = sub { return undef };
-    my @unparseable_enddate =
-      grep { ( $_->{kind} || '' ) =~ /certificate/i } $doctor->_ssl_certificate_issues;
-    is( scalar @unparseable_enddate, 0,
-        'AC-8 an enddate openssl printed but could not itself be parsed raises nothing rather than crashing' );
+    my $ac8_fakebin = tempdir( CLEANUP => 1 );
+    my $ac8_fake    = File::Spec->catfile( $ac8_fakebin, 'openssl' );
+    open my $ac8_fh, '>', $ac8_fake or die $!;
+    print {$ac8_fh} "#!/bin/sh\nprintf 'notAfter=Foo 12 00:00:00 2030 GMT\n'\nexit 0\n";
+    close $ac8_fh or die $!;
+    chmod 0755, $ac8_fake or die $!;
+    my @unparseable_enddate = do {
+        local $ENV{PATH} = $ac8_fakebin;
+        grep { ( $_->{kind} || '' ) =~ /certificate/i }
+          $doctor->_ssl_certificate_issues;
+    };
+    is( scalar @unparseable_enddate, 1,
+        'AC-8 an enddate openssl printed but the parser cannot read raises a cannot-look issue, not silence' );
+    is( $unparseable_enddate[0]{severity} // '', 'unknown',
+        'AC-8 the unreadable-enddate report is cannot-look (severity unknown)' );
 }
 
 # AC-9 (coverage closure): _ssl_parse_enddate's own two failure branches,
