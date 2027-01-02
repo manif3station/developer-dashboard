@@ -32,7 +32,10 @@ use Test::More;
 # D4 - runtime duplicates never die: the same runtime path declared
 #      in two layers, and the same runtime target declared in two
 #      layers, are accepted silently; skill paths and single-flat-file
-#      targets die on the same shapes.
+#      targets die on the same shapes. Re-shaped under issue 897:
+#      the target death is scoped to duplicate PATH claims, so the
+#      D4 target cells judge same-path duplication, and a shared
+#      target across distinct paths is a legitimate alias.
 # F1 - Gitar finding 1 on PR 891, under Ryan's ruling: the runtime
 #      duplicate death is scoped to the duplicated path's own
 #      resolution - unaffected roads, built-in and custom alike,
@@ -308,23 +311,59 @@ EOF
     like( $err, qr{dup866},     'D4: the duplicate-path death names the duplicated path' );
 }
 {
+    # Issue 897 (Ryan's ruling on Gitar's PR 893 point): the target
+    # death is scoped to duplicate PATH claims. The same path claimed
+    # in two layers, carrying the same target in both, dies at its
+    # own resolution - its resolution reaches a target claimed for
+    # that same path in another layer. Distinct paths sharing one
+    # target are the alias shape in the next block, not this one.
     my $l1 = runtime_layer( 'duptarget-layer1', <<'EOF' );
 {
-   "/targ866a" : "/app/shared866"
+   "/targ866" : "/app/shared866"
 }
 EOF
     my $l2 = runtime_layer( 'duptarget-layer2', <<'EOF' );
 {
-   "/targ866b" : "/app/shared866"
+   "/targ866" : "/app/shared866"
 }
 EOF
     my $d = runtime_dispatcher( $l1, $l2 );
-    my $spec = eval { $d->resolve_custom_route_path('/targ866a') };
+    my $spec = eval { $d->resolve_custom_route_path('/targ866') };
     my $err = $@;
     ok( !defined $spec && $err ne '',
-        'D4: a runtime target declared in two layers dies instead of silently serving both paths' );
-    like( $err, qr/duplicate/i,  'D4: the duplicate-target death names itself a duplicate' );
-    like( $err, qr{shared866},  'D4: the duplicate-target death names the duplicated target' );
+        'D4/897: the same path claimed in two layers with the same target dies at its own resolution' );
+    like( $err, qr/duplicate/i, 'D4/897: the same-path death names itself a duplicate' );
+    like( $err, qr{targ866},    'D4/897: the same-path death names the duplicated path' );
+}
+{
+    # Issue 897 alias shape: two distinct paths sharing one flat
+    # target is a legitimate alias, not a duplicate - both paths
+    # answer, and an unrelated path in the same layers answers too.
+    my $l1 = runtime_layer( 'alias-layer1', <<'EOF' );
+{
+   "/share897a" : "/app/shared897",
+   "/uniq897"   : "/app/uniqtd897"
+}
+EOF
+    my $l2 = runtime_layer( 'alias-layer2', <<'EOF' );
+{
+   "/share897b" : "/app/shared897",
+   "/only897b"  : "/app/onlytd897"
+}
+EOF
+    my $d = runtime_dispatcher( $l1, $l2 );
+    my $premise = $d->resolve_custom_route_path('/only897b');
+    is( $premise && $premise->{route_id}, 'onlytd897',
+        'premise: a path declared only in the second alias layer resolves - both layers are read' );
+    my $uniq = $d->resolve_custom_route_path('/uniq897');
+    is( $uniq && $uniq->{route_id}, 'uniqtd897',
+        '897: an unrelated path in the alias layers still answers' );
+    my $speca = eval { $d->resolve_custom_route_path('/share897a') };
+    is( $speca && $speca->{route_id}, 'shared897',
+        '897: the first distinct path sharing one flat target answers - a shared target is an alias, not a duplicate' );
+    my $specb = eval { $d->resolve_custom_route_path('/share897b') };
+    is( $specb && $specb->{route_id}, 'shared897',
+        '897: the second distinct path sharing one flat target answers - a shared target is an alias, not a duplicate' );
 }
 {
     my $l1 = runtime_layer( 'distinct-layer1', <<'EOF' );
